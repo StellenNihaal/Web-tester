@@ -1,0 +1,59 @@
+import { apiRequest } from './client';
+
+export type EnvironmentType = 'staging' | 'qa' | 'sandbox' | 'production';
+
+export interface Project {
+  id: number;
+  owner_id: number;
+  name: string;
+  base_url: string;
+  api_base_url: string | null;
+  swagger_url: string | null;
+  allowed_domains: string[];
+  environment_type: EnvironmentType;
+  target_verified: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectCreatePayload {
+  name: string;
+  base_url: string;
+  api_base_url?: string | null;
+  swagger_url?: string | null;
+  allowed_domains?: string[];
+  environment_type: EnvironmentType;
+}
+
+export type ProjectUpdatePayload = Partial<ProjectCreatePayload>;
+
+export function listProjects(): Promise<Project[]> {
+  return apiRequest<Project[]>('/api/v1/projects');
+}
+
+export function getProject(projectId: number): Promise<Project> {
+  return apiRequest<Project>(`/api/v1/projects/${projectId}`);
+}
+
+export function createProject(payload: ProjectCreatePayload): Promise<Project> {
+  return apiRequest<Project>('/api/v1/projects', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateProject(
+  projectId: number,
+  payload: ProjectUpdatePayload,
+): Promise<Project> {
+  return apiRequest<Project>(`/api/v1/projects/${projectId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteProject(projectId: number): Promise<void> {
+  return apiRequest<void>(`/api/v1/projects/${projectId}`, {
+    method: 'DELETE',
+  });
+}

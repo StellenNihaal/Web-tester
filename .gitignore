@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.env
+frontend/dashboard/node_modules/
+frontend/dashboard/dist/
+storage/screenshots/*
+storage/recordings/*
+storage/traces/*
+storage/reports/*
+!storage/**/.gitkeep

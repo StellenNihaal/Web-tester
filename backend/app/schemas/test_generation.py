@@ -1,0 +1,168 @@
+from datetime import datetime
+from typing import Any, Literal, Optional
+
+from pydantic import BaseModel, Field
+
+ALLOWED_FRONTEND_ACTIONS = Literal[
+    "navigate",
+    "click",
+    "double_click",
+    "fill",
+    "type",
+    "clear",
+    "select",
+    "select_option",
+    "check",
+    "uncheck",
+    "hover",
+    "focus",
+    "press",
+    "scroll",
+    "wait_for_selector",
+    "wait_for_element",
+    "wait_for_url",
+    "wait_for_text",
+    "upload_file",
+    "download_file",
+    "handle_dialog",
+    "handle_popup",
+    "switch_frame",
+    "screenshot",
+    "assert_visible",
+    "assert_hidden",
+    "assert_text",
+    "assert_url",
+    "assert_title",
+    "assert_enabled",
+    "assert_disabled",
+    "assert_checked",
+    "assert_attribute",
+    "assert_element_count",
+    "assert_http_response",
+    "check_responsive",
+]
+
+PriorityLevel = Literal["P0", "P1", "P2", "P3"]
+SeverityLevel = Literal["critical", "high", "medium", "low"]
+
+
+class FrontendActionStep(BaseModel):
+    action: ALLOWED_FRONTEND_ACTIONS
+    selector: Optional[str] = None
+    role: Optional[str] = None
+    name: Optional[str] = None
+    accessible_name: Optional[str] = None
+    label: Optional[str] = None
+    placeholder: Optional[str] = None
+    test_id: Optional[str] = None
+    text: Optional[str] = None
+    xpath: Optional[str] = None
+    alternative_selectors: list[str] = Field(default_factory=list)
+    target_description: Optional[str] = None
+    value: Optional[str] = None
+    url: Optional[str] = None
+    expected_text: Optional[str] = None
+    expected_pattern: Optional[str] = None
+    attribute: Optional[str] = None
+    expected_count: Optional[int] = Field(default=None, ge=0)
+    expected_status: Optional[int] = Field(default=None, ge=100, le=599)
+    dialog_action: Optional[Literal["accept", "dismiss"]] = None
+    prompt_text: Optional[str] = None
+    frame_selector: Optional[str] = None
+    file_path: Optional[str] = None
+    scroll_y: Optional[int] = None
+    timeout_ms: Optional[int] = Field(default=None, ge=500, le=60000)
+    viewport_width: Optional[int] = Field(default=None, ge=320, le=3840)
+    viewport_height: Optional[int] = Field(default=None, ge=240, le=2160)
+
+
+class FrontendChecks(BaseModel):
+    fail_on_console_error: bool = True
+    fail_on_network_5xx: bool = True
+
+
+class FrontendGeneratedCase(BaseModel):
+    test_case_id: str = Field(..., pattern=r"^FE-\d{3,}$")
+    title: str = Field(..., min_length=3, max_length=255)
+    description: str = Field(..., min_length=5)
+    category: str = Field(..., min_length=2, max_length=80)
+    priority: PriorityLevel
+    severity: SeverityLevel
+    target_route: str = Field(..., min_length=1, max_length=512)
+    preconditions: list[str] = Field(default_factory=list)
+    steps: list[FrontendActionStep] = Field(..., min_length=1)
+    expected_result: str = Field(..., min_length=3)
+    checks: FrontendChecks = Field(default_factory=FrontendChecks)
+
+
+class FrontendGenerationOutput(BaseModel):
+    test_cases: list[FrontendGeneratedCase] = Field(..., min_length=1)
+
+
+class BackendAssertion(BaseModel):
+    expected_status_codes: list[int] = Field(..., min_length=1)
+    max_response_time_ms: Optional[int] = Field(default=3000, ge=50, le=60000)
+    required_json_keys: list[str] = Field(default_factory=list)
+    expected_content_type: Optional[str] = None
+
+
+class BackendRequestSpec(BaseModel):
+    method: Literal["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"]
+    path: str = Field(..., min_length=1, max_length=512)
+    query_params: dict[str, Any] = Field(default_factory=dict)
+    headers: dict[str, str] = Field(default_factory=dict)
+    body: Optional[Any] = None
+
+
+class BackendGeneratedCase(BaseModel):
+    test_case_id: str = Field(..., pattern=r"^BE-\d{3,}$")
+    title: str = Field(..., min_length=3, max_length=255)
+    description: str = Field(..., min_length=5)
+    category: str = Field(..., min_length=2, max_length=80)
+    priority: PriorityLevel
+    severity: SeverityLevel
+    is_destructive: bool = False
+    preconditions: list[str] = Field(default_factory=list)
+    request: BackendRequestSpec
+    assertions: BackendAssertion
+    expected_result: str = Field(..., min_length=3)
+
+
+class BackendGenerationOutput(BaseModel):
+    test_cases: list[BackendGeneratedCase] = Field(..., min_length=1)
+
+
+class GenerateTestsRequest(BaseModel):
+    max_cases: int = Field(default=10, ge=1, le=50)
+    focus: Optional[str] = Field(default=None, max_length=255)
+
+
+class TestCaseResponse(BaseModel):
+    id: int
+    project_id: int
+    module_type: str
+    title: str
+    description: str
+    category: str
+    severity: str
+    target_identifier: str
+    is_destructive: bool
+    structured_definition: dict[str, Any]
+    expected_result: str
+    approval_status: str
+    version: int
+    approved_by: Optional[int] = None
+    approved_at: Optional[datetime] = None
+    rejection_reason: Optional[str] = None
+    created_by_ai: bool
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class GenerateTestsResponse(BaseModel):
+    project_id: int
+    module_type: str
+    generated_count: int
+    test_cases: list[TestCaseResponse]

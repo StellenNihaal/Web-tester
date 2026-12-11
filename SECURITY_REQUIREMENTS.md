@@ -1,0 +1,53 @@
+# Security Requirements — AI-Powered Website Testing Automation Platform
+
+## 1. Core Security Principles
+
+1. **Zero Arbitrary AI Code Execution**: The LLM outputs only structured JSON test definitions. No `eval()`, `exec()`, dynamic Python imports, or injected JS scripts from AI output are ever executed.
+2. **Approval Gate**: Execution engines (`frontend_executor.py`, `api_executor.py`) must verify `approval_status == "approved"` at execution time. Editing an approved test invalidates approval immediately.
+3. **Least Privilege & Isolation**: Browser contexts run isolated per test run; credentials are decrypted only inside the executor scope and never persisted in plaintext logs or AI prompts.
+
+---
+
+## 2. Target & Network Security (`security/target_validation.py`)
+
+- **Authorized Target Verification**: Projects must declare `allowed_domains`. Crawling, redirects, and API calls outside `allowed_domains` are blocked.
+- **SSRF Protection**:
+  - Resolve target hostnames to IP addresses before making HTTP/Playwright requests.
+  - Block private (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), loopback (`127.0.0.0/8`, `::1`), link-local / cloud metadata (`169.254.0.0/16`, `fe80::/10`), and multicast/reserved ranges.
+  - Validate every HTTP redirect target against the same IP/domain rules before following.
+  - *(For local development testing against `localhost` staging targets, allow explicit opt-in only via a dedicated non-production config flag, disabled by default.)*
+- **Allowed Schemes**: Permit only `http://` and `https://`; block `file://`, `ftp://`, `javascript:`, `data:`.
+
+---
+
+## 3. Credential & Secret Protection (`security/credential_vault.py`)
+
+- **Encryption at Rest**: Encrypt all `auth_profiles.encrypted_credentials` using authenticated encryption (Fernet / AES-256-GCM) with a master key loaded from environment variables (`VAULT_MASTER_KEY`).
+- **Log & Response Redaction**:
+  - Install a structured logging filter that redacts `Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key`, `password`, `token`, and `secret` fields.
+  - API responses return masked placeholders (e.g., `"********"`) for all stored secrets.
+  - Bug reports and `test_results.redacted_request` strip sensitive headers before saving to MySQL.
+- **AI Prompt Isolation**: Never send usernames, passwords, cookies, or tokens to the LLM. Prompts use symbolic placeholders (e.g., `{{AUTH_USERNAME}}`, `{{AUTH_PASSWORD}}`) resolved only inside `auth_manager.py` at runtime.
+- **Storage State Protection**: Playwright `storage_state.json` files are stored in a restricted directory, scoped per `auth_profile_id`, and deleted when the profile is removed.
+
+---
+
+## 4. Execution & AI Safety (`security/execution_policy.py`, `services/test_validator.py`)
+
+- **Controlled Action Registry**:
+  - Allowed Frontend actions: `navigate`, `click`, `fill`, `select`, `check`, `uncheck`, `press`, `wait_for_selector`, `assert_visible`, `assert_text`, `assert_url`, `assert_title`, `check_responsive`.
+  - Allowed Backend actions: `http_request` with validated method, relative/allowed path, JSON/query params, and declarative assertions (`status_code`, `json_schema`, `response_time_ms`, `header_exists`).
+- **Timeouts & Rate Limits**:
+  - Per-step timeout (e.g., 15s), per-test timeout (e.g., 60s), per-run max duration, and configurable requests-per-second rate limiting per target domain.
+- **Destructive API Protection**:
+  - `DELETE` or state-mutating tests flagged `is_destructive = True` cannot execute against `environment_type == 'production'` and require explicit user approval + confirmation flag on the test run.
+- **Anti-Bot / MFA Respect**:
+  - The platform must **never** attempt to solve, bypass, or automate CAPTCHA, OTP, SMS/email verification, or third-party MFA challenges. When encountered, the test/discovery stops cleanly and reports the auth challenge.
+
+---
+
+## 5. Access Control & Artifact Storage
+
+- **Project-Level Access Control**: Users can access, modify, approve, or run tests only for projects they own or are explicitly granted access to.
+- **Safe Artifact Serving**: `GET /api/v1/evidence/{artifact_id}` resolves paths strictly within `storage/` using canonical path checks (`Path.resolve()` relative-to verification) to prevent path traversal.
+- **Audit Logging**: Record project changes, auth profile updates, test approvals/rejections, and test run triggers in `audit_logs`.

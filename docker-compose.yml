@@ -1,0 +1,126 @@
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: web_tester_mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpassword}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-web_tester}
+      MYSQL_USER: ${MYSQL_USER:-web_tester_user}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-web_tester_pass}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks:
+      - internal_net
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: web_tester_redis
+    restart: unless-stopped
+    networks:
+      - internal_net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    container_name: web_tester_backend
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: mysql+pymysql://${MYSQL_USER:-web_tester_user}:${MYSQL_PASSWORD:-web_tester_pass}@mysql:3306/${MYSQL_DATABASE:-web_tester}
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_DIR: /storage
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./storage:/storage
+    networks:
+      - internal_net
+      - public_net
+
+  frontend-worker:
+    build:
+      context: .
+      dockerfile: docker/worker.Dockerfile
+    container_name: web_tester_frontend_worker
+    restart: unless-stopped
+    command: celery -A app.workers.celery_app worker -Q celery --concurrency=2 -l info
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: mysql+pymysql://${MYSQL_USER:-web_tester_user}:${MYSQL_PASSWORD:-web_tester_pass}@mysql:3306/${MYSQL_DATABASE:-web_tester}
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_DIR: /storage
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./storage:/storage
+    networks:
+      - internal_net
+
+  backend-worker:
+    build:
+      context: .
+      dockerfile: docker/worker.Dockerfile
+    container_name: web_tester_backend_worker
+    restart: unless-stopped
+    command: celery -A app.workers.celery_app worker -Q celery --concurrency=4 -l info
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: mysql+pymysql://${MYSQL_USER:-web_tester_user}:${MYSQL_PASSWORD:-web_tester_pass}@mysql:3306/${MYSQL_DATABASE:-web_tester}
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_DIR: /storage
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./storage:/storage
+    networks:
+      - internal_net
+
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+    container_name: web_tester_frontend
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./docker/certs:/etc/nginx/certs:ro
+    depends_on:
+      - backend
+    networks:
+      - public_net
+
+networks:
+  internal_net:
+    driver: bridge
+    internal: true
+  public_net:
+    driver: bridge
+
+volumes:
+  mysql_data:

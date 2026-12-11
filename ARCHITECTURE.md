@@ -1,0 +1,162 @@
+# System Architecture — AI-Powered Website Testing Automation Platform
+
+## 1. Architectural Style
+
+The system uses a **Modular Monolith** backend with asynchronous **Celery + Redis** workers, a **React + TypeScript + Vite** frontend, **MySQL** for persistent relational data, and **Playwright** for browser and API automation.
+
+This avoids premature microservices overhead while keeping strict internal module boundaries so each engine can later be extracted if needed.
+
+---
+
+## 2. High-Level Architecture
+
+```mermaid
+flowchart TB
+    User["User (Browser)"] --> Nginx["Nginx Reverse Proxy"]
+    Nginx --> FE["React + TypeScript Frontend (Vite)"]
+    Nginx --> API["FastAPI Modular Monolith"]
+
+    API --> DB[(MySQL 8.0)]
+    API --> Redis[(Redis Broker / Cache)]
+    API --> Vault["Credential Vault (Encrypted)"]
+
+    Redis --> FEWorker["Celery Frontend Worker"]
+    Redis --> BEWorker["Celery Backend Worker"]
+
+    FEWorker --> BrowserEng["Playwright Browser Engine"]
+    FEWorker --> FDisc["Frontend Discovery Engine"]
+    FEWorker --> FExec["Frontend Playwright Executor"]
+    FEWorker --> Evid["Evidence Collector"]
+
+    BEWorker --> BDisc["API Discovery Engine"]
+    BEWorker --> BExec["Backend API Executor (APIRequestContext)"]
+
+    API --> AIGen["AI Test Generation Service"]
+    AIGen --> Validator["Test Validator & Action Registry"]
+
+    FExec --> Evid
+    Evid --> Storage["Storage (Screenshots / Videos / Traces / Reports)"]
+    FExec --> Rep["Reporting Engine"]
+    BExec --> Rep
+    Rep --> DB
+```
+
+---
+
+## 3. Folder Structure
+
+```text
+Web tester/
+│
+├── frontend/
+│   ├── dashboard/           # Main React + TypeScript + Vite shell & overview
+│   ├── projects/            # Project creation, target config, domain verification
+│   ├── frontend-testing/    # Frontend discovery & execution views
+│   ├── backend-testing/     # API discovery, OpenAPI/Postman import & execution views
+│   ├── authentication/      # Auth profile management (frontend & backend)
+│   ├── test-cases/          # Review, edit, approve/reject, batch approval UI
+│   ├── execution/           # Live/polled test run status & logs
+│   └── reports/             # Bug reports, screenshots, videos, trace viewer links
+│
+├── backend/
+│   ├── app/
+│   │   ├── main.py          # FastAPI entrypoint, middleware, router registration
+│   │   ├── config.py        # Pydantic Settings (env vars, DB, Redis, LLM, storage)
+│   │   │
+│   │   ├── api/             # FastAPI route handlers (thin HTTP layer)
+│   │   │   ├── projects.py
+│   │   │   ├── frontend_tests.py
+│   │   │   ├── backend_tests.py
+│   │   │   ├── authentication.py
+│   │   │   └── reports.py
+│   │   │
+│   │   ├── services/        # Business logic & orchestration
+│   │   │   ├── website_analyzer.py
+│   │   │   ├── route_discovery.py
+│   │   │   ├── api_discovery.py
+│   │   │   ├── test_generator.py
+│   │   │   ├── test_validator.py
+│   │   │   └── report_generator.py
+│   │   │
+│   │   ├── automation/      # Playwright & HTTP execution primitives
+│   │   │   ├── browser_engine.py
+│   │   │   ├── frontend_executor.py
+│   │   │   ├── api_executor.py
+│   │   │   ├── auth_manager.py
+│   │   │   └── evidence_collector.py
+│   │   │
+│   │   ├── workers/         # Celery app & async task definitions
+│   │   │   ├── frontend_worker.py
+│   │   │   └── backend_worker.py
+│   │   │
+│   │   ├── security/        # Encryption, SSRF guard, execution policies
+│   │   │   ├── credential_vault.py
+│   │   │   ├── target_validation.py
+│   │   │   └── execution_policy.py
+│   │   │
+│   │   ├── models/          # SQLAlchemy ORM models
+│   │   ├── schemas/         # Pydantic request/response & AI test JSON schemas
+│   │   └── database/        # Engine, session factory, Alembic migrations
+│   │
+│   ├── tests/               # Pytest unit & integration test suites
+│   └── requirements.txt
+│
+├── storage/
+│   ├── screenshots/
+│   ├── recordings/
+│   ├── traces/
+│   └── reports/
+│
+├── docker/                  # Dockerfiles (backend, frontend, nginx)
+└── docker-compose.yml       # Orchestration: mysql, redis, backend, workers, frontend, nginx
+```
+
+---
+
+## 4. Core Component Responsibilities
+
+1. **FastAPI Application (`backend/app/api/`)**: Validates HTTP requests via Pydantic, enforces project-level access and security policies, persists state to MySQL, and dispatches long-running tasks to Celery.
+2. **Frontend Discovery Engine (`services/website_analyzer.py`, `services/route_discovery.py`)**: Uses `automation/browser_engine.py` to crawl authorized internal routes, extract DOM elements (forms, inputs, buttons, links), detect auth walls, and capture browser network requests.
+3. **Backend Discovery Engine (`services/api_discovery.py`)**: Normalizes endpoints from OpenAPI/Swagger specs, captured browser network logs, Postman collections, and manual imports into a unified endpoint catalog.
+4. **AI Test Generation Service (`services/test_generator.py`)**: Sends sanitized discovery metadata (never credentials) to the configured LLM API, requesting structured JSON matching `schemas/` test definitions.
+5. **Test Validator & Controlled Action Registry (`services/test_validator.py`)**: Validates every AI-generated test case against strict Pydantic models and a whitelist of allowed actions (`navigate`, `click`, `fill`, `select`, `assert_visible`, `assert_text`, `assert_url`, `http_request`, etc.). Rejects any unknown action or code-like payload.
+6. **Authentication Manager (`automation/auth_manager.py` + `security/credential_vault.py`)**: Decrypts credentials only in-memory inside the worker/executor right before use, performs form login or injects headers/tokens/cookies, and saves isolated `storage_state` files under protected paths.
+7. **Execution Engines (`automation/frontend_executor.py`, `automation/api_executor.py`)**:
+   - **Frontend Executor**: Verifies `approval_status == "approved"`, runs Playwright steps in an isolated context with tracing/video/console/network listeners enabled.
+   - **Backend Executor**: Verifies `approval_status == "approved"`, executes HTTP calls via Playwright `APIRequestContext` with timeouts, rate limits, and destructive-operation guards.
+8. **Evidence Manager (`automation/evidence_collector.py`)**: Saves screenshots, `.webm` recordings, `.zip` Playwright traces, and redacted console/network logs to `storage/` and registers paths in MySQL.
+9. **Reporting Engine (`services/report_generator.py`)**: Aggregates `test_results` and `evidence_artifacts` into structured `bug_reports` with severity classification and exportable formats (JSON/HTML/Markdown).
+
+---
+
+## 5. Module Dependencies
+
+```text
+api/* ──▶ services/* ──▶ automation/* ──▶ security/*
+  │           │               │
+  ▼           ▼               ▼
+schemas/*   models/*       storage/
+              │
+              ▼
+          database/* (MySQL + Alembic)
+
+workers/* ──▶ services/* & automation/* (executed asynchronously via Redis/Celery)
+```
+
+- **Strict Independence Rule**: `frontend_executor.py` and `api_executor.py` do not depend on each other. Frontend discovery can optionally emit observed XHR/fetch requests to `api_discovery.py` as a data source, without coupling execution.
+
+---
+
+## 6. Deployment Topology
+
+- **Local Development (Windows)**:
+  - MySQL & Redis via Docker Compose (or local services)
+  - FastAPI via `.venv\Scripts\fastapi.exe dev app/main.py`
+  - Celery worker via `.venv\Scripts\celery.exe -A app.workers.celery_app worker --pool=solo -l info` (Windows requires `--pool=solo` or `threads`)
+  - React Vite dev server via `npm run dev` (proxying `/api` to FastAPI)
+- **Containerized Production (`docker-compose.yml`)**:
+  - `nginx` → serves built React static assets and reverse-proxies `/api/` to `backend`
+  - `backend` (FastAPI + Uvicorn/Gunicorn)
+  - `frontend-worker` & `backend-worker` (Celery with Playwright image for frontend worker)
+  - `mysql` (MySQL 8.0 with named volume)
+  - `redis` (Redis 7+)

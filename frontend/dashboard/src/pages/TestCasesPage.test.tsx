@@ -1,0 +1,218 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AUTH_STORAGE_KEY } from '../api/client';
+import App from '../App';
+
+describe('AI Test Case Generation Interface', () => {
+  beforeEach(() => {
+    window.sessionStorage.setItem(AUTH_STORAGE_KEY, 'tester@example.com');
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    window.sessionStorage.clear();
+  });
+
+  it('generates frontend and backend test cases separately without auto-executing', async () => {
+    const feCases: unknown[] = [];
+    const beCases: unknown[] = [];
+    let executedRunCalled = false;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method || 'GET';
+
+      if (url.endsWith('/api/health')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({ status: 'ok', database: 'connected' }),
+        } as Response;
+      }
+      if (url.endsWith('/api/api/v1/projects')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => [
+            {
+              id: 1,
+              owner_id: 1,
+              name: 'AI Gen App',
+              base_url: 'https://app.example.com',
+              api_base_url: 'https://api.example.com',
+              swagger_url: null,
+              allowed_domains: ['app.example.com'],
+              environment_type: 'staging',
+              target_verified: true,
+              created_at: '2026-12-08T10:00:00Z',
+              updated_at: '2026-12-08T10:00:00Z',
+            },
+          ],
+        } as Response;
+      }
+      if (url.includes('/frontend/pages')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => [
+            { id: 1, route_path: '/login', title: 'Login', url: 'https://app.example.com/login' },
+          ],
+        } as Response;
+      }
+      if (url.includes('/backend/endpoints')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => [
+            { id: 1, method: 'GET', path: '/users', summary: 'List users' },
+          ],
+        } as Response;
+      }
+      if (url.includes('/jobs/generate-frontend') && method === 'POST') {
+        const created = {
+          id: 10,
+          project_id: 1,
+          module_type: 'frontend',
+          title: '[FE-001] Valid login',
+          description: 'Tests login form',
+          category: 'authentication',
+          severity: 'critical',
+          target_identifier: '/login',
+          is_destructive: false,
+          structured_definition: {
+            test_case_id: 'FE-001',
+            priority: 'P0',
+            preconditions: ['User exists'],
+            steps: [{ action: 'navigate', url: '/login' }],
+          },
+          expected_result: 'Redirects to /dashboard',
+          approval_status: 'pending',
+          version: 1,
+          created_by_ai: true,
+          created_at: '2026-12-08T10:00:00Z',
+          updated_at: '2026-12-08T10:00:00Z',
+        };
+        feCases.push(created);
+        return {
+          ok: true,
+          status: 202,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({
+            id: 81,
+            project_id: 1,
+            user_id: 1,
+            job_type: 'frontend_test_generation',
+            status: 'completed',
+            progress_percent: 100,
+            current_step: 'Generated 1 frontend test case(s)',
+            result_reference: { generated_count: 1, test_case_ids: [10] },
+            created_at: '2026-12-08T10:00:00Z',
+            updated_at: '2026-12-08T10:00:02Z',
+          }),
+        } as Response;
+      }
+      if (url.includes('/jobs/generate-backend') && method === 'POST') {
+        const created = {
+          id: 20,
+          project_id: 1,
+          module_type: 'backend',
+          title: '[BE-001] List users 200',
+          description: 'Tests GET /users',
+          category: 'functional',
+          severity: 'high',
+          target_identifier: 'GET /users',
+          is_destructive: false,
+          structured_definition: {
+            test_case_id: 'BE-001',
+            priority: 'P1',
+            preconditions: [],
+            request: { method: 'GET', path: '/users' },
+            assertions: { expected_status_codes: [200] },
+          },
+          expected_result: 'HTTP 200',
+          approval_status: 'pending',
+          version: 1,
+          created_by_ai: true,
+          created_at: '2026-12-08T10:00:00Z',
+          updated_at: '2026-12-08T10:00:00Z',
+        };
+        beCases.push(created);
+        return {
+          ok: true,
+          status: 202,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({
+            id: 82,
+            project_id: 1,
+            user_id: 1,
+            job_type: 'backend_test_generation',
+            status: 'completed',
+            progress_percent: 100,
+            current_step: 'Generated 1 backend test case(s)',
+            result_reference: { generated_count: 1, test_case_ids: [20] },
+            created_at: '2026-12-08T10:00:00Z',
+            updated_at: '2026-12-08T10:00:02Z',
+          }),
+        } as Response;
+      }
+      if (url.includes('/test-cases?module_type=frontend')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => [...feCases],
+        } as Response;
+      }
+      if (url.includes('/test-cases?module_type=backend')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => [...beCases],
+        } as Response;
+      }
+      if (url.includes('/runs')) {
+        executedRunCalled = true;
+      }
+      return { ok: true, status: 200, headers: new Headers({ 'content-type': 'application/json' }), json: async () => [] } as Response;
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/test-cases']}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'AI Test Case Generation' })).toBeTruthy();
+      expect(screen.getByText('/login')).toBeTruthy();
+      expect(screen.getByText('GET /users')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Generate Frontend Tests' }));
+    await waitFor(() => {
+      expect(screen.getByText('FE-001')).toBeTruthy();
+      expect(screen.getByText('[FE-001] Valid login')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Generate Backend Tests' }));
+    await waitFor(() => {
+      expect(screen.getByText('BE-001')).toBeTruthy();
+      expect(screen.getByText('[BE-001] List users 200')).toBeTruthy();
+    });
+
+    expect(executedRunCalled).toBe(false);
+
+    // Inspect details modal
+    const inspectButtons = screen.getAllByRole('button', { name: 'Inspect' });
+    fireEvent.click(inspectButtons[0]);
+    expect(screen.getByRole('dialog', { name: '[FE-001] Valid login' })).toBeTruthy();
+    expect(screen.getByText('User exists')).toBeTruthy();
+    expect(screen.getByText('Redirects to /dashboard')).toBeTruthy();
+  });
+});
