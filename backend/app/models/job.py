@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any, Optional
 
-from sqlalchemy import Enum, ForeignKey, Integer, JSON, String, Text
+from sqlalchemy import Enum, ForeignKey, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.base import Base, DateTime6, TimestampMixin, UnsignedBigInt
@@ -11,6 +11,13 @@ class BackgroundJob(Base, TimestampMixin):
     """Persistent background job state for crawling, AI generation, and test execution."""
 
     __tablename__ = "background_jobs"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id",
+            "auto_signup_idempotency_key",
+            name="uq_background_jobs_project_auto_signup_idem",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(UnsignedBigInt, primary_key=True, autoincrement=True)
     project_id: Mapped[int] = mapped_column(
@@ -48,6 +55,7 @@ class BackgroundJob(Base, TimestampMixin):
     current_step: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     celery_task_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     idempotency_key: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, index=True)
+    auto_signup_idempotency_key: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     request_payload: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
     result_reference: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
     error_details: Mapped[Optional[str]] = mapped_column(Text, nullable=True)

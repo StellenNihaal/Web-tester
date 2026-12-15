@@ -1,9 +1,13 @@
 import threading
 import time
 from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy.orm import Session
 
 from app.models.project import Project
 from app.models.test_case import TestCase
+from app.security.target_validation import extract_hostname, is_domain_allowed
 
 
 class ExecutionPolicyError(PermissionError):
@@ -75,3 +79,56 @@ def enforce_test_execution_policy(
                 raise ExecutionPolicyError(
                     f"Destructive test case {tc.id} requires confirm_destructive=true."
                 )
+
+
+def enforce_verified_target(
+    project: Project | Any | None,
+    *,
+    target_url: str | None = None,
+    require_verified_target: bool = False,
+    db: Session | Any | None = None,
+    expected_project_id: int | None = None,
+) -> None:
+    """Enforce authoritative server-side target verification and project domain ownership.
+
+    Never trusts caller-supplied target_verified flags in payloads, scenarios, or options.
+    When a real SQLAlchemy Session `db` is provided, re-queries the authoritative Project row
+    to catch verification revocations between dispatch and worker execution.
+    SSRF validation remains separate via `validate_target_url()`.
+    """
+    if not require_verified_target:
+        return
+
+    auth_project = project
+    pid = expected_project_id if expected_project_id is not None else getattr(project, "id", None)
+    if isinstance(db, Session) and pid is not None:
+        auth_project = db.query(Project).filter(Project.id == int(pid)).first()
+
+    if auth_project is None:
+        raise ExecutionPolicyError("Authoritative project record not found for target verification.")
+
+    if expected_project_id is not None and getattr(auth_project, "id", None) != expected_project_id:
+        raise ExecutionPolicyError(
+            f"Target verification project mismatch: expected {expected_project_id}, got {getattr(auth_project, 'id', None)}."
+        )
+
+    if getattr(auth_project, "target_verified", False) is not True:
+        raise ExecutionPolicyError(
+            f"Project {getattr(auth_project, 'id', None)} target is not verified "
+            "(target_verified=True is required before execution)."
+        )
+
+    if target_url:
+        host = extract_hostname(target_url)
+        allowed = list(getattr(auth_project, "allowed_domains", None) or [])
+        if not allowed:
+            for base in (getattr(auth_project, "base_url", None), getattr(auth_project, "api_base_url", None)):
+                if base:
+                    try:
+                        allowed.append(extract_hostname(base))
+                    except Exception:
+                        pass
+        if not allowed or not is_domain_allowed(host, allowed):
+            raise ExecutionPolicyError(
+                f"Target host '{host}' is not within verified project {getattr(auth_project, 'id', None)} allowed domains."
+            )

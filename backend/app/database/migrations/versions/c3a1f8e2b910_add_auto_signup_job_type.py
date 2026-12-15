@@ -45,7 +45,15 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute("DELETE FROM background_jobs WHERE job_type = 'auto_signup'")
+    bind = op.get_bind()
+    count = bind.execute(
+        sa.text("SELECT COUNT(*) FROM background_jobs WHERE job_type = 'auto_signup'")
+    ).scalar()
+    if count and int(count) > 0:
+        raise RuntimeError(
+            f"Refusing to downgrade: {int(count)} 'auto_signup' job record(s) exist in background_jobs. "
+            "Archive or remove them explicitly before downgrading."
+        )
     op.alter_column(
         "background_jobs",
         "job_type",

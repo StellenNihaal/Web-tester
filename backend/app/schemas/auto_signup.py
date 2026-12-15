@@ -130,6 +130,17 @@ class AutoSignupScenario(BaseModel):
         return data
 
 
+class VerifiedDeliveryConfig(BaseModel):
+    """Explicit email/SMS delivery policy for Auto Signup execution."""
+
+    mode: Literal["non_delivery", "verified_test_sink", "explicitly_authorized_delivery"] = "non_delivery"
+    verified_email_sink_domains: list[str] = Field(default_factory=list)
+    verified_sms_sink_numbers: list[str] = Field(default_factory=list)
+    sink_verified: bool = False
+    allow_real_delivery: bool = False
+    explicit_delivery_authorized_by: Optional[str] = None
+
+
 class AutoSignupBatchApproval(BaseModel):
     """Scoped batch authorization record for AUTOMATIC Auto Signup execution."""
 
@@ -200,6 +211,11 @@ class AutoSignupDataGenerationResult(BaseModel):
     scenarios: list[AutoSignupScenario] = Field(default_factory=list)
     ai_assisted: bool = False
     warnings: list[str] = Field(default_factory=list)
+    rag_used: bool = False
+    rag_retrieval_method: Optional[str] = None
+    rag_attribution: list[dict[str, Any]] = Field(default_factory=list)
+    rag_confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    assumptions: list[str] = Field(default_factory=list)
 
     def to_redacted_summary(self) -> dict[str, Any]:
         """Return a report-safe summary with all sensitive values redacted."""
@@ -210,6 +226,11 @@ class AutoSignupDataGenerationResult(BaseModel):
             "negative_datasets": [d.to_redacted_dict() for d in self.negative_datasets],
             "ai_assisted": self.ai_assisted,
             "warnings": list(self.warnings),
+            "rag_used": self.rag_used,
+            "rag_retrieval_method": self.rag_retrieval_method,
+            "rag_attribution": list(self.rag_attribution),
+            "rag_confidence": self.rag_confidence,
+            "assumptions": list(self.assumptions),
         }
 
 
@@ -223,6 +244,11 @@ class AutoSignupScenarioGenerationResult(BaseModel):
     scenarios: list[AutoSignupScenario] = Field(default_factory=list)
     ai_assisted: bool = False
     warnings: list[str] = Field(default_factory=list)
+    rag_used: bool = False
+    rag_retrieval_method: Optional[str] = None
+    rag_attribution: list[dict[str, Any]] = Field(default_factory=list)
+    rag_confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    assumptions: list[str] = Field(default_factory=list)
 
     def to_redacted_summary(self) -> dict[str, Any]:
         """Return a log/report-safe summary with sensitive field values redacted."""
@@ -233,6 +259,11 @@ class AutoSignupScenarioGenerationResult(BaseModel):
             "negative_scenarios": [s.to_redacted_dict() for s in self.negative_scenarios],
             "ai_assisted": self.ai_assisted,
             "warnings": list(self.warnings),
+            "rag_used": self.rag_used,
+            "rag_retrieval_method": self.rag_retrieval_method,
+            "rag_attribution": list(self.rag_attribution),
+            "rag_confidence": self.rag_confidence,
+            "assumptions": list(self.assumptions),
         }
 
 

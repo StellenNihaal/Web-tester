@@ -50,6 +50,7 @@ class ApiExecutor:
         auth_profile: AuthProfile | None = None,
         confirm_destructive: bool = False,
         allow_local: bool = False,
+        finalize_run: bool = True,
     ) -> TestRun:
         enforce_test_execution_policy(
             project, test_cases, confirm_destructive=confirm_destructive
@@ -65,8 +66,9 @@ class ApiExecutor:
             auth_params = bundle.query_params
 
         test_run.status = "running"
-        test_run.started_at = utc_now()
-        test_run.total_tests = len(test_cases)
+        test_run.started_at = test_run.started_at or utc_now()
+        if finalize_run or not test_run.total_tests:
+            test_run.total_tests = len(test_cases)
         self.db.commit()
 
         passed = 0
@@ -98,14 +100,18 @@ class ApiExecutor:
             finally:
                 req_ctx.dispose()
 
-        test_run.passed_tests = passed
-        test_run.failed_tests = failed
-        test_run.error_tests = errors
-        test_run.status = "completed"
-        test_run.finished_at = utc_now()
-        self.db.commit()
-        self.db.refresh(test_run)
-        ReportGeneratorService(self.db).generate_for_run(test_run)
+        if finalize_run:
+            test_run.passed_tests = passed
+            test_run.failed_tests = failed
+            test_run.error_tests = errors
+            test_run.status = "completed"
+            test_run.finished_at = utc_now()
+            self.db.commit()
+            self.db.refresh(test_run)
+            ReportGeneratorService(self.db).generate_for_run(test_run)
+        else:
+            self.db.commit()
+            self.db.refresh(test_run)
         return test_run
 
     def _execute_single_api_test(

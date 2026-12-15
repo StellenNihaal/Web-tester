@@ -1,0 +1,242 @@
+import logging
+from typing import Any, Literal, Optional
+
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.models.project import Project
+from app.models.test_case import TestCase
+from app.models.user import User
+from app.security.access_control import verify_project_access
+from app.security.execution_policy import ExecutionPolicyError
+from app.security.redaction import redact_sensitive_data, redact_url
+from app.testing_library.orchestrator import CapabilityPlanItem, UnifiedTestPlan
+from app.testing_library.scenario_model import FunctionalTestCase
+
+logger = logging.getLogger(__name__)
+
+_VALID_SEVERITIES = {"critical", "high", "medium", "low"}
+
+
+class FunctionalPersistenceResult(BaseModel):
+    """Summary of persisted and reused TestCase records for a UnifiedTestPlan."""
+
+    plan_id: str
+    project_id: int
+    created_case_ids: list[int] = Field(default_factory=list)
+    reused_case_ids: list[int] = Field(default_factory=list)
+    skipped_capabilities: dict[str, str] = Field(default_factory=dict)
+    plan_case_map: dict[str, int] = Field(default_factory=dict)
+
+
+def redact_functional_case_fields(fc: FunctionalTestCase) -> FunctionalTestCase:
+    """Redact sensitive values inside a FunctionalTestCase without corrupting schema-typed fields like secret_refs."""
+    return fc.model_copy(
+        update={
+            "source_discovery_refs": redact_sensitive_data(fc.source_discovery_refs),
+            "steps": [
+                s.model_copy(
+                    update={
+                        "input_data": redact_sensitive_data(s.input_data),
+                        "target": redact_url(s.target) if s.target else None,
+                    }
+                )
+                for s in fc.steps
+            ],
+            "test_data": (
+                fc.test_data.model_copy(
+                    update={"inputs": redact_sensitive_data(fc.test_data.inputs)}
+                )
+                if fc.test_data is not None
+                else None
+            ),
+        }
+    )
+
+
+def _resolve_db_module_type(fc: FunctionalTestCase) -> Literal["frontend", "backend"]:
+    """Map FunctionalTestCase execution scope to the existing MySQL testcase_module_enum."""
+    if fc.execution_scope == "backend":
+        return "backend"
+    if fc.execution_scope == "combined" and fc.steps and all(s.scope == "backend" for s in fc.steps):
+        return "backend"
+    return "frontend"
+
+
+def _resolve_target_identifier(fc: FunctionalTestCase, plan_target_url: str) -> str:
+    """Extract a redacted target identifier for TestCase storage."""
+    for step in fc.steps:
+        if step.target:
+            return redact_url(step.target)[:512]
+    return redact_url(plan_target_url)[:512]
+
+
+class FunctionalTestCasePersistenceBridge:
+    """Idempotently persists in-memory FunctionalTestCase scenarios as pending-approval TestCase rows."""
+
+    def __init__(self, db: Session) -> None:
+        self.db = db
+
+    def persist_plan_cases(
+        self,
+        plan: UnifiedTestPlan,
+        *,
+        project_id: int,
+        user_id: Optional[int] = None,
+    ) -> tuple[UnifiedTestPlan, FunctionalPersistenceResult]:
+        """Persist missing capability scenarios into TestCase (pending approval) and populate test_case_db_id."""
+        if plan.project_id != project_id:
+            raise ExecutionPolicyError(
+                f"Plan project_id ({plan.project_id}) does not match project_id ({project_id})."
+            )
+
+        project = self.db.query(Project).filter(Project.id == project_id).first()
+        if project is None:
+            raise ValueError(f"Project {project_id} not found.")
+
+        if user_id is not None:
+            user = self.db.query(User).filter(User.id == user_id).first()
+            if user is None:
+                raise ValueError(f"User {user_id} not found.")
+            verify_project_access(project, user)
+
+        # Load existing project TestCases once for idempotent plan-level matching and ownership checks
+        existing_project_cases = (
+            self.db.query(TestCase)
+            .filter(TestCase.project_id == project.id)
+            .order_by(TestCase.id.asc())
+            .all()
+        )
+        by_id: dict[int, TestCase] = {tc.id: tc for tc in existing_project_cases}
+        by_plan_key: dict[tuple[str, str, str], TestCase] = {}
+        for tc in existing_project_cases:
+            sdef = tc.structured_definition if isinstance(tc.structured_definition, dict) else {}
+            p_id = sdef.get("plan_id")
+            c_id = sdef.get("capability_id")
+            fc_id = sdef.get("functional_case_id") or sdef.get("test_case_id")
+            if p_id and c_id and fc_id:
+                by_plan_key[(str(p_id), str(c_id), str(fc_id))] = tc
+
+        created_ids: list[int] = []
+        reused_ids: list[int] = []
+        skipped_caps: dict[str, str] = {}
+        plan_case_map: dict[str, int] = {}
+        updated_items: list[CapabilityPlanItem] = []
+
+        try:
+            for item in plan.capability_items:
+                cid = item.capability_id
+                if cid == "auto_signup":
+                    skipped_caps[cid] = "Auto Signup uses its dedicated batch persistence workflow."
+                    updated_items.append(item)
+                    continue
+                if item.error or not item.functional_cases:
+                    updated_items.append(item)
+                    continue
+
+                raw_list: list[dict[str, Any]] = [
+                    dict(r) if isinstance(r, dict) else {} for r in item.raw_scenarios
+                ]
+                while len(raw_list) < len(item.functional_cases):
+                    raw_list.append({})
+
+                for idx, fc in enumerate(item.functional_cases):
+                    raw_entry = raw_list[idx]
+                    existing_db_id = raw_entry.get("test_case_db_id")
+
+                    if existing_db_id is not None:
+                        db_id_int = int(existing_db_id)
+                        existing_tc = by_id.get(db_id_int)
+                        if existing_tc is None:
+                            raise ExecutionPolicyError(
+                                f"TestCase ID {db_id_int} does not exist or does not belong to project {project.id}."
+                            )
+                        reused_ids.append(existing_tc.id)
+                        plan_case_map[f"{cid}:{fc.test_case_id}"] = existing_tc.id
+                        raw_entry["test_case_db_id"] = existing_tc.id
+                        raw_entry["approval_status"] = existing_tc.approval_status
+                        continue
+
+                    lookup_key = (plan.plan_id, cid, fc.test_case_id)
+                    matched_tc = by_plan_key.get(lookup_key)
+                    if matched_tc is not None:
+                        reused_ids.append(matched_tc.id)
+                        plan_case_map[f"{cid}:{fc.test_case_id}"] = matched_tc.id
+                        raw_entry["test_case_db_id"] = matched_tc.id
+                        raw_entry["approval_status"] = matched_tc.approval_status
+                        continue
+
+                    # Redact sensitive values while preserving FunctionalTestCase schema structure; never auto-approve
+                    fc_redacted = redact_functional_case_fields(fc)
+                    sdef = fc_redacted.to_structured_definition()
+                    sdef["capability_id"] = cid
+                    sdef["functional_case_id"] = fc_redacted.test_case_id
+                    sdef["plan_id"] = plan.plan_id
+                    sdef["execution_scope"] = fc_redacted.execution_scope
+                    sdef["start_url"] = redact_url(plan.target_url)
+                    sdef["scenario_metadata"] = {
+                        "module": fc_redacted.module,
+                        "feature": fc_redacted.feature,
+                        "priority": fc_redacted.priority,
+                        "test_type": fc_redacted.test_type,
+                        "user_role": fc_redacted.user_role,
+                        "capability_id": cid,
+                        "plan_id": plan.plan_id,
+                        "source_discovery_refs": redact_sensitive_data(fc_redacted.source_discovery_refs),
+                    }
+                    if isinstance(raw_entry.get("request"), dict):
+                        sdef["request"] = redact_sensitive_data(raw_entry["request"])
+                    if isinstance(raw_entry.get("assertions"), dict):
+                        sdef["assertions"] = redact_sensitive_data(raw_entry["assertions"])
+
+                    severity = fc_redacted.severity if fc_redacted.severity in _VALID_SEVERITIES else "medium"
+                    category = "security" if cid == "security_testing" else fc_redacted.test_type
+                    expected_summary = (
+                        fc_redacted.expected_results[0].summary
+                        if fc_redacted.expected_results
+                        else "Expected scenario outcome"
+                    )
+
+                    new_tc = TestCase(
+                        project_id=project.id,
+                        module_type=_resolve_db_module_type(fc_redacted),
+                        title=f"[{fc_redacted.test_case_id}] {fc_redacted.title}"[:255],
+                        description=fc_redacted.description,
+                        category=category[:80],
+                        severity=severity,
+                        target_identifier=_resolve_target_identifier(fc_redacted, plan.target_url),
+                        is_destructive=bool(fc_redacted.is_destructive),
+                        structured_definition=sdef,
+                        expected_result=str(redact_sensitive_data(expected_summary)),
+                        approval_status="pending",
+                        approved_by=None,
+                        approved_at=None,
+                        created_by_ai=True,
+                    )
+                    self.db.add(new_tc)
+                    self.db.flush()
+
+                    by_id[new_tc.id] = new_tc
+                    by_plan_key[lookup_key] = new_tc
+                    created_ids.append(new_tc.id)
+                    plan_case_map[f"{cid}:{fc.test_case_id}"] = new_tc.id
+                    raw_entry["test_case_db_id"] = new_tc.id
+                    raw_entry["approval_status"] = "pending"
+
+                updated_items.append(item.model_copy(update={"raw_scenarios": raw_list}))
+
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+
+        updated_plan = plan.model_copy(update={"capability_items": updated_items})
+        result = FunctionalPersistenceResult(
+            plan_id=plan.plan_id,
+            project_id=project.id,
+            created_case_ids=created_ids,
+            reused_case_ids=reused_ids,
+            skipped_capabilities=skipped_caps,
+            plan_case_map=plan_case_map,
+        )
+        return updated_plan, result

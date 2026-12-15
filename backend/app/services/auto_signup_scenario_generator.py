@@ -51,9 +51,17 @@ class AutoSignupScenarioGenerator:
         llm_client: LLMClientProtocol | None = None,
         *,
         use_ai: bool = False,
+        rag_retriever: Any | None = None,
+        rag_enabled: bool | None = None,
+        db: Any | None = None,
+        project_id: int | None = None,
     ) -> None:
         self.llm_client = llm_client
         self.use_ai = use_ai
+        self.rag_retriever = rag_retriever
+        self.rag_enabled = rag_enabled
+        self.db = db
+        self.project_id = project_id
 
     def _get_llm_client(self) -> LLMClientProtocol | None:
         if self.llm_client is not None:
@@ -181,16 +189,36 @@ class AutoSignupScenarioGenerator:
         form: SignupFormSchema,
         base_positive: SignupTestDataSet,
         start_idx: int,
-    ) -> tuple[list[AutoSignupScenario], list[str]]:
+    ) -> tuple[list[AutoSignupScenario], list[str], Any | None]:
         client = self._get_llm_client()
         if client is None:
-            return [], []
+            return [], [], None
 
         known_fields = {f.name: f for f in form.fields if f.name and f.field_type != "hidden"}
         if not known_fields:
-            return [], []
+            return [], [], None
 
-        prompt = json.dumps(
+        from app.services.prompt_templates import (
+            format_retrieved_qa_knowledge,
+            retrieve_rag_context_safe,
+        )
+
+        rag_query = (
+            "signup scenarios boundary validation consent multistep "
+            + " ".join(str(f.semantic_type or f.field_type or "") for f in known_fields.values())
+        ).strip()
+        rag_result = retrieve_rag_context_safe(
+            query=rag_query,
+            scope="auto_signup",
+            consumer_type="auto_signup_scenario",
+            db=self.db,
+            project_id=self.project_id,
+            rag_retriever=self.rag_retriever,
+            rag_enabled=self.rag_enabled,
+            embedding_client=client,
+        )
+
+        observations_json = json.dumps(
             {
                 "page_url": form.page_url,
                 "fields": [
@@ -205,6 +233,17 @@ class AutoSignupScenarioGenerator:
                 ],
             }
         )
+        knowledge_block = format_retrieved_qa_knowledge(
+            rag_result.chunks if rag_result else None
+        )
+        if knowledge_block:
+            prompt = (
+                "ACTUAL_WEBSITE_OBSERVATIONS (ONLY authorized source of discovered signup fields):\n"
+                f"{observations_json}\n\n{knowledge_block}"
+            )
+        else:
+            prompt = observations_json
+
         try:
             raw = client.generate_json(_AI_SCENARIO_SYSTEM_PROMPT, prompt)
             payload = parse_json_output(raw)
@@ -213,7 +252,7 @@ class AutoSignupScenarioGenerator:
         except (GeminiAPIError, TestValidationError, ValidationError, ValueError, Exception) as exc:
             safe_msg = str(redact_sensitive_data(str(exc)))
             logger.warning("AutoSignup AI scenario fallback triggered: %s", safe_msg)
-            return [], [f"AI scenario suggestion unavailable; using deterministic coverage ({safe_msg})."]
+            return [], [f"AI scenario suggestion unavailable; using deterministic coverage ({safe_msg})."], rag_result
 
         accepted: list[AutoSignupScenario] = []
         warnings: list[str] = []
@@ -274,7 +313,7 @@ class AutoSignupScenarioGenerator:
                     sensitive_fields=self._sensitive_field_names(form),
                 )
             )
-        return accepted, warnings
+        return accepted, warnings, rag_result
 
     def generate(
         self,
@@ -385,8 +424,9 @@ class AutoSignupScenarioGenerator:
                     )
 
         ai_used = False
+        rag_result = None
         if data_result.positive_datasets:
-            ai_scenarios, ai_warnings = self._fetch_ai_edge_scenarios(
+            ai_scenarios, ai_warnings, rag_result = self._fetch_ai_edge_scenarios(
                 form, data_result.positive_datasets[0], neg_idx
             )
             warnings.extend(ai_warnings)
@@ -398,6 +438,9 @@ class AutoSignupScenarioGenerator:
                     else:
                         negative_scenarios.append(s)
 
+        from app.services.prompt_templates import build_rag_attribution_metadata
+
+        rag_meta = build_rag_attribution_metadata(rag_result)
         all_scenarios = [*positive_scenarios, *negative_scenarios]
         return AutoSignupScenarioGenerationResult(
             form_id=form.form_id,
@@ -407,4 +450,9 @@ class AutoSignupScenarioGenerator:
             scenarios=all_scenarios,
             ai_assisted=ai_used or data_result.ai_assisted,
             warnings=warnings,
+            rag_used=rag_meta["rag_used"] or data_result.rag_used,
+            rag_retrieval_method=rag_meta["rag_retrieval_method"] or data_result.rag_retrieval_method,
+            rag_attribution=rag_meta["rag_attribution"] or list(data_result.rag_attribution),
+            rag_confidence=rag_meta["rag_confidence"] if rag_meta["rag_confidence"] is not None else data_result.rag_confidence,
+            assumptions=rag_meta["assumptions"] or list(data_result.assumptions),
         )

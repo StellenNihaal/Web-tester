@@ -45,7 +45,7 @@ def _make_approval(
         authorized_tenant_subdomains=authorized_tenants or [],
         approved_at=now,
         expires_at=(now + expires_delta) if expires_delta is not None else None,
-        approved_scenario_ids=approved_scenario_ids or [],
+        approved_scenario_ids=approved_scenario_ids if approved_scenario_ids is not None else ["SC-POS-01"],
         environment_type=env,
     )
 
@@ -73,7 +73,9 @@ def test_auto_signup_authorization_safeguards() -> None:
     with pytest.raises(AutoSignupAuthorizationError):
         executor.verify_authorization(proj, "https://acme.example.test/signup", sc, _make_approval(target_domain="example.test", expires_delta=timedelta(minutes=-5)))
 
-    # 14d. Mismatched scenario ID
+    # 14d. Empty or mismatched scenario IDs rejected
+    with pytest.raises(AutoSignupAuthorizationError):
+        executor.verify_authorization(proj, "https://acme.example.test/signup", sc, _make_approval(target_domain="example.test", approved_scenario_ids=[]))
     with pytest.raises(AutoSignupAuthorizationError):
         executor.verify_authorization(proj, "https://acme.example.test/signup", sc, _make_approval(target_domain="example.test", approved_scenario_ids=["SC-OTHER"]))
 
@@ -260,7 +262,27 @@ def test_auto_signup_end_to_end_local_playwright_scenarios() -> None:
     thread.start()
     base = f"http://127.0.0.1:{port}"
     proj = _make_project(base)
-    approval = _make_approval()
+    approval = _make_approval(
+        approved_scenario_ids=[
+            "SC-POS-01",
+            "SC-POS-02",
+            "SC-POS-03",
+            "SC-NEG-01",
+            "SC-NEG-02",
+            "SC-NEG-03",
+            "SC-NEG-04",
+            "SC-NEG-05",
+            "SC-NEG-06",
+            "SC-NEG-07",
+            "SC-NEG-08",
+            "SC-NEG-09",
+            "SC-NEG-10",
+            "SC-NEG-11",
+            "SC-NEG-12",
+            "SC-DUP-01",
+            "SC-500-01",
+        ]
+    )
 
     try:
         with BrowserManager(browser_type="chromium", headless=True) as bm:

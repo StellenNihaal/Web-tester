@@ -1,6 +1,7 @@
 from pathlib import Path
 from typing import List
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -22,7 +23,7 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "mysql+pymysql://root:@127.0.0.1:3306/web_tester"
 
     REDIS_URL: str = "redis://127.0.0.1:6379/0"
-    CORS_ORIGINS: List[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
+    CORS_ORIGINS: List[str] = ["http://localhost:5173", "http://127.0.0.1:5173" , "http://192.168.1.33:5173"]
 
     VAULT_MASTER_KEY: str = ""
     SECRET_KEY: str = ""
@@ -56,6 +57,97 @@ class Settings(BaseSettings):
     # AI (Gemini)
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-4-hydrogen"
+
+    # RAG / Knowledge Intelligence Engine
+    RAG_ENABLED: bool = False
+    GEMINI_EMBEDDING_MODEL: str = "gemini-embedding-001"
+    RAG_EMBEDDING_DIMENSIONS: int = 3072
+    RAG_EMBEDDING_BATCH_SIZE: int = 16
+    QDRANT_URL: str = "http://127.0.0.1:6333"
+    QDRANT_API_KEY: str = ""
+    QDRANT_COLLECTION_NAME: str = "qa_knowledge_chunks"
+    RAG_VECTOR_TOP_K: int = 12
+    RAG_BM25_TOP_K: int = 12
+    RAG_FINAL_TOP_K: int = 5
+    RAG_RRF_K: int = 60
+    RAG_MIN_RELEVANCE_SCORE: float = 0.005
+    RAG_MAX_CONTEXT_CHARS: int = 6000
+    RAG_RETRIEVAL_TIMEOUT_S: float = 10.0
+    RAG_SCOPE_WEIGHT: float = 0.005
+    RAG_CATEGORY_WEIGHT: float = 0.004
+    RAG_TRUST_WEIGHT: float = 0.003
+
+    @field_validator("RAG_VECTOR_TOP_K", "RAG_BM25_TOP_K")
+    @classmethod
+    def _validate_candidate_top_k(cls, v: int) -> int:
+        if v < 1 or v > 100:
+            raise ValueError("RAG candidate top_k must be between 1 and 100.")
+        return v
+
+    @field_validator("RAG_FINAL_TOP_K")
+    @classmethod
+    def _validate_final_top_k(cls, v: int) -> int:
+        if v < 1 or v > 25:
+            raise ValueError("RAG_FINAL_TOP_K must be between 1 and 25.")
+        return v
+
+    @field_validator("RAG_RRF_K")
+    @classmethod
+    def _validate_rrf_k(cls, v: int) -> int:
+        if v < 1 or v > 1000:
+            raise ValueError("RAG_RRF_K must be between 1 and 1000.")
+        return v
+
+    @field_validator("RAG_MIN_RELEVANCE_SCORE")
+    @classmethod
+    def _validate_min_rel(cls, v: float) -> float:
+        if v < 0.0 or v > 1.0:
+            raise ValueError("RAG_MIN_RELEVANCE_SCORE must be between 0.0 and 1.0.")
+        return v
+
+    @field_validator("RAG_MAX_CONTEXT_CHARS")
+    @classmethod
+    def _validate_max_ctx(cls, v: int) -> int:
+        if v < 200 or v > 30000:
+            raise ValueError("RAG_MAX_CONTEXT_CHARS must be between 200 and 30000.")
+        return v
+
+    @field_validator("RAG_RETRIEVAL_TIMEOUT_S")
+    @classmethod
+    def _validate_retrieval_timeout(cls, v: float) -> float:
+        if v < 0.5 or v > 60.0:
+            raise ValueError("RAG_RETRIEVAL_TIMEOUT_S must be between 0.5 and 60.0.")
+        return v
+
+    @field_validator("RAG_EMBEDDING_DIMENSIONS")
+    @classmethod
+    def _validate_embedding_dimensions(cls, v: int) -> int:
+        if v < 64 or v > 4096:
+            raise ValueError("RAG_EMBEDDING_DIMENSIONS must be between 64 and 4096.")
+        return v
+
+    @field_validator("RAG_EMBEDDING_BATCH_SIZE")
+    @classmethod
+    def _validate_embedding_batch_size(cls, v: int) -> int:
+        if v < 1 or v > 100:
+            raise ValueError("RAG_EMBEDDING_BATCH_SIZE must be between 1 and 100.")
+        return v
+
+    @field_validator("GEMINI_EMBEDDING_MODEL", "QDRANT_COLLECTION_NAME")
+    @classmethod
+    def _validate_non_empty_name(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Setting must not be empty.")
+        return cleaned
+
+    @field_validator("QDRANT_URL")
+    @classmethod
+    def _validate_qdrant_url(cls, v: str) -> str:
+        cleaned = v.strip().rstrip("/")
+        if not (cleaned.startswith("http://") or cleaned.startswith("https://")):
+            raise ValueError("QDRANT_URL must use http:// or https:// scheme.")
+        return cleaned
 
     model_config = SettingsConfigDict(
         env_file=str(ROOT_DIR / ".env"),

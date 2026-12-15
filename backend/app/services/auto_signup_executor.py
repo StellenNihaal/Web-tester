@@ -2,7 +2,7 @@ import logging
 import re
 import time
 from datetime import timezone
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlparse
 
 from playwright.sync_api import Page
@@ -61,8 +61,43 @@ class AutoSignupAuthorizationError(ExecutionPolicyError):
 def _is_sensitive_field(field: SignupFieldSchema) -> bool:
     name_low = (field.name or "").lower()
     return field.semantic_type in ("password", "confirm_password", "otp") or any(
-        k in name_low for k in ("password", "otp", "secret", "token")
+        k in name_low for k in ("password", "passwd", "otp", "secret", "token", "api_key", "apikey", "access_key", "credential")
     )
+
+
+def scrub_scenario_secrets(value: Any, scenario: AutoSignupScenario) -> Any:
+    """Recursively redact sensitive keys and any echoed sensitive scenario values."""
+    redacted = redact_sensitive_data(value)
+    secrets: list[str] = []
+    sens_set = set(scenario.sensitive_fields)
+    for k, v in scenario.field_values.items():
+        if not isinstance(v, str) or len(v) < 3:
+            continue
+        low = k.lower()
+        if k in sens_set or any(
+            s in low for s in ("password", "passwd", "otp", "secret", "token", "api_key", "apikey", "access_key", "credential")
+        ):
+            secrets.append(v)
+
+    if not secrets:
+        return redacted
+
+    def _walk(item: Any) -> Any:
+        if isinstance(item, str):
+            out = item
+            for sec in secrets:
+                if sec in out:
+                    out = out.replace(sec, "[REDACTED]")
+            return out
+        if isinstance(item, list):
+            return [_walk(x) for x in item]
+        if isinstance(item, tuple):
+            return [_walk(x) for x in item]
+        if isinstance(item, dict):
+            return {k: _walk(v) for k, v in item.items()}
+        return item
+
+    return _walk(redacted)
 
 
 def _normalize_dt_utc(dt):
@@ -213,14 +248,25 @@ class AutoSignupExecutor:
         approval: AutoSignupBatchApproval | None,
         *,
         allow_local: bool = False,
+        requesting_user_id: int | None = None,
+        is_admin: bool = False,
     ) -> None:
-        """Enforce strict batch approval, environment, SSRF, domain, and tenant authorization."""
+        """Enforce strict batch approval, ownership, environment, SSRF, domain, and tenant authorization."""
         if approval is None:
             raise AutoSignupAuthorizationError("Auto Signup execution requires an explicit AutoSignupBatchApproval.")
         if approval.project_id != project.id:
             raise AutoSignupAuthorizationError(
                 f"Approval project_id ({approval.project_id}) does not match project ({project.id})."
             )
+        if requesting_user_id is not None:
+            if approval.requested_by_user_id != requesting_user_id:
+                raise AutoSignupAuthorizationError(
+                    f"Approval belongs to user {approval.requested_by_user_id}, not requesting user {requesting_user_id}."
+                )
+            if not is_admin and project.owner_id != requesting_user_id:
+                raise AutoSignupAuthorizationError(
+                    f"User {requesting_user_id} does not own project {project.id}."
+                )
         if project.environment_type == "production" or approval.environment_type == "production":
             raise AutoSignupAuthorizationError(
                 "Refusing to execute Auto Signup submission against production environment."
@@ -230,7 +276,15 @@ class AutoSignupExecutor:
             exp_utc = _normalize_dt_utc(approval.expires_at)
             if exp_utc <= now_utc:
                 raise AutoSignupAuthorizationError("Auto Signup batch approval has expired.")
-        if approval.approved_scenario_ids and scenario.scenario_id not in approval.approved_scenario_ids:
+        if not approval.approved_scenario_ids:
+            raise AutoSignupAuthorizationError(
+                "Auto Signup batch approval must explicitly list non-empty approved_scenario_ids."
+            )
+        if len(approval.approved_scenario_ids) != len(set(approval.approved_scenario_ids)):
+            raise AutoSignupAuthorizationError(
+                "Auto Signup batch approval contains duplicate approved_scenario_ids."
+            )
+        if scenario.scenario_id not in approval.approved_scenario_ids:
             raise AutoSignupAuthorizationError(
                 f"Scenario '{scenario.scenario_id}' is not included in approved_scenario_ids."
             )
@@ -356,6 +410,7 @@ class AutoSignupExecutor:
         approval: AutoSignupBatchApproval | None,
         allow_local: bool = False,
         test_result: TestResult | None = None,
+        on_before_submit: Callable[[], None] | None = None,
     ) -> AutoSignupExecutionResult:
         """Execute a single Auto Signup scenario in an isolated Playwright browser context."""
         started_at = utc_now()
@@ -543,6 +598,10 @@ class AutoSignupExecutor:
             html5_before = _collect_html5_validity(page)
             _mask_sensitive_inputs(page)
 
+            # Persist submission_attempted checkpoint immediately before final submit action
+            if on_before_submit is not None:
+                on_before_submit()
+
             # Submit form (browser native validation may prevent network submission)
             clicked_submit = self._find_and_click_step_button(page, is_final=True, form=form)
             submission_attempted = clicked_submit
@@ -572,16 +631,21 @@ class AutoSignupExecutor:
             all_val_errors: list[AutoSignupValidationErrorItem] = []
             seen_err = set()
             for item in [*html5_after, *html5_before]:
-                key = (item.field, item.message, item.source)
+                scrubbed_item = AutoSignupValidationErrorItem(
+                    field=item.field,
+                    message=str(scrub_scenario_secrets(item.message, scenario)),
+                    source=item.source,
+                )
+                key = (scrubbed_item.field, scrubbed_item.message, scrubbed_item.source)
                 if key not in seen_err:
                     seen_err.add(key)
-                    all_val_errors.append(item)
+                    all_val_errors.append(scrubbed_item)
             for ui_err in ui_info.get("errors") or []:
                 msg = str(ui_err.get("message") or "").strip()
                 if msg:
                     item = AutoSignupValidationErrorItem(
                         field=ui_err.get("field"),
-                        message=str(redact_sensitive_data(msg)),
+                        message=str(scrub_scenario_secrets(msg, scenario)),
                         source="ui",
                     )
                     key = (item.field, item.message, item.source)
@@ -842,7 +906,7 @@ class AutoSignupExecutor:
             )
 
         except (BlockedTestError, InfrastructureTestError) as exc:
-            error_details = str(redact_sensitive_data(str(exc)))
+            error_details = str(scrub_scenario_secrets(str(exc), scenario))
             return self._finalize_result(
                 scenario=scenario,
                 execution_state="EXECUTION_ERROR",
@@ -868,7 +932,7 @@ class AutoSignupExecutor:
                 error_details=error_details,
             )
         except Exception as exc:
-            error_details = str(redact_sensitive_data(str(exc)))
+            error_details = str(scrub_scenario_secrets(str(exc), scenario))
             return self._finalize_result(
                 scenario=scenario,
                 execution_state="EXECUTION_ERROR",
@@ -969,30 +1033,37 @@ class AutoSignupExecutor:
             execution_state=execution_state,  # type: ignore[arg-type]
             functional_outcome=functional_outcome,  # type: ignore[arg-type]
             outcome_classification=outcome_classification,  # type: ignore[arg-type]
-            expected_outcome=scenario.expected_outcome,
-            actual_outcome=actual_outcome,
+            expected_outcome=str(scrub_scenario_secrets(scenario.expected_outcome, scenario)),
+            actual_outcome=str(scrub_scenario_secrets(actual_outcome, scenario)),
             submission_attempted=submission_attempted,
             account_creation_confirmed=account_creation_confirmed,  # type: ignore[arg-type]
-            validation_errors=validation_errors,
+            validation_errors=[
+                AutoSignupValidationErrorItem(
+                    field=ve.field,
+                    message=str(scrub_scenario_secrets(ve.message, scenario)),
+                    source=ve.source,
+                )
+                for ve in validation_errors
+            ],
             affected_fields=affected_fields,
-            final_url=final_url,
-            page_title=page_title,
+            final_url=str(scrub_scenario_secrets(final_url, scenario)) if final_url else None,
+            page_title=str(scrub_scenario_secrets(page_title, scenario)) if page_title else None,
             redirect_info=redirect_info,
             intervention_required=intervention_required,
             intervention_type=intervention_type,  # type: ignore[arg-type]
             console_summary={
                 "total_events": len(telemetry.console_errors),
-                "errors": redact_sensitive_data(telemetry.console_errors),
+                "errors": scrub_scenario_secrets(telemetry.console_errors, scenario),
             },
             network_summary={
                 "captured_requests": len(requests_log),
                 "captured_responses": len(responses_log),
-                "network_errors": redact_sensitive_data(telemetry.network_errors),
+                "network_errors": scrub_scenario_secrets(telemetry.network_errors, scenario),
             },
             request_correlation_ids=req_ids,
-            evidence_references=evidence_refs,
-            execution_history=redact_sensitive_data(history),
+            evidence_references=scrub_scenario_secrets(evidence_refs, scenario),
+            execution_history=scrub_scenario_secrets(history, scenario),
             started_at=started_at,
             finished_at=utc_now(),
-            error_details=error_details,
+            error_details=str(scrub_scenario_secrets(error_details, scenario)) if error_details else None,
         )

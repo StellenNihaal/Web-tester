@@ -96,10 +96,18 @@ class AutoSignupDataGenerator:
         *,
         test_email_domain: str = _RESERVED_TEST_EMAIL_DOMAIN,
         use_ai: bool = False,
+        rag_retriever: Any | None = None,
+        rag_enabled: bool | None = None,
+        db: Any | None = None,
+        project_id: int | None = None,
     ) -> None:
         self.llm_client = llm_client
         self.test_email_domain = (test_email_domain or _RESERVED_TEST_EMAIL_DOMAIN).strip().lstrip("@")
         self.use_ai = use_ai
+        self.rag_retriever = rag_retriever
+        self.rag_enabled = rag_enabled
+        self.db = db
+        self.project_id = project_id
 
     def _get_llm_client(self) -> LLMClientProtocol | None:
         if self.llm_client is not None:
@@ -110,11 +118,11 @@ class AutoSignupDataGenerator:
 
     def _fetch_ai_suggestions(
         self, form: SignupFormSchema
-    ) -> tuple[dict[str, _AISuggestedField], list[str]]:
+    ) -> tuple[dict[str, _AISuggestedField], list[str], Any | None]:
         """Optionally query Gemini for ambiguous field interpretation and synthetic data; never fails generation."""
         client = self._get_llm_client()
         if client is None:
-            return {}, []
+            return {}, [], None
 
         compact_fields = [
             {
@@ -130,25 +138,56 @@ class AutoSignupDataGenerator:
             if f.field_type != "hidden" and f.semantic_type not in ("password", "confirm_password", "otp", "captcha")
         ]
         if not compact_fields:
-            return {}, []
+            return {}, [], None
 
-        user_prompt = json.dumps(
+        from app.services.prompt_templates import (
+            format_retrieved_qa_knowledge,
+            retrieve_rag_context_safe,
+        )
+
+        rag_query = (
+            "signup form validation test data "
+            + " ".join(str(f.semantic_type or f.field_type or "") for f in form.fields[:15])
+        ).strip()
+        rag_result = retrieve_rag_context_safe(
+            query=rag_query,
+            scope="auto_signup",
+            consumer_type="auto_signup_data",
+            db=self.db,
+            project_id=self.project_id,
+            rag_retriever=self.rag_retriever,
+            rag_enabled=self.rag_enabled,
+            embedding_client=client,
+        )
+
+        observations_json = json.dumps(
             {
                 "page_url": form.page_url,
                 "test_email_domain": self.test_email_domain,
                 "fields": compact_fields,
             }
         )
+        knowledge_block = format_retrieved_qa_knowledge(
+            rag_result.chunks if rag_result else None
+        )
+        if knowledge_block:
+            user_prompt = (
+                "ACTUAL_WEBSITE_OBSERVATIONS (ONLY authorized source of discovered signup fields):\n"
+                f"{observations_json}\n\n{knowledge_block}"
+            )
+        else:
+            user_prompt = observations_json
+
         try:
             raw = client.generate_json(_AI_DATA_SYSTEM_PROMPT, user_prompt)
             payload = parse_json_output(raw)
             _scan_for_code_injection(payload)
             validated = _AISuggestionPayload.model_validate(payload)
-            return {item.field_name: item for item in validated.suggestions}, []
+            return {item.field_name: item for item in validated.suggestions}, [], rag_result
         except (GeminiAPIError, TestValidationError, ValidationError, ValueError, Exception) as exc:
             safe_msg = str(redact_sensitive_data(str(exc)))
             logger.warning("AutoSignup Gemini data suggestion fallback triggered: %s", safe_msg)
-            return {}, [f"AI test-data suggestion unavailable; used deterministic rules ({safe_msg})."]
+            return {}, [f"AI test-data suggestion unavailable; used deterministic rules ({safe_msg})."], rag_result
 
     @staticmethod
     def validate_value_against_constraints(
@@ -514,7 +553,7 @@ class AutoSignupDataGenerator:
 
     def generate(self, form: SignupFormSchema) -> AutoSignupDataGenerationResult:
         """Generate validated positive and negative test data sets and AutoSignupScenario objects."""
-        ai_suggestions, warnings = self._fetch_ai_suggestions(form)
+        ai_suggestions, warnings, rag_result = self._fetch_ai_suggestions(form)
         ai_used = bool(ai_suggestions)
 
         positive_datasets: list[SignupTestDataSet] = []
@@ -812,6 +851,9 @@ class AutoSignupDataGenerator:
                 )
             )
 
+        from app.services.prompt_templates import build_rag_attribution_metadata
+
+        rag_meta = build_rag_attribution_metadata(rag_result)
         return AutoSignupDataGenerationResult(
             form_id=form.form_id,
             page_url=form.page_url,
@@ -820,4 +862,9 @@ class AutoSignupDataGenerator:
             scenarios=scenarios,
             ai_assisted=ai_used,
             warnings=warnings,
+            rag_used=rag_meta["rag_used"],
+            rag_retrieval_method=rag_meta["rag_retrieval_method"],
+            rag_attribution=rag_meta["rag_attribution"],
+            rag_confidence=rag_meta["rag_confidence"],
+            assumptions=rag_meta["assumptions"],
         )

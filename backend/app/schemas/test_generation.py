@@ -93,6 +93,11 @@ class FrontendGeneratedCase(BaseModel):
     steps: list[FrontendActionStep] = Field(..., min_length=1)
     expected_result: str = Field(..., min_length=3)
     checks: FrontendChecks = Field(default_factory=FrontendChecks)
+    rag_used: bool = False
+    rag_retrieval_method: Optional[str] = None
+    rag_attribution: list[dict[str, Any]] = Field(default_factory=list)
+    rag_confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    assumptions: list[str] = Field(default_factory=list)
 
 
 class FrontendGenerationOutput(BaseModel):
@@ -126,6 +131,11 @@ class BackendGeneratedCase(BaseModel):
     request: BackendRequestSpec
     assertions: BackendAssertion
     expected_result: str = Field(..., min_length=3)
+    rag_used: bool = False
+    rag_retrieval_method: Optional[str] = None
+    rag_attribution: list[dict[str, Any]] = Field(default_factory=list)
+    rag_confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    assumptions: list[str] = Field(default_factory=list)
 
 
 class BackendGenerationOutput(BaseModel):
