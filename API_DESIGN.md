@@ -30,12 +30,21 @@
 ### 2.2 Projects (`app/api/projects.py`)
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/api/v1/projects` | Create project (validates URL & SSRF rules) |
+| `POST` | `/api/v1/projects` | Create project (validates `base_url`, `api_base_url`, `allowed_domains` & SSRF rules) |
 | `GET` | `/api/v1/projects` | List projects accessible to current user |
 | `GET` | `/api/v1/projects/{project_id}` | Get project details & summary counts |
-| `PATCH` | `/api/v1/projects/{project_id}` | Update project URLs, allowed domains, environment type |
+| `PATCH` | `/api/v1/projects/{project_id}` | Update project URLs, allowed domains, environment type (see target configuration rules below) |
 | `DELETE` | `/api/v1/projects/{project_id}` | Delete project and cascade artifacts |
 | `POST` | `/api/v1/projects/{project_id}/verify-target` | Verify ownership/authorization of target domain |
+
+**Target configuration rules**
+
+- `base_url` and non-null `api_base_url` must pass SSRF validation and belong to `allowed_domains`. If `allowed_domains` is omitted on create, it defaults to the `base_url` host only.
+- `allowed_domains` entries are plain hostnames or IP literals and also authorize their subdomains. Schemes, ports, paths, wildcards, bare TLDs (`com`) and shared suffixes (`co.uk`, `github.io`) are rejected with `400 TARGET_VALIDATION_ERROR`.
+- An effective change to any of the three fields sets `target_verified` to `false` and clears the stored verification token. Differences in host case, default port, root slash, or domain order are not effective changes.
+- When `allowed_domains` changes, the stored URLs are revalidated against the new list.
+- In `PATCH`, `api_base_url: null` clears the value; omitting it keeps the stored value.
+- `target_verified` and `verification_token` are ignored if sent by a client.
 
 ### 2.3 Authentication Profiles (`app/api/authentication.py`)
 | Method | Path | Description |

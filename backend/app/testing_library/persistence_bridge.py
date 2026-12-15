@@ -1,5 +1,5 @@
 import logging
-from typing import Any, Literal, Optional
+from typing import Any, Optional
 
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -10,6 +10,15 @@ from app.models.user import User
 from app.security.access_control import verify_project_access
 from app.security.execution_policy import ExecutionPolicyError
 from app.security.redaction import redact_sensitive_data, redact_url
+from app.testing_library.case_mapping import (
+    CaseMappingError,
+    index_functional_cases,
+    module_type_for,
+    persisted_functional_case_id,
+    scenario_db_id,
+    scenario_reference_id,
+    verify_case_assignment,
+)
 from app.testing_library.orchestrator import CapabilityPlanItem, UnifiedTestPlan
 from app.testing_library.scenario_model import FunctionalTestCase
 
@@ -54,13 +63,32 @@ def redact_functional_case_fields(fc: FunctionalTestCase) -> FunctionalTestCase:
     )
 
 
-def _resolve_db_module_type(fc: FunctionalTestCase) -> Literal["frontend", "backend"]:
-    """Map FunctionalTestCase execution scope to the existing MySQL testcase_module_enum."""
-    if fc.execution_scope == "backend":
-        return "backend"
-    if fc.execution_scope == "combined" and fc.steps and all(s.scope == "backend" for s in fc.steps):
-        return "backend"
-    return "frontend"
+def _match_raw_scenarios(
+    item: CapabilityPlanItem, rows: dict[int, TestCase]
+) -> dict[str, dict[str, Any]]:
+    """Index an item's raw scenarios by functional case ID, rejecting anything unattributable."""
+    known = index_functional_cases(item.capability_id, item.functional_cases)
+    matched: dict[str, dict[str, Any]] = {}
+    for raw in item.raw_scenarios:
+        if not raw:
+            continue
+        case_id = scenario_reference_id(raw)
+        row = rows.get(scenario_db_id(raw) or 0)
+        if case_id is None and row is not None:
+            case_id = persisted_functional_case_id(row)
+        if case_id not in known:
+            raise CaseMappingError(
+                f"A raw scenario in capability '{item.capability_id}' (ID '{case_id}', TestCase "
+                f"{raw.get('test_case_db_id')}) matches no functional case.",
+                reason="MISSING",
+            )
+        if case_id in matched:
+            raise CaseMappingError(
+                f"Duplicate raw scenario '{case_id}' in capability '{item.capability_id}'.",
+                reason="DUPLICATE",
+            )
+        matched[case_id] = dict(raw)
+    return matched
 
 
 def _resolve_target_identifier(fc: FunctionalTestCase, plan_target_url: str) -> str:
@@ -109,13 +137,17 @@ class FunctionalTestCasePersistenceBridge:
         )
         by_id: dict[int, TestCase] = {tc.id: tc for tc in existing_project_cases}
         by_plan_key: dict[tuple[str, str, str], TestCase] = {}
+        ambiguous_keys: set[tuple[str, str, str]] = set()
         for tc in existing_project_cases:
             sdef = tc.structured_definition if isinstance(tc.structured_definition, dict) else {}
             p_id = sdef.get("plan_id")
             c_id = sdef.get("capability_id")
             fc_id = sdef.get("functional_case_id") or sdef.get("test_case_id")
             if p_id and c_id and fc_id:
-                by_plan_key[(str(p_id), str(c_id), str(fc_id))] = tc
+                key = (str(p_id), str(c_id), str(fc_id))
+                if key in by_plan_key:
+                    ambiguous_keys.add(key)
+                by_plan_key[key] = tc
 
         created_ids: list[int] = []
         reused_ids: list[int] = []
@@ -134,22 +166,40 @@ class FunctionalTestCasePersistenceBridge:
                     updated_items.append(item)
                     continue
 
-                raw_list: list[dict[str, Any]] = [
-                    dict(r) if isinstance(r, dict) else {} for r in item.raw_scenarios
-                ]
-                while len(raw_list) < len(item.functional_cases):
-                    raw_list.append({})
+                raw_by_case = _match_raw_scenarios(item, by_id)
+                raw_list: list[dict[str, Any]] = []
 
-                for idx, fc in enumerate(item.functional_cases):
-                    raw_entry = raw_list[idx]
-                    existing_db_id = raw_entry.get("test_case_db_id")
+                for fc in item.functional_cases:
+                    raw_entry = raw_by_case.get(fc.test_case_id, {})
+                    for key, expected in (("capability_id", cid), ("plan_id", plan.plan_id)):
+                        if raw_entry.get(key) and raw_entry[key] != expected:
+                            raise CaseMappingError(
+                                f"Scenario '{fc.test_case_id}' declares {key} '{raw_entry[key]}', "
+                                f"expected '{expected}'.",
+                                reason="MISMATCH",
+                            )
+                        raw_entry[key] = expected
+                    raw_entry["functional_case_id"] = fc.test_case_id
+                    raw_list.append(raw_entry)
+                    existing_db_id = scenario_db_id(raw_entry)
 
                     if existing_db_id is not None:
-                        db_id_int = int(existing_db_id)
-                        existing_tc = by_id.get(db_id_int)
+                        existing_tc = by_id.get(existing_db_id)
                         if existing_tc is None:
                             raise ExecutionPolicyError(
-                                f"TestCase ID {db_id_int} does not exist or does not belong to project {project.id}."
+                                f"TestCase ID {existing_db_id} does not exist or does not belong to project {project.id}."
+                            )
+                        verify_case_assignment(
+                            existing_tc,
+                            project_id=project.id,
+                            capability_id=cid,
+                            plan_id=plan.plan_id,
+                            functional_case_id=fc.test_case_id,
+                        )
+                        if existing_tc.id in plan_case_map.values():
+                            raise CaseMappingError(
+                                f"TestCase {existing_tc.id} is mapped more than once in plan '{plan.plan_id}'.",
+                                reason="DUPLICATE",
                             )
                         reused_ids.append(existing_tc.id)
                         plan_case_map[f"{cid}:{fc.test_case_id}"] = existing_tc.id
@@ -158,6 +208,11 @@ class FunctionalTestCasePersistenceBridge:
                         continue
 
                     lookup_key = (plan.plan_id, cid, fc.test_case_id)
+                    if lookup_key in ambiguous_keys:
+                        raise CaseMappingError(
+                            f"Multiple TestCases exist for '{cid}:{fc.test_case_id}' in plan '{plan.plan_id}'.",
+                            reason="DUPLICATE",
+                        )
                     matched_tc = by_plan_key.get(lookup_key)
                     if matched_tc is not None:
                         reused_ids.append(matched_tc.id)
@@ -199,7 +254,7 @@ class FunctionalTestCasePersistenceBridge:
 
                     new_tc = TestCase(
                         project_id=project.id,
-                        module_type=_resolve_db_module_type(fc_redacted),
+                        module_type=module_type_for(fc_redacted),
                         title=f"[{fc_redacted.test_case_id}] {fc_redacted.title}"[:255],
                         description=fc_redacted.description,
                         category=category[:80],

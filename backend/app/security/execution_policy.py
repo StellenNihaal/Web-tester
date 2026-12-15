@@ -3,15 +3,37 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from sqlalchemy import select
+from sqlalchemy.engine import Connection, Engine, Row
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.models.project import Project
 from app.models.test_case import TestCase
-from app.security.target_validation import extract_hostname, is_domain_allowed
+from app.security.target_validation import (
+    TargetValidationError,
+    extract_hostname,
+    is_domain_allowed,
+    normalize_allowed_domain,
+)
 
 
 class ExecutionPolicyError(PermissionError):
-    """Raised when a test case or run violates execution safety policies."""
+    """Raised when a test case or run violates execution safety policies.
+
+    `code` is a stable machine-readable reason; the message is human-readable.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "EXECUTION_POLICY_VIOLATION",
+        project_id: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.project_id = project_id
 
 
 @dataclass(frozen=True)
@@ -81,6 +103,50 @@ def enforce_test_execution_policy(
                 )
 
 
+def _load_persisted_target(db: Session | Any | None, project_id: int) -> Row[Any] | None:
+    """Read the committed verification state of a project, bypassing all ORM-cached data.
+
+    Selecting columns on a separate connection avoids both the session identity map and the
+    caller's REPEATABLE READ snapshot, and never overwrites pending changes on loaded objects
+    (which `refresh()`/`populate_existing()` would do).
+    """
+    unavailable = ExecutionPolicyError(
+        "A live SQLAlchemy database session is required to confirm target_verified=True "
+        f"for project {project_id}.",
+        code="VERIFICATION_DB_UNAVAILABLE",
+        project_id=project_id,
+    )
+    if not isinstance(db, Session):
+        raise unavailable
+
+    stmt = select(Project.id, Project.target_verified, Project.allowed_domains).where(
+        Project.id == project_id
+    )
+    try:
+        bind = db.get_bind(mapper=Project)
+        if isinstance(bind, Engine):
+            with bind.connect() as conn:
+                return conn.execute(stmt).one_or_none()
+        if isinstance(bind, Connection):
+            # The caller pinned the session to one connection, so its transaction is the only view.
+            return bind.execute(stmt).one_or_none()
+    except SQLAlchemyError as exc:
+        raise unavailable from exc
+    raise unavailable
+
+
+def _usable_allowed_domains(entries: Any) -> list[str]:
+    """Return persisted domains in canonical form, ignoring malformed or overly broad entries."""
+    usable: list[str] = []
+    for entry in entries if isinstance(entries, list) else []:
+        try:
+            # Ownership check only; validate_target_url() decides whether local targets are allowed.
+            usable.append(normalize_allowed_domain(entry, allow_local=True))
+        except TargetValidationError:
+            continue
+    return usable
+
+
 def enforce_verified_target(
     project: Project | Any | None,
     *,
@@ -91,44 +157,54 @@ def enforce_verified_target(
 ) -> None:
     """Enforce authoritative server-side target verification and project domain ownership.
 
-    Never trusts caller-supplied target_verified flags in payloads, scenarios, or options.
-    When a real SQLAlchemy Session `db` is provided, re-queries the authoritative Project row
-    to catch verification revocations between dispatch and worker execution.
+    Fails closed: when verification is required, only the committed Project row proves it.
+    `project` merely identifies the row; its attributes are never trusted as verification.
     SSRF validation remains separate via `validate_target_url()`.
     """
     if not require_verified_target:
         return
 
-    auth_project = project
-    pid = expected_project_id if expected_project_id is not None else getattr(project, "id", None)
-    if isinstance(db, Session) and pid is not None:
-        auth_project = db.query(Project).filter(Project.id == int(pid)).first()
-
-    if auth_project is None:
-        raise ExecutionPolicyError("Authoritative project record not found for target verification.")
-
-    if expected_project_id is not None and getattr(auth_project, "id", None) != expected_project_id:
+    supplied_id = getattr(project, "id", None)
+    pid = expected_project_id if expected_project_id is not None else supplied_id
+    if not isinstance(pid, int) or isinstance(pid, bool):
         raise ExecutionPolicyError(
-            f"Target verification project mismatch: expected {expected_project_id}, got {getattr(auth_project, 'id', None)}."
+            "Authoritative project record not found for target verification.",
+            code="VERIFICATION_PROJECT_NOT_FOUND",
+        )
+    if supplied_id is not None and supplied_id != pid:
+        raise ExecutionPolicyError(
+            f"Target verification project mismatch: expected {pid}, got {supplied_id}.",
+            code="VERIFICATION_PROJECT_MISMATCH",
+            project_id=pid,
         )
 
-    if getattr(auth_project, "target_verified", False) is not True:
+    persisted = _load_persisted_target(db, pid)
+    if persisted is None or persisted.id != pid:
         raise ExecutionPolicyError(
-            f"Project {getattr(auth_project, 'id', None)} target is not verified "
-            "(target_verified=True is required before execution)."
+            "Authoritative project record not found for target verification.",
+            code="VERIFICATION_PROJECT_NOT_FOUND",
+            project_id=pid,
         )
 
-    if target_url:
-        host = extract_hostname(target_url)
-        allowed = list(getattr(auth_project, "allowed_domains", None) or [])
-        if not allowed:
-            for base in (getattr(auth_project, "base_url", None), getattr(auth_project, "api_base_url", None)):
-                if base:
-                    try:
-                        allowed.append(extract_hostname(base))
-                    except Exception:
-                        pass
-        if not allowed or not is_domain_allowed(host, allowed):
-            raise ExecutionPolicyError(
-                f"Target host '{host}' is not within verified project {getattr(auth_project, 'id', None)} allowed domains."
-            )
+    if persisted.target_verified is not True:
+        raise ExecutionPolicyError(
+            f"Project {pid} target is not verified "
+            "(target_verified=True is required before execution).",
+            code="TARGET_NOT_VERIFIED",
+            project_id=pid,
+        )
+
+    try:
+        host = extract_hostname(target_url or "")
+    except TargetValidationError as exc:
+        raise ExecutionPolicyError(
+            f"A valid target URL is required to verify project {pid}.",
+            code="TARGET_URL_INVALID",
+            project_id=pid,
+        ) from exc
+    if not is_domain_allowed(host, _usable_allowed_domains(persisted.allowed_domains)):
+        raise ExecutionPolicyError(
+            f"Target host '{host}' is not within verified project {pid} allowed domains.",
+            code="TARGET_OUTSIDE_ALLOWED_DOMAINS",
+            project_id=pid,
+        )

@@ -192,6 +192,20 @@ def _mark_job_started(db, job_id: int) -> BackgroundJob | None:
     return job
 
 
+def _claim_queued_job(db, job_id: int) -> BackgroundJob | None:
+    """Atomically take a queued job, so a redelivered or duplicate message cannot run it twice.
+
+    A job whose worker died stays 'running' until reconcile_stale_jobs() marks it failed.
+    """
+    claimed = (
+        db.query(BackgroundJob)
+        .filter(BackgroundJob.id == job_id, BackgroundJob.status == "queued")
+        .update({BackgroundJob.status: "running"}, synchronize_session=False)
+    )
+    db.commit()
+    return _mark_job_started(db, job_id) if claimed else None
+
+
 def _mark_job_completed(db, job: BackgroundJob, result_ref: dict[str, Any], step: str) -> None:
     db.refresh(job)
     if job.status == "cancelled":
@@ -542,18 +556,18 @@ def execute_capability_plan_job_sync(
 ) -> dict[str, Any]:
     """Execute a persisted capability plan BackgroundJob through its registered TestingCapability."""
     from app.models.project import Project
-    from app.models.test_case import TestCase
     from app.models.user import User
     from app.security.access_control import verify_project_access
     from app.security.execution_policy import enforce_test_execution_policy, enforce_verified_target
     from app.security.redaction import redact_sensitive_data
     from app.security.target_validation import validate_target_url
+    from app.testing_library.case_mapping import resolve_job_cases
     from app.testing_library.contracts import CapabilityExecutionInput, CapabilityExecutionResult
 
     session_maker = db_factory or SessionLocal
     db = session_maker()
     try:
-        job = _mark_job_started(db, job_id)
+        job = _claim_queued_job(db, job_id)
         if job is None:
             return {"job_id": job_id, "skipped": True}
 
@@ -561,12 +575,10 @@ def execute_capability_plan_job_sync(
         cid = str(payload.get("capability_id") or "")
         run_id = payload.get("run_id")
         target_url = str(payload.get("target_url") or "")
-        tc_ids = [int(x) for x in (payload.get("test_case_ids") or [])]
         confirm_destructive = bool(payload.get("confirm_destructive", False))
         allow_local = bool(payload.get("allow_local", False))
         require_verified = bool(payload.get("require_verified_target", False))
         auth_profile_id = payload.get("auth_profile_id")
-        functional_cases = list(payload.get("functional_cases") or [])
 
         project = db.query(Project).filter(Project.id == job.project_id).first()
         user = db.query(User).filter(User.id == job.user_id).first()
@@ -583,14 +595,13 @@ def execute_capability_plan_job_sync(
             expected_project_id=project.id,
         )
 
-        test_cases = (
-            db.query(TestCase)
-            .filter(TestCase.project_id == project.id, TestCase.id.in_(tc_ids))
-            .order_by(TestCase.id.asc())
-            .all()
+        job_cases = resolve_job_cases(
+            db,
+            payload,
+            project_id=project.id,
+            module_type=job.job_type.removesuffix("_execution"),
         )
-        if len(test_cases) != len(tc_ids) or not test_cases:
-            raise ValueError("Authorized TestCase records could not be resolved for execution.")
+        test_cases = [tc for tc, _, _ in job_cases]
 
         enforce_test_execution_policy(
             project, test_cases, confirm_destructive=confirm_destructive
@@ -612,7 +623,7 @@ def execute_capability_plan_job_sync(
         was_cancelled = False
 
         with _JobHeartbeat(job_id):
-            for idx, tc in enumerate(test_cases):
+            for idx, (tc, case_id, scenario) in enumerate(job_cases):
                 if _is_job_cancelled(job_id):
                     was_cancelled = True
                     break
@@ -620,10 +631,10 @@ def execute_capability_plan_job_sync(
                 _update_job_progress(job_id, pct, f"Executing {cid} case {idx + 1}/{total}")
 
                 fc_dict = (
-                    functional_cases[idx]
-                    if idx < len(functional_cases)
+                    scenario
+                    if scenario is not None
                     else {
-                        "test_case_id": f"CASE-{tc.id}",
+                        "test_case_id": case_id,
                         "module": cid,
                         "feature": tc.category,
                         "title": tc.title,

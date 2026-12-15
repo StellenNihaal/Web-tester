@@ -545,8 +545,10 @@ class FormTestingCapability:
                     if getattr(candidate, "test_case_id", None) == tc_db_id:
                         result_row = candidate
                         break
-            if result_row is None:
-                result_row = completed_run.results[-1]
+            last = completed_run.results[-1]
+            # In a shared run, the last row may belong to a different TestCase.
+            if result_row is None and None in (tc_db_id, getattr(last, "test_case_id", None)):
+                result_row = last
         elif result_row is None and self.db is not None and getattr(completed_run, "id", None):
             q = self.db.query(TestResult).filter(TestResult.test_run_id == completed_run.id)
             if getattr(test_case, "id", None) is not None:

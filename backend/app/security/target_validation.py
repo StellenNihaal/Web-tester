@@ -1,7 +1,8 @@
 import ipaddress
+import re
 import socket
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import ParseResult, urlparse
 
 
 class TargetValidationError(ValueError):
@@ -9,6 +10,22 @@ class TargetValidationError(ValueError):
 
 
 ALLOWED_SCHEMES = {"http", "https"}
+
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+_DNS_LABEL_RE = re.compile(r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")
+_NUMERIC_LABEL_RE = re.compile(r"(?:[0-9]+|0x[0-9a-f]*)")
+_LOCAL_ONLY_SUFFIXES = ("localhost", "local", "internal", "home.arpa")
+
+# Curated (not the full Public Suffix List): entries here would authorize unrelated third-party sites.
+_CC_SECOND_LEVEL_LABELS = {"ac", "co", "com", "edu", "gob", "gov", "mil", "net", "org"}
+_SHARED_SUFFIXES = {
+    "go.id", "go.jp", "go.kr", "go.th", "in.th", "ltd.uk", "me.uk", "ne.jp", "ne.kr", "nhs.uk",
+    "or.at", "or.id", "or.jp", "or.kr", "or.th", "plc.uk", "sch.uk", "web.id",
+    "amazonaws.com", "s3.amazonaws.com", "appspot.com", "azurewebsites.net", "blogspot.com",
+    "cloudfront.net", "firebaseapp.com", "fly.dev", "github.io", "gitlab.io", "herokuapp.com",
+    "netlify.app", "ngrok-free.app", "ngrok.io", "onrender.com", "pages.dev", "run.app",
+    "surge.sh", "vercel.app", "web.app", "workers.dev",
+}
 
 
 def _is_disallowed_ip(ip_str: str) -> bool:
@@ -23,9 +40,86 @@ def _is_disallowed_ip(ip_str: str) -> bool:
     )
 
 
+def _parse_url(url: str) -> ParseResult:
+    """Parse a URL, reporting malformed hosts and ports as TargetValidationError."""
+    try:
+        parsed = urlparse(url.strip())
+        _ = parsed.port
+    except ValueError as exc:
+        raise TargetValidationError("Invalid URL (malformed host or port).") from exc
+    return parsed
+
+
+def normalize_url_for_comparison(url: str) -> str:
+    """Return a canonical form used only to decide whether two URLs are effectively the same."""
+    parsed = _parse_url(url)
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower().strip(".")
+    if ":" in host:
+        host = f"[{host}]"
+    userinfo, has_userinfo, _ = parsed.netloc.rpartition("@")
+    port = "" if parsed.port in (None, _DEFAULT_PORTS.get(scheme)) else f":{parsed.port}"
+    return parsed._replace(
+        scheme=scheme,
+        netloc=f"{userinfo}{has_userinfo}{host}{port}",
+        path="" if parsed.path == "/" else parsed.path,
+    ).geturl()
+
+
+def normalize_allowed_domain(entry: Any, *, allow_local: bool = False) -> str:
+    """Validate one allowed-domain entry and return its canonical hostname or IP literal.
+
+    Entries also authorize their subdomains, so bare TLDs and shared public suffixes are rejected.
+    """
+    if not isinstance(entry, str) or not entry.strip():
+        raise TargetValidationError("Allowed domain entries must be non-empty hostnames.")
+    domain = entry.strip().lower().removesuffix(".")
+
+    try:
+        ip_obj = ipaddress.ip_address(domain)
+    except ValueError:
+        ip_obj = None
+    if ip_obj is not None:
+        if not allow_local and _is_disallowed_ip(domain):
+            raise TargetValidationError(f"Allowed domain '{domain}' is a restricted IP address.")
+        return str(ip_obj)
+
+    labels = domain.split(".")
+    if (
+        len(domain) > 253
+        or not all(_DNS_LABEL_RE.fullmatch(label) for label in labels)
+        or _NUMERIC_LABEL_RE.fullmatch(labels[-1])
+    ):
+        raise TargetValidationError(
+            f"Invalid allowed domain '{entry}'. Use a plain hostname without scheme, port, path, or wildcard."
+        )
+
+    if any(domain == suffix or domain.endswith(f".{suffix}") for suffix in _LOCAL_ONLY_SUFFIXES):
+        if not allow_local:
+            raise TargetValidationError(f"Allowed domain '{domain}' is a local or internal hostname.")
+        if domain == "localhost" or len(labels) > 1:
+            return domain
+
+    is_cc_suffix = len(labels) == 2 and len(labels[1]) == 2 and labels[0] in _CC_SECOND_LEVEL_LABELS
+    if len(labels) == 1 or is_cc_suffix or domain in _SHARED_SUFFIXES:
+        raise TargetValidationError(
+            f"Allowed domain '{domain}' is too broad. Specify a registrable domain or hostname."
+        )
+    return domain
+
+
+def normalize_allowed_domains(entries: list[Any], *, allow_local: bool = False) -> list[str]:
+    """Validate and canonicalize allowed-domain entries, dropping duplicates but keeping order."""
+    if not entries:
+        raise TargetValidationError("At least one allowed domain is required.")
+    return list(
+        dict.fromkeys(normalize_allowed_domain(entry, allow_local=allow_local) for entry in entries)
+    )
+
+
 def extract_hostname(url: str) -> str:
     """Parse and return the normalized lowercase hostname of a URL."""
-    parsed = urlparse(url.strip())
+    parsed = _parse_url(url)
     if not parsed.hostname:
         raise TargetValidationError(f"Invalid URL (missing hostname): {url}")
     host = parsed.hostname.lower().strip(".")
@@ -136,7 +230,7 @@ def validate_target_url(
     Raises TargetValidationError if the URL is invalid or disallowed.
     """
     cleaned = url.strip()
-    parsed = urlparse(cleaned)
+    parsed = _parse_url(cleaned)
 
     if parsed.scheme.lower() not in ALLOWED_SCHEMES:
         raise TargetValidationError(
@@ -168,7 +262,7 @@ def validate_target_url(
             # Not a literal IP; resolve via DNS
             try:
                 addr_infos = socket.getaddrinfo(hostname, parsed.port or 80, type=socket.SOCK_STREAM)
-            except socket.gaierror as exc:
+            except (socket.gaierror, UnicodeError) as exc:
                 raise TargetValidationError(
                     f"Unable to resolve target hostname '{hostname}'."
                 ) from exc

@@ -523,6 +523,9 @@ class FrontendExecutor:
         network_errors = telemetry.network_errors
         retry_log: list[dict[str, Any]] = []
         page_crashed = False
+        # Read by the AssertionError handler, so they must exist before any step can fail.
+        steps_succeeded = False
+        post_run_check_failed = False
 
         definition = test_case.structured_definition or {}
         tc_viewport = definition.get("viewport") if isinstance(definition.get("viewport"), dict) else {}
@@ -798,8 +801,6 @@ class FrontendExecutor:
                         except Exception:
                             pass
 
-                steps_succeeded = False
-                post_run_check_failed = False
                 checks = definition.get("checks") or {}
                 steps_succeeded = True
                 strict_console = bool(checks.get("fail_on_console_error", True))

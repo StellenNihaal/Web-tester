@@ -105,6 +105,12 @@ class TestReviewService:
         if payload.structured_definition is not None:
             _validate_structured_definition(test_case.module_type, payload.structured_definition)
             new_def = dict(payload.structured_definition)
+            # Plan assignment is server-owned: edits can neither change nor forge it.
+            stored_def = test_case.structured_definition or {}
+            for key in ("capability_id", "plan_id", "functional_case_id"):
+                new_def.pop(key, None)
+                if key in stored_def:
+                    new_def[key] = stored_def[key]
             changed = True
 
         if payload.priority is not None and new_def.get("priority") != payload.priority:

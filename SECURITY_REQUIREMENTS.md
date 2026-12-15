@@ -11,6 +11,7 @@
 ## 2. Target & Network Security (`security/target_validation.py`)
 
 - **Authorized Target Verification**: Projects must declare `allowed_domains`. Crawling, redirects, and API calls outside `allowed_domains` are blocked.
+- **Fail-Closed Verification**: When a run requires a verified target, `enforce_verified_target()` reads the committed `projects` row through a live database session. Missing or invalid sessions, in-memory project objects, and caller-supplied flags never count as proof. This check is separate from SSRF validation.
 - **SSRF Protection**:
   - Resolve target hostnames to IP addresses before making HTTP/Playwright requests.
   - Block private (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), loopback (`127.0.0.0/8`, `::1`), link-local / cloud metadata (`169.254.0.0/16`, `fe80::/10`), and multicast/reserved ranges.
