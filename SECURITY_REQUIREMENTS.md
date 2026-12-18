@@ -3,7 +3,7 @@
 ## 1. Core Security Principles
 
 1. **Zero Arbitrary AI Code Execution**: The LLM outputs only structured JSON test definitions. No `eval()`, `exec()`, dynamic Python imports, or injected JS scripts from AI output are ever executed.
-2. **Approval Gate**: Execution engines (`frontend_executor.py`, `api_executor.py`) must verify `approval_status == "approved"` at execution time. Editing an approved test invalidates approval immediately. In the dashboard, a signed-in user approves the ticked tests by clicking Execute; nothing is approved or run without that click.
+2. **Approval Gate**: Execution engines (`frontend_executor.py`, `api_executor.py`) must verify `approval_status == "approved"` at execution time. Editing an approved test invalidates approval immediately. In the dashboard, a signed-in user approves the ticked tests by clicking Execute; nothing is approved or run without that click, except when the project's owner switched "Run new tests by themselves" on (`projects.auto_run_new_tests`, audit-logged). That switch approves in advance the new critical and high tests and the ones that change data, and confirms the data-changing ones; they are approved and checked by the same policy as a click, so destructive tests still never run on `production`.
 3. **Least Privilege & Isolation**: Browser contexts run isolated per test run; credentials are decrypted only inside the executor scope and never persisted in plaintext logs or AI prompts.
 
 ---
@@ -47,6 +47,7 @@
 - **Anti-Bot / MFA Respect**:
   - The platform must **never** attempt to solve, bypass, or automate CAPTCHA, OTP, SMS/email verification, or third-party MFA challenges. When encountered, the test/discovery stops cleanly and reports the auth challenge. A person may complete the challenge in a visible browser window (`manual-login`); the platform only types the saved username and password there and keeps the finished session of the tested site.
 - **Automatic Sign-Up** (`services/auth_preparation.py`):
+  - When the dashboard can be reached from the internet, `SIGNUP_OPEN=false` closes `auth/register` (403, no account made).
   - The crawler creates an account only with the project's own `signup_email`, only when no login is saved, and at most once. On `production` it also needs `confirm_production_signup` for that crawl.
   - Passwords are random, stored only in the encrypted profile, and never logged, returned or sent to the AI. Each sign-up is audit-logged (`auth_profile.auto_signup`) without the address.
   - While signed in, the crawler does not open links that log out, delete, remove or deactivate.

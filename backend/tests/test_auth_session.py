@@ -77,3 +77,19 @@ def test_register_login_me_and_logout_session_cookie(client: TestClient) -> None
                 db.commit()
         finally:
             db.close()
+
+
+def test_register_refused_when_signup_is_switched_off(client: TestClient, monkeypatch) -> None:
+    from app.config import settings
+
+    email = "closed_signup_user@example.com"
+    monkeypatch.setattr(settings, "SIGNUP_OPEN", False)
+    res = client.post("/api/v1/auth/register", json={"email": email, "password": "Secret123!x"})
+    assert res.status_code == 403
+    assert "switched off" in res.json()["error"]["message"]
+    assert "wt_session" not in res.cookies
+    db = SessionLocal()
+    try:
+        assert db.query(User).filter(User.email == email).first() is None
+    finally:
+        db.close()

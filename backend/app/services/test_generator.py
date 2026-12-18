@@ -33,7 +33,7 @@ from app.services.prompt_templates import (
     build_frontend_prompt,
     build_rag_attribution_metadata,
 )
-from app.services.setting_tests import saves_data
+from app.services.destructive_check import destructive_reason
 from app.services.test_validator import (
     TestValidationError,
     normalize_route,
@@ -351,11 +351,7 @@ class GeminiClient:
         return all_vectors
 
 
-_DESTRUCTIVE_RE = re.compile(
-    r"(?<![a-z])(delete|remove|deactivate|destroy|purchase|checkout|pay now|place order"
-    r"|cancel[\s_-]*(my[\s_-]*)?(subscription|plan|account)|close[\s_-]*account)(?![a-z])",
-    re.IGNORECASE,
-)
+
 
 
 # More in one request takes the AI so long that the request can time out, and then nothing is left.
@@ -387,18 +383,15 @@ def _session_for(case: FrontendGeneratedCase, pages: list[DiscoveredPage]) -> st
     return "authenticated" if any(access.get(r) == {"authenticated"} for r in routes) else "anonymous"
 
 
+def _destructive_reason(case: FrontendGeneratedCase, session: str | None) -> str | None:
+    """Why the test changes data on the website, by fixed rules, in case the AI did not mark it."""
+    return destructive_reason(
+        getattr(case, "title", ""), list(case.steps), session, getattr(case, "target_route", None)
+    )
+
+
 def _looks_destructive(case: FrontendGeneratedCase, session: str | None) -> bool:
-    """A second check, in case the AI does not mark a test that deletes, pays or changes the test account."""
-    for step in case.steps:
-        target = " ".join(
-            str(v) for v in (step.selector, step.text, step.name, step.accessible_name, step.label, step.test_id) if v
-        )
-        target = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", target)  # bulkDeleteBtn, deleteStaff(4)
-        if step.action in ("click", "double_click", "press", "check") and _DESTRUCTIVE_RE.search(target):
-            return True
-        if session == "authenticated" and step.action in ("fill", "type") and "password" in target.lower():
-            return True
-    return False
+    return _destructive_reason(case, session) is not None
 
 
 def _tests_wanted(page: DiscoveredPage) -> int:
@@ -621,6 +614,11 @@ class TestGeneratorService:
             }
             if session is not None:
                 structured_def["session"] = session
+            reason = _destructive_reason(case, session)
+            if reason is None and case.is_destructive:
+                reason = "The test writer marked it: it creates, changes or deletes data on the website."
+            if reason:
+                structured_def["destructive_reason"] = reason
             record = TestCase(
                 project_id=project.id,
                 crawl_batch_id=pages[0].crawl_batch_id,
@@ -631,9 +629,7 @@ class TestGeneratorService:
                 category=case.category,
                 severity=case.severity,
                 target_identifier=case.target_route,
-                is_destructive=case.is_destructive
-                or _looks_destructive(case, session)
-                or saves_data(case.title, case.steps),
+                is_destructive=bool(reason),
                 structured_definition=structured_def,
                 expected_result=case.expected_result,
                 approval_status="pending",

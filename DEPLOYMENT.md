@@ -96,6 +96,31 @@ cd backend; . "$env:USERPROFILE\webtester\Use-WebTester.ps1" test; ..\.venv\Scri
 
 ---
 
+## 4b. Free setup on Oracle Cloud (Always Free)
+
+One Always Free Ampere server (Ubuntu 24.04, `VM.Standard.A1.Flex`, up to 4 OCPU and 24 GB) runs the whole Docker Compose setup above. All images and Playwright Chromium work on its ARM processor.
+
+1. In the subnet's Security List, allow TCP 80 and 443 from `0.0.0.0/0`. Oracle's Ubuntu image also blocks them inside the server:
+   ```bash
+   sudo iptables -I INPUT 6 -p tcp -m multiport --dports 80,443 -m state --state NEW -j ACCEPT
+   sudo netfilter-persistent save
+   ```
+2. Install Docker: `curl -fsSL https://get.docker.com | sudo sh && sudo usermod -aG docker $USER`, then log in again.
+3. `git clone` the repository and create `.env` from `.env.example`: `APP_ENV=production`, new `SECRET_KEY`, `VAULT_MASTER_KEY`, `MYSQL_PASSWORD` and `MYSQL_ROOT_PASSWORD`, the AI keys, `ALLOW_LOCAL_TARGETS=false`, `CORS_ORIGINS=["https://<address>"]`.
+4. HTTPS without buying a domain: `<address>` is the public IP with dashes plus `.sslip.io` (for example `129-1-2-3.sslip.io`).
+   ```bash
+   sudo apt install -y certbot
+   sudo certbot certonly --standalone -d <address>
+   mkdir -p docker/certs
+   sudo cp /etc/letsencrypt/live/<address>/fullchain.pem docker/certs/server.crt
+   sudo cp /etc/letsencrypt/live/<address>/privkey.pem docker/certs/server.key
+   ```
+   The certificate lasts 90 days. To renew: `docker compose stop frontend`, `sudo certbot renew`, copy the two files again, `docker compose start frontend`.
+5. `docker compose up -d --build`. The API brings the database tables up to date on every start.
+6. Open `https://<address>`, create the accounts you need, then set `SIGNUP_OPEN=false` in `.env` and run `docker compose up -d`.
+
+Oracle may take back an Always Free server that stays almost idle for 7 days. Upgrading the account to Pay As You Go stops that and still costs nothing within the free limits.
+
 ## 5. Database Backup & Restore Strategy
 
 Run the PowerShell backup script (retains 14 days of timestamped SQL dumps):

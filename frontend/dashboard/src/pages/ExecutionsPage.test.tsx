@@ -92,9 +92,20 @@ describe('Test Execution Module', () => {
       },
     ];
 
+    const startedAgain: unknown[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
       const method = init?.method || 'GET';
+
+      if (url.endsWith('/projects/1/jobs/run-frontend') && method === 'POST') {
+        startedAgain.push(JSON.parse(String(init?.body)));
+        return {
+          ok: true,
+          status: 202,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({ id: 77, project_id: 1, job_type: 'frontend_execution', status: 'queued', progress: 0 }),
+        } as Response;
+      }
 
       if (url.endsWith('/api/health')) {
         return {
@@ -265,7 +276,7 @@ describe('Test Execution Module', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Details' }));
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'Test batch 2' })).toBeTruthy();
-      expect(screen.getByText('1 of 4 test(s) run · the newest result of each test')).toBeTruthy();
+      expect(screen.getByText('1 of 4 test(s) run · the newest result of each test, latest run first')).toBeTruthy();
       expect(screen.getByText('All checks passed.')).toBeTruthy();
     });
     expect(document.querySelector('video')).toBeNull();
@@ -297,6 +308,15 @@ describe('Test Execution Module', () => {
     expect(within(details).getByRole('button', { name: 'Download Trace' })).toBeTruthy();
     fireEvent.click(within(details).getByRole('button', { name: 'Close' }));
     expect(screen.queryByRole('dialog')).toBeNull();
+
+    // Run again starts the same test with the same login and screen, and closes the window.
+    fireEvent.click(screen.getByRole('button', { name: 'Inspect' }));
+    const again = await screen.findByRole('dialog', { name: 'Test #11' });
+    await within(again).findByText('Open the page /login');
+    fireEvent.click(within(again).getByRole('button', { name: 'Run again' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(startedAgain).toHaveLength(1);
+    expect(startedAgain[0]).toMatchObject({ test_case_ids: [11], confirm_destructive: false, browser: 'chromium' });
 
     // Back returns to the Execution step of the same module.
     fireEvent.click(screen.getByRole('button', { name: 'Back' }));

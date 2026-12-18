@@ -242,7 +242,8 @@ def _mark_job_failed(db, job_id: int, exc: Exception) -> None:
 
 
 def _queue_after_crawl(db: Session, crawl_job: BackgroundJob, job_type: str, payload: dict[str, Any]) -> int:
-    """Continue with test generation or an SEO check. No test runs by this: each one still waits for approval."""
+    """Continue with test generation or an SEO check. Tests run after that only when the project's owner switched
+    "Run new tests by themselves" on, see app/services/auto_run.py."""
     task = {"frontend_test_generation": generate_frontend_tests_job_task, "seo_check": seo_check_job_task}[job_type]
     job = BackgroundJob(
         project_id=crawl_job.project_id,
@@ -407,6 +408,27 @@ def execute_seo_check_job_sync(job_id: int) -> dict[str, Any]:
         db.close()
 
 
+def _auto_run_new_tests(db: Session, project: Project, job: BackgroundJob, cases: list, module_type: str) -> tuple[dict[str, Any], str]:
+    """Start the most critical new tests and the ones that change data, when the project's owner switched that on.
+
+    The tests were written all the same, so a failure here is only noted.
+    """
+    db.refresh(project)  # the switch may have been changed while the tests were written
+    if not project.auto_run_new_tests or not cases or _is_job_cancelled(job.id):
+        return {}, ""
+    from app.services.auto_run import start_auto_run
+
+    try:
+        started = start_auto_run(db, project, cases, user_id=job.user_id, module_type=module_type)
+    except Exception as exc:
+        db.rollback()
+        logger.warning("Could not run the new tests of job %s by themselves", job.id, exc_info=True)
+        return {"auto_run": {"error": str(exc)[:300]}}, ". They could not be started by themselves; use Execute"
+    if started is None:
+        return {"auto_run": {"test_count": 0}}, ". None is critical, high or changes data, so none started by itself"
+    return {"auto_run": started}, f". {started['test_count']} critical or data-changing test(s) started by themselves"
+
+
 def execute_generate_frontend_job_sync(job_id: int) -> dict[str, Any]:
     db = SessionLocal()
     try:
@@ -437,7 +459,9 @@ def execute_generate_frontend_job_sync(job_id: int) -> dict[str, Any]:
         if generator.generation_note:
             result_ref["note"] = generator.generation_note
             step += f". {generator.generation_note}"
-        _mark_job_completed(db, job, result_ref, step)
+        auto, said = _auto_run_new_tests(db, project, job, cases, "frontend")
+        result_ref.update(auto)
+        _mark_job_completed(db, job, result_ref, step + said)
         return {"job_id": job_id, **result_ref}
     except Exception as exc:
         logger.exception("Frontend generation job %s failed", job_id)
@@ -470,7 +494,9 @@ def execute_generate_backend_job_sync(job_id: int) -> dict[str, Any]:
             "generated_count": len(cases),
             "test_case_ids": [c.id for c in cases],
         }
-        _mark_job_completed(db, job, result_ref, f"Generated {len(cases)} backend test case(s)")
+        auto, said = _auto_run_new_tests(db, project, job, cases, "backend")
+        result_ref.update(auto)
+        _mark_job_completed(db, job, result_ref, f"Generated {len(cases)} backend test case(s){said}")
         return {"job_id": job_id, **result_ref}
     except Exception as exc:
         logger.exception("Backend generation job %s failed", job_id)

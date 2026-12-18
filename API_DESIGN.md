@@ -21,7 +21,7 @@
 
 ## 2. Endpoint Groups
 
-**Signing in**: every `/api/v1` address except `auth/register`, `auth/login` and `auth/logout` needs the `wt_session` cookie that a login sets. Without it the answer is 401, in every `APP_ENV`. An `X-User-Email` header is ignored.
+**Signing in**: every `/api/v1` address except `auth/register`, `auth/login` and `auth/logout` needs the `wt_session` cookie that a login sets. Without it the answer is 401, in every `APP_ENV`. An `X-User-Email` header is ignored. With `SIGNUP_OPEN=false`, `auth/register` answers 403 and creates no account.
 
 ### 2.1 System & Health (`app/main.py`)
 | Method | Path | Description |
@@ -48,6 +48,7 @@
 - In `PATCH`, `api_base_url: null` clears the value; omitting it keeps the stored value.
 - `target_verified` and `verification_token` are ignored if sent by a client.
 - `signup_email` (optional) is the project's test inbox. `null` or an empty string turns automatic sign-up off.
+- `auto_run_new_tests` (default `false`, set with `PATCH`): when a frontend or backend generation job finishes, up to 20 of its new tests that are critical or high, or change data, are approved and queued as one run (`services/auto_run.py`): most severe first, data-changing first at the same severity, with `confirm_destructive` set by the switch. On a `production` project data-changing tests never run. Medium and low tests wait for a click. The generation job's `result_reference.auto_run` holds `{job_id, run_id, test_count, waiting_for_click, changes_data}`, or `{error}`. Switching it is audit-logged as `project.auto_run_new_tests`.
 
 ### 2.3 Authentication Profiles (`app/api/authentication.py`)
 | Method | Path | Description |
@@ -119,6 +120,8 @@ Every crawl creates a batch and keeps the pages of earlier batches. Each page ge
 | `POST` | `/api/v1/test-cases/{test_case_id}/approve` | Approve a single validated test case |
 | `POST` | `/api/v1/test-cases/{test_case_id}/reject` | Reject a test case with optional reason |
 | `POST` | `/api/v1/projects/{project_id}/test-cases/batch-approve` | Batch-approve a list of test case IDs |
+
+**Destructive tests**: a frontend test is marked `is_destructive` when the AI says so, or when fixed rules see it delete, pay, act at once (Next call, Approve, Archive, Send test SMS), send a filled-in form (not a test of input the site must refuse), or change the signed-in account's password or email. `structured_definition.destructive_reason` says why in plain words. A `PATCH` with only `is_destructive` is the user's own choice: it sets `destructive_set_by: "user"`, keeps the version and approval, and is audit-logged as `test_case.destructive_set`. Neither key can be changed through `structured_definition`.
 
 ### 2.7 Execution Monitoring (`app/api/frontend_tests.py`, `app/api/backend_tests.py`)
 | Method | Path | Description |

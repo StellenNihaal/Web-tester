@@ -54,7 +54,7 @@ Web tester/
 │   ├── frontend-testing/    # Frontend discovery & execution views
 │   ├── backend-testing/     # API discovery, OpenAPI/Postman import & execution views
 │   ├── authentication/      # Auth profile management (frontend & backend)
-│   ├── test-cases/          # Review, edit, reject, execute (the click approves the ticked tests)
+│   ├── test-cases/          # Review, edit, reject, execute (the click approves the ticked tests; or the project's "Run new tests by themselves" switch, see services/auto_run.py)
 │   ├── execution/           # Live/polled test run status & logs
 │   └── reports/             # Bug reports, screenshots, videos, trace viewer links
 │
@@ -124,7 +124,7 @@ Web tester/
 5. **Test Validator & Controlled Action Registry (`services/test_validator.py`)**: Validates every AI-generated test case against strict Pydantic models and a whitelist of allowed actions (`navigate`, `click`, `fill`, `select`, `assert_visible`, `assert_text`, `assert_url`, `http_request`, etc.). Rejects any unknown action or code-like payload.
 6. **Authentication Manager (`automation/auth_manager.py` + `security/credential_vault.py`)**: Decrypts credentials only in-memory inside the worker/executor right before use, performs form login or injects headers/tokens/cookies, and saves isolated `storage_state` files under protected paths.
 7. **Execution Engines (`automation/frontend_executor.py`, `automation/api_executor.py`)**:
-   - **Frontend Executor**: Verifies `approval_status == "approved"`, runs Playwright steps in an isolated context with tracing/video/console/network listeners enabled.
+   - **Frontend Executor**: Verifies `approval_status == "approved"`, runs Playwright steps in an isolated context with tracing/video/console/network listeners enabled. When a click makes the website show a message (an error next to a field, a "Saved" toast), the video scrolls to it, outlines it, names it ("Website says: …") and stays on it for two pauses.
    - **Step watcher (`automation/step_review.py`)**: fixed rules, no AI. A field must keep what was typed and a click must change something; otherwise the step gets a note. After a step that did not work, the remaining approved steps still run when they can: the next element is there, the page was not left by accident, and nothing that deletes or pays would follow. At most 3 such problems; the first one is the reason in the report. Closing a pop-up that did not come, or looking around (hover, scroll), only gives `PASSED_WITH_WARNINGS`.
    - **Result review (`services/result_review.py`)**: after each browser test the AI compares the goal of the test with what each step did and what the website said (`AI_RESULT_REVIEW`, one request per test). It only gives an opinion (`yes`, `no`, `unsure`), which counts only when the words it quotes were on the page. `no` turns a pass into a pass with warnings; `yes` turns a wrong-words check into inconclusive instead of a bug, and a missed action into a pass with warnings when every check passed. It never gives a clean pass, never reports a bug, and never adds or runs a step. Without an answer the result stays as it is.
    - **Backend Executor**: Verifies `approval_status == "approved"`, executes HTTP calls via Playwright `APIRequestContext` with timeouts, rate limits, and destructive-operation guards.

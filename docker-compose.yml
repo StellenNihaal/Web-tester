@@ -53,6 +53,8 @@ services:
       dockerfile: docker/backend.Dockerfile
     container_name: web_tester_backend
     restart: unless-stopped
+    # Brings the database tables up to date, then starts the API
+    command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers"
     env_file:
       - .env
     environment:
@@ -98,6 +100,7 @@ services:
       - ./storage:/storage
     networks:
       - internal_net
+      - public_net  # opens the websites under test and reaches the AI service
 
   backend-worker:
     build:
@@ -124,6 +127,7 @@ services:
       - ./storage:/storage
     networks:
       - internal_net
+      - public_net  # opens the websites under test and reaches the AI service
 
   frontend:
     build:

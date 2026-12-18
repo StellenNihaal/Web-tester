@@ -58,9 +58,7 @@ describe('AI Test Case Generation Interface', () => {
           ok: true,
           status: 200,
           headers: new Headers({ 'content-type': 'application/json' }),
-          json: async () => [
-            { id: 1, route_path: '/login', title: 'Login', url: 'https://app.example.com/login' },
-          ],
+          json: async () => [{ id: 1, route_path: '/login', title: 'Login', url: 'https://app.example.com/login' }],
         } as Response;
       }
       if (url.includes('/backend/endpoints')) {
@@ -68,9 +66,7 @@ describe('AI Test Case Generation Interface', () => {
           ok: true,
           status: 200,
           headers: new Headers({ 'content-type': 'application/json' }),
-          json: async () => [
-            { id: 1, method: 'GET', path: '/users', summary: 'List users' },
-          ],
+          json: async () => [{ id: 1, method: 'GET', path: '/users', summary: 'List users' }],
         } as Response;
       }
       if (url.includes('/jobs/generate-frontend') && method === 'POST') {
@@ -179,7 +175,12 @@ describe('AI Test Case Generation Interface', () => {
       if (url.includes('/runs')) {
         executedRunCalled = true;
       }
-      return { ok: true, status: 200, headers: new Headers({ 'content-type': 'application/json' }), json: async () => [] } as Response;
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => [],
+      } as Response;
     });
 
     render(
@@ -254,7 +255,15 @@ describe('AI Test Case Generation Interface', () => {
       const body = url.includes('/test-cases/101')
         ? tc
         : url.endsWith('/v1/projects')
-          ? [{ id: 1, name: 'App', base_url: 'https://a.example.com', environment_type: 'staging', allowed_domains: [] }]
+          ? [
+              {
+                id: 1,
+                name: 'App',
+                base_url: 'https://a.example.com',
+                environment_type: 'staging',
+                allowed_domains: [],
+              },
+            ]
           : [];
       return {
         ok: true,
@@ -280,5 +289,109 @@ describe('AI Test Case Generation Interface', () => {
     expect(await screen.findByText(/rejected and cannot be executed/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Use this test again' }));
     expect(await screen.findByText('Ready')).toBeTruthy();
+  });
+
+  it('marks a test as destructive from the Inspect window and keeps it ready', async () => {
+    let tc = {
+      id: 102,
+      project_id: 1,
+      module_type: 'frontend',
+      title: '[FE-002] Filter staff',
+      description: 'd',
+      category: 'ui_interaction',
+      severity: 'medium',
+      target_identifier: '/staff',
+      is_destructive: false,
+      structured_definition: { test_case_id: 'FE-002', priority: 'P1', steps: [] },
+      expected_result: 'Filtered',
+      approval_status: 'approved',
+      version: 1,
+      created_by_ai: true,
+      created_at: '2026-12-08T10:00:00Z',
+      updated_at: '2026-12-08T10:00:00Z',
+    };
+    const sent: unknown[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body));
+        sent.push(body);
+        tc = {
+          ...tc,
+          is_destructive: body.is_destructive,
+          structured_definition: { ...tc.structured_definition, destructive_reason: 'You marked it as destructive.' },
+        } as typeof tc;
+      }
+      const body = url.includes('/test-cases/102')
+        ? tc
+        : url.includes('/projects/1/test-cases')
+          ? [tc]
+          : url.endsWith('/v1/projects')
+            ? [
+                {
+                  id: 1,
+                  name: 'App',
+                  base_url: 'https://a.example.com',
+                  environment_type: 'staging',
+                  allowed_domains: [],
+                },
+              ]
+            : [];
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => body,
+      } as Response;
+    });
+    render(
+      <MemoryRouter initialEntries={['/frontend-testing/test-cases?project=1']}>
+        <App />
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Inspect' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark as destructive' }));
+    expect(await screen.findByText('You marked it as destructive.')).toBeTruthy();
+    expect(sent).toEqual([{ is_destructive: true }]);
+    expect(screen.getByRole('button', { name: 'Mark as not destructive' })).toBeTruthy();
+  });
+
+  it('switches on running new tests by themselves for the project', async () => {
+    const project = {
+      id: 1,
+      name: 'App',
+      base_url: 'https://a.example.com',
+      environment_type: 'staging',
+      allowed_domains: [],
+      auto_run_new_tests: false,
+    };
+    const patches: unknown[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      let body: unknown = [];
+      if (url.endsWith('/v1/projects/1') && init?.method === 'PATCH') {
+        patches.push(JSON.parse(String(init.body)));
+        body = { ...project, auto_run_new_tests: true };
+      } else if (url.endsWith('/v1/projects')) {
+        body = [project];
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => body,
+      } as Response;
+    });
+    render(
+      <MemoryRouter initialEntries={['/frontend-testing/test-cases?project=1']}>
+        <App />
+      </MemoryRouter>,
+    );
+    const box = (await screen.findByLabelText(/Run new tests by themselves/)) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    fireEvent.click(box);
+    await waitFor(() => expect(box.checked).toBe(true));
+    expect(patches).toEqual([{ auto_run_new_tests: true }]);
+    expect(await screen.findByText('New tests will run by themselves')).toBeTruthy();
   });
 });

@@ -169,6 +169,18 @@ def update_project(
         project.environment_type = payload.environment_type
     if "signup_email" in payload.model_fields_set:  # an explicit null clears it
         project.signup_email = payload.signup_email
+    if payload.auto_run_new_tests is not None and payload.auto_run_new_tests != project.auto_run_new_tests:
+        project.auto_run_new_tests = payload.auto_run_new_tests
+        # Switching it on approves future tests in advance, so it is recorded like an approval.
+        record_audit_event(
+            db,
+            user_id=current_user.id,
+            project_id=project.id,
+            action="project.auto_run_new_tests",
+            entity_type="project",
+            entity_id=project.id,
+            metadata={"enabled": payload.auto_run_new_tests},
+        )
 
     db.commit()
     db.refresh(project)

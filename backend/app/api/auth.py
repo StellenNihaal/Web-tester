@@ -64,6 +64,11 @@ def register_user(
     response: Response,
     db: Session = Depends(get_db),
 ) -> AuthSessionResponse:
+    if not settings.SIGNUP_OPEN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="New accounts are switched off. Ask the person who runs this Web Tester for an account.",
+        )
     email = payload.email.strip().lower()
     if "@" not in email or "." not in email.split("@")[-1]:
         raise HTTPException(

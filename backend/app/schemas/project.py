@@ -29,6 +29,7 @@ class ProjectUpdate(BaseModel):
     allowed_domains: Optional[list[str]] = None
     environment_type: Optional[Literal["staging", "qa", "sandbox", "production"]] = None
     signup_email: SignupEmail = None
+    auto_run_new_tests: Optional[bool] = None
 
 
 class ProjectResponse(BaseModel):
@@ -42,6 +43,7 @@ class ProjectResponse(BaseModel):
     environment_type: str
     target_verified: bool
     signup_email: Optional[str] = None
+    auto_run_new_tests: bool = False
     created_at: datetime
     updated_at: datetime
 

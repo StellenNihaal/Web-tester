@@ -7,6 +7,7 @@ import { listDiscoveredEndpoints } from '../api/backendDiscovery';
 import { listCrawlBatches, type CrawlBatch } from '../api/crawlBatches';
 import { listTestBatches, type TestBatch } from '../api/testBatches';
 import { listDiscoveredPages } from '../api/frontendDiscovery';
+import { updateTestCase } from '../api/testCases';
 import { PlainSteps } from '../components/testing/PlainSteps';
 import { Severity } from '../components/testing/Severity';
 import {
@@ -15,14 +16,17 @@ import {
   enqueueFrontendGenJob,
   enqueueFrontendRunJob,
 } from '../api/jobsApi';
-import type { Project } from '../api/projects';
-import {
-  listProjectTestCases,
-  type TestCaseRecord,
-} from '../api/testGeneration';
+import { updateProject, type Project } from '../api/projects';
+import { listProjectTestCases, type TestCaseRecord } from '../api/testGeneration';
 import { useBackgroundJobs } from '../context/BackgroundJobsContext';
 import { PageHeader } from '../components/layout/PageHeader';
-import { groupByCategory, pageCategoryLabel, plainTitle, statusLabel, testStatus } from '../components/testing/grouping';
+import {
+  groupByCategory,
+  pageCategoryLabel,
+  plainTitle,
+  statusLabel,
+  testStatus,
+} from '../components/testing/grouping';
 import { BatchSelect, TestBatchSelect, TestCaseGroups } from '../components/testing/TestCaseGroups';
 import { testingPath, type TestingModule } from '../components/testing/testingPaths';
 import {
@@ -84,11 +88,7 @@ const MODULE_TEXT = {
   },
 } as const;
 
-async function loadTargets(
-  module: TestingModule,
-  projectId: number,
-  crawlBatchId?: number,
-): Promise<TestTarget[]> {
+async function loadTargets(module: TestingModule, projectId: number, crawlBatchId?: number): Promise<TestTarget[]> {
   if (module === 'frontend') {
     const pages = await listDiscoveredPages(projectId, crawlBatchId);
     return pages.map((p) => ({
@@ -119,6 +119,30 @@ export function TestCasesPage({ module, project }: TestCasesPageProps) {
   const { activeJobs, lastFinishedJob, trackJob, cancelJob } = useBackgroundJobs();
   const projectId = project.id;
   const text = MODULE_TEXT[module];
+  const [autoRun, setAutoRun] = useState(Boolean(project.auto_run_new_tests));
+  const [savingAutoRun, setSavingAutoRun] = useState(false);
+  useEffect(() => setAutoRun(Boolean(project.auto_run_new_tests)), [project.id, project.auto_run_new_tests]);
+
+  /** Switching it on is the approval of the new tests that will run by themselves. */
+  const changeAutoRun = async (on: boolean) => {
+    setSavingAutoRun(true);
+    try {
+      const saved = await updateProject(projectId, { auto_run_new_tests: on });
+      setAutoRun(Boolean(saved.auto_run_new_tests));
+      showToast({
+        title: on ? 'New tests will run by themselves' : 'New tests wait for your click',
+        variant: 'success',
+      });
+    } catch (err) {
+      showToast({
+        title: 'Not changed',
+        message: err instanceof Error ? err.message : 'The setting could not be saved.',
+        variant: 'error',
+      });
+    } finally {
+      setSavingAutoRun(false);
+    }
+  };
 
   const [targets, setTargets] = useState<TestTarget[]>([]);
   const [cases, setCases] = useState<TestCaseRecord[]>([]);
@@ -149,6 +173,26 @@ export function TestCasesPage({ module, project }: TestCasesPageProps) {
   const [executing, setExecuting] = useState(false);
   // Tests that change data on the website wait here until the user agrees.
   const [askingFor, setAskingFor] = useState<TestCaseRecord[] | null>(null);
+  const [savingDestructive, setSavingDestructive] = useState(false);
+
+  /** The user's own choice; the test keeps its status because what it does is unchanged. */
+  const setDestructive = async (tc: TestCaseRecord, destructive: boolean) => {
+    setSavingDestructive(true);
+    try {
+      const saved = (await updateTestCase(tc.id, { is_destructive: destructive })) as unknown as TestCaseRecord;
+      setCases((all) => all.map((c) => (c.id === saved.id ? saved : c)));
+      setInspectingCase(saved);
+      showToast({ title: destructive ? 'Marked as destructive' : 'Marked as not destructive', variant: 'success' });
+    } catch (err) {
+      showToast({
+        title: 'Not changed',
+        message: err instanceof Error ? err.message : 'Could not change it.',
+        variant: 'error',
+      });
+    } finally {
+      setSavingDestructive(false);
+    }
+  };
 
   const loadData = useCallback(async () => {
     const load = ++latestLoad.current;
@@ -174,9 +218,7 @@ export function TestCasesPage({ module, project }: TestCasesPageProps) {
 
   const batch = batches.find((b) => b.id === chosenBatchId) ?? batches[0] ?? null;
   const crawlCases = batch ? cases.filter((tc) => tc.crawl_batch_id === batch.id) : cases;
-  const ownTestBatches = batch
-    ? testBatches.filter((b) => b.crawl_batch_id === batch.id)
-    : testBatches;
+  const ownTestBatches = batch ? testBatches.filter((b) => b.crawl_batch_id === batch.id) : testBatches;
   const testBatchId = chosenTestBatch ?? String(ownTestBatches[0]?.id ?? '');
   const batchCases = testBatchId
     ? crawlCases.filter((tc) => String(tc.generation_job_id) === testBatchId)
@@ -201,10 +243,8 @@ export function TestCasesPage({ module, project }: TestCasesPageProps) {
       .catch(() => setLogins([]));
   }, [module, projectId]);
 
-  const runningJob =
-    activeJobs.find((j) => j.project_id === projectId && j.job_type === text.runJobType) ?? null;
-  const activeJob =
-    activeJobs.find((j) => j.project_id === projectId && j.job_type === text.jobType) ?? null;
+  const runningJob = activeJobs.find((j) => j.project_id === projectId && j.job_type === text.runJobType) ?? null;
+  const activeJob = activeJobs.find((j) => j.project_id === projectId && j.job_type === text.jobType) ?? null;
 
   useEffect(() => {
     if (lastFinishedJob?.project_id !== projectId) return;
@@ -214,8 +254,18 @@ export function TestCasesPage({ module, project }: TestCasesPageProps) {
         setError(lastFinishedJob.error_details);
       }
       // Set when the AI did not answer for some pages: their tests only open the page.
-      const note = (lastFinishedJob.result_reference as { note?: string } | null | undefined)?.note;
-      if (note) setError(`${note}.`);
+      const ref = lastFinishedJob.result_reference as
+        { note?: string; auto_run?: { test_count?: number; error?: string } } | null | undefined;
+      if (ref?.note) setError(`${ref.note}.`);
+      if (ref?.auto_run?.test_count) {
+        showToast({
+          title: `${ref.auto_run.test_count} test(s) started by themselves`,
+          message: 'The most critical ones and the ones that change data. Their results appear in step 3, Execution.',
+          variant: 'info',
+        });
+      } else if (ref?.auto_run?.error) {
+        setError(`The new tests could not be started by themselves: ${ref.auto_run.error}`);
+      }
       void loadData();
     }
   }, [lastFinishedJob, projectId, module, text.jobType, loadData]);
@@ -355,9 +405,7 @@ export function TestCasesPage({ module, project }: TestCasesPageProps) {
         key: 'priority',
         header: 'Priority',
         render: (tc) => (
-          <span className="text-xs font-medium text-slate-600">
-            {tc.structured_definition?.priority ?? 'P2'}
-          </span>
+          <span className="text-xs font-medium text-slate-600">{tc.structured_definition?.priority ?? 'P2'}</span>
         ),
       },
       {
@@ -422,11 +470,7 @@ export function TestCasesPage({ module, project }: TestCasesPageProps) {
   const testBatchList = (
     <div>
       <p className="mb-1.5 text-xs font-medium text-slate-700">Tests from</p>
-      <TestBatchSelect
-        testBatches={ownTestBatches}
-        value={testBatchId}
-        onChange={setChosenTestBatch}
-      />
+      <TestBatchSelect testBatches={ownTestBatches} value={testBatchId} onChange={setChosenTestBatch} />
     </div>
   );
 
@@ -531,6 +575,24 @@ export function TestCasesPage({ module, project }: TestCasesPageProps) {
                     : `Generate ${text.name} Tests`}
               </Button>
             </div>
+
+            <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={autoRun}
+                disabled={savingAutoRun}
+                onChange={(e) => void changeAutoRun(e.target.checked)}
+              />
+              <span>
+                <span className="block text-sm font-medium text-slate-900">Run new tests by themselves</span>
+                <span className="block text-xs text-slate-600">
+                  When tests are written, the critical and high ones and the ones that change data run at once (up to
+                  20, most critical first). Medium and low tests wait for your Execute click. Tests that change data
+                  never run on a production project.
+                </span>
+              </span>
+            </label>
 
             {targets.length > 0 ? (
               <div>
@@ -678,24 +740,41 @@ export function TestCasesPage({ module, project }: TestCasesPageProps) {
         {inspectingCase && (
           <div className="space-y-4 text-xs">
             <div className="flex flex-wrap gap-2">
-              <Badge tone="neutral">
-                {testCode(inspectingCase)}
-              </Badge>
+              <Badge tone="neutral">{testCode(inspectingCase)}</Badge>
               <Badge tone={inspectingCase.module_type === 'frontend' ? 'blue' : 'neutral'}>
                 {inspectingCase.module_type} · {inspectingCase.category}
               </Badge>
-              <Badge tone="blue">
-                Priority: {inspectingCase.structured_definition?.priority ?? 'P2'}
-              </Badge>
+              <Badge tone="blue">Priority: {inspectingCase.structured_definition?.priority ?? 'P2'}</Badge>
               <Badge tone="neutral">Severity: {statusLabel(inspectingCase.severity)}</Badge>
               <Badge tone={testStatus(inspectingCase.approval_status).tone}>
                 {testStatus(inspectingCase.approval_status).label}
               </Badge>
             </div>
 
-            <p className={inspectingCase.is_destructive ? 'text-red-700' : 'text-emerald-700'}>
-              {destructiveMeaning(inspectingCase)}
-            </p>
+            <div
+              className={`flex flex-wrap items-start justify-between gap-3 rounded-lg border px-3 py-2 ${
+                inspectingCase.is_destructive ? 'border-red-200 bg-red-50' : 'border-emerald-200 bg-emerald-50'
+              }`}
+            >
+              <div className="min-w-0 flex-1">
+                <p className={inspectingCase.is_destructive ? 'text-red-700' : 'text-emerald-700'}>
+                  {destructiveMeaning(inspectingCase)}
+                </p>
+                {inspectingCase.structured_definition?.destructive_reason && (
+                  <p className="mt-0.5 text-xs text-slate-600">
+                    {inspectingCase.structured_definition.destructive_reason}
+                  </p>
+                )}
+              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={savingDestructive}
+                onClick={() => void setDestructive(inspectingCase, !inspectingCase.is_destructive)}
+              >
+                {inspectingCase.is_destructive ? 'Mark as not destructive' : 'Mark as destructive'}
+              </Button>
+            </div>
 
             <div>
               <h4 className="font-semibold text-slate-900">Needed before the test</h4>
@@ -711,9 +790,7 @@ export function TestCasesPage({ module, project }: TestCasesPageProps) {
             </div>
 
             <div>
-              <h4 className="font-semibold text-slate-900 mb-1">
-                What this test does
-              </h4>
+              <h4 className="font-semibold text-slate-900 mb-1">What this test does</h4>
               <PlainSteps testCase={inspectingCase} />
             </div>
 
@@ -730,9 +807,7 @@ export function TestCasesPage({ module, project }: TestCasesPageProps) {
                 variant="secondary"
                 size="sm"
                 icon={<Pencil className="h-3.5 w-3.5" />}
-                onClick={() =>
-                  navigate(testingPath(module, 'test-cases', { projectId, id: inspectingCase.id }))
-                }
+                onClick={() => navigate(testingPath(module, 'test-cases', { projectId, id: inspectingCase.id }))}
               >
                 Edit or reject
               </Button>
@@ -758,11 +833,11 @@ export function TestCasesPage({ module, project }: TestCasesPageProps) {
         }
       >
         <ul className="max-h-64 list-disc space-y-1 overflow-y-auto pl-5 text-sm text-slate-700">
-          {askingFor?.filter((tc) => tc.is_destructive).map((tc) => (
-            <li key={tc.id}>
-              {tc.title.includes(testCode(tc)) ? tc.title : `${testCode(tc)} — ${tc.title}`}
-            </li>
-          ))}
+          {askingFor
+            ?.filter((tc) => tc.is_destructive)
+            .map((tc) => (
+              <li key={tc.id}>{tc.title.includes(testCode(tc)) ? tc.title : `${testCode(tc)} — ${tc.title}`}</li>
+            ))}
         </ul>
       </Modal>
     </>

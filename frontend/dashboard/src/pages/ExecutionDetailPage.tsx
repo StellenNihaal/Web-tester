@@ -14,6 +14,7 @@ import { formatDateTime } from '../components/dateTime';
 import { PageHeader } from '../components/layout/PageHeader';
 import { FailureText } from '../components/testing/FailureText';
 import {
+  latestRunFirst,
   plainTitle,
   resultLabel,
   resultTone,
@@ -23,6 +24,7 @@ import {
 } from '../components/testing/grouping';
 import { Severity } from '../components/testing/Severity';
 import { ResultWindow } from '../components/testing/ResultWindow';
+import { useBackgroundJobs } from '../context/BackgroundJobsContext';
 import { moduleFromPath, testingPath } from '../components/testing/testingPaths';
 import {
   Badge,
@@ -58,6 +60,9 @@ export function ExecutionDetailPage() {
   const [testCases, setTestCases] = useState<Record<number, TestCaseItem>>({});
   const [severityFilter, setSeverityFilter] = useState('');
   const [inspectedId, setInspectedId] = useState<number | null>(null);
+  /** A test was started again from its result window; the page keeps looking until it is done. */
+  const [rerunJobId, setRerunJobId] = useState<number | null>(null);
+  const { lastFinishedJob } = useBackgroundJobs();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const loadRunData = useCallback(async () => {
@@ -121,11 +126,22 @@ export function ExecutionDetailPage() {
     };
   }, [projectId, moduleType]);
 
+  // In a test batch the test that ran last comes first, so a new result is easy to find.
+  const newestFirst = isBatch ? latestRunFirst(results) : results;
+  const latestId = isBatch && newestFirst.length > 1 ? newestFirst[0].id : null;
   const shownResults = severityFilter
-    ? results.filter((r) => testCases[r.test_case_id]?.severity === severityFilter)
-    : results;
+    ? newestFirst.filter((r) => testCases[r.test_case_id]?.severity === severityFilter)
+    : newestFirst;
 
-  const running = isBatch ? activeRunIds.length > 0 : run?.status === 'queued' || run?.status === 'running';
+  const running =
+    rerunJobId !== null || (isBatch ? activeRunIds.length > 0 : run?.status === 'queued' || run?.status === 'running');
+
+  // The new result replaces the old one in the batch list as soon as its job is done.
+  useEffect(() => {
+    if (rerunJobId === null || lastFinishedJob?.id !== rerunJobId) return;
+    setRerunJobId(null);
+    void loadRunData();
+  }, [lastFinishedJob, rerunJobId, loadRunData]);
 
   // Poll backend every 2.5s while run is queued or running
   useEffect(() => {
@@ -194,7 +210,10 @@ export function ExecutionDetailPage() {
             key: 'executed_at',
             header: 'Ran',
             render: (r: TestResultRecord) => (
-              <span className="whitespace-nowrap text-xs text-slate-500">{formatDateTime(r.executed_at)}</span>
+              <div className="flex flex-col items-start gap-1">
+                <span className="whitespace-nowrap text-xs text-slate-500">{formatDateTime(r.executed_at)}</span>
+                {r.id === latestId && <Badge tone="blue">Latest run</Badge>}
+              </div>
             ),
           },
         ]
@@ -271,7 +290,7 @@ export function ExecutionDetailPage() {
         title={isBatch ? testBatchName(Number(batchNumber)) : runBatchLabel(run)}
         description={
           isBatch
-            ? `${results.length} of ${batchSize} test(s) run · the newest result of each test`
+            ? `${results.length} of ${batchSize} test(s) run · the newest result of each test, latest run first`
             : `Run #${run.id} · started ${formatDateTime(run.created_at)}`
         }
         badge={
@@ -426,6 +445,7 @@ export function ExecutionDetailPage() {
           run={runsById[inspected.test_run_id] ?? run}
           result={inspected}
           onClose={() => setInspectedId(null)}
+          onRunAgain={setRerunJobId}
         />
       )}
     </>

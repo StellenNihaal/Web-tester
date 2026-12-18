@@ -1,6 +1,6 @@
 from typing import Any, Optional
 
-from sqlalchemy import Boolean, Enum, ForeignKey, JSON, String
+from sqlalchemy import Boolean, Enum, ForeignKey, JSON, String, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.base import Base, TimestampMixin, UnsignedBigInt
@@ -30,6 +30,10 @@ class Project(Base, TimestampMixin):
 
     # Test inbox the crawler may use to create one account on the site; NULL means it never signs up.
     signup_email: Mapped[Optional[str]] = mapped_column(String(254), nullable=True)
+
+    # Switched on by the user: new tests likely to find a bug, which change no data, run as soon as they are written.
+    # Switching it on is the user's approval of those tests.
+    auto_run_new_tests: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
 
     owner = relationship("User", back_populates="projects")
     auth_profiles = relationship(

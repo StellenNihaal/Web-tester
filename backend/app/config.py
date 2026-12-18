@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     SECRET_KEY: str = ""
     STORAGE_DIR: str = str(ROOT_DIR / "storage")
     ALLOW_LOCAL_TARGETS: bool = False
+    # false: nobody can create an account from the login page. Use it when the dashboard can be reached from the internet.
+    SIGNUP_OPEN: bool = True
     VIDEO_RECORDING_WIDTH: int = 1920
     VIDEO_RECORDING_HEIGHT: int = 1080
     ENABLE_VISUAL_INDICATORS: bool = True

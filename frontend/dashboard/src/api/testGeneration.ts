@@ -27,6 +27,10 @@ export interface TestCaseRecord {
     steps?: Array<Record<string, unknown>>;
     request?: Record<string, unknown>;
     assertions?: Record<string, unknown>;
+    /** Why the test is (or is not) marked destructive, in plain words. */
+    destructive_reason?: string;
+    /** "user" when someone chose it by hand; the automatic check then leaves it alone. */
+    destructive_set_by?: string;
   };
   expected_result: string;
   approval_status: 'pending' | 'approved' | 'rejected' | 'invalidated';
@@ -50,26 +54,17 @@ export function generateFrontendTests(
   projectId: number,
   payload: GenerateTestsPayload,
 ): Promise<GenerateTestsResponse> {
-  return apiRequest<GenerateTestsResponse>(
-    `/api/v1/projects/${projectId}/frontend/generate-tests`,
-    {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    },
-  );
+  return apiRequest<GenerateTestsResponse>(`/api/v1/projects/${projectId}/frontend/generate-tests`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }
 
-export function generateBackendTests(
-  projectId: number,
-  payload: GenerateTestsPayload,
-): Promise<GenerateTestsResponse> {
-  return apiRequest<GenerateTestsResponse>(
-    `/api/v1/projects/${projectId}/backend/generate-tests`,
-    {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    },
-  );
+export function generateBackendTests(projectId: number, payload: GenerateTestsPayload): Promise<GenerateTestsResponse> {
+  return apiRequest<GenerateTestsResponse>(`/api/v1/projects/${projectId}/backend/generate-tests`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }
 
 export function listProjectTestCases(
@@ -77,7 +72,5 @@ export function listProjectTestCases(
   moduleType?: 'frontend' | 'backend',
 ): Promise<TestCaseRecord[]> {
   const qs = moduleType ? `?module_type=${moduleType}` : '';
-  return apiRequest<TestCaseRecord[]>(
-    `/api/v1/projects/${projectId}/test-cases${qs}`,
-  );
+  return apiRequest<TestCaseRecord[]>(`/api/v1/projects/${projectId}/test-cases${qs}`);
 }

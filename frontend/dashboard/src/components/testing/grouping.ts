@@ -58,9 +58,7 @@ export function plainTitle(title: string): string {
 /** "form_validation" -> "Form validation", "ui_interaction" -> "UI interaction" */
 export function testCategoryLabel(category: string): string {
   const words = category.replace(/[_-]+/g, ' ').trim();
-  return (words.charAt(0).toUpperCase() + words.slice(1)).replace(/^(ui|api)\b/i, (w) =>
-    w.toUpperCase(),
-  );
+  return (words.charAt(0).toUpperCase() + words.slice(1)).replace(/^(ui|api)\b/i, (w) => w.toUpperCase());
 }
 
 /** "PASSED_WITH_WARNINGS" -> "Passed with warnings" */
@@ -134,4 +132,10 @@ export function testBatchName(number: number): string {
 
 export function batchLabel(batch: CrawlBatch): string {
   return `Crawl batch ${batch.number} · ${formatDateTime(batch.created_at)}`;
+}
+
+/** Results with the one that ran last first; equal times keep the newer result first. */
+export function latestRunFirst<T extends { id: number; executed_at?: string | null }>(rows: T[]): T[] {
+  const ranAt = (r: T) => (r.executed_at ? new Date(r.executed_at).getTime() : 0);
+  return [...rows].sort((a, b) => ranAt(b) - ranAt(a) || b.id - a.id);
 }

@@ -109,9 +109,7 @@ class TestReviewService:
         if payload.expected_result is not None and payload.expected_result != test_case.expected_result:
             test_case.expected_result = payload.expected_result
             changed = True
-        if payload.is_destructive is not None and payload.is_destructive != test_case.is_destructive:
-            test_case.is_destructive = payload.is_destructive
-            changed = True
+        destructive_changed = payload.is_destructive is not None and payload.is_destructive != test_case.is_destructive
 
         new_def = dict(test_case.structured_definition or {})
         if payload.structured_definition is not None:
@@ -119,7 +117,7 @@ class TestReviewService:
             new_def = dict(payload.structured_definition)
             # Plan assignment is server-owned: edits can neither change nor forge it.
             stored_def = test_case.structured_definition or {}
-            for key in ("capability_id", "plan_id", "functional_case_id"):
+            for key in ("capability_id", "plan_id", "functional_case_id", "destructive_reason", "destructive_set_by"):
                 new_def.pop(key, None)
                 if key in stored_def:
                     new_def[key] = stored_def[key]
@@ -128,6 +126,26 @@ class TestReviewService:
         if payload.priority is not None and new_def.get("priority") != payload.priority:
             new_def["priority"] = payload.priority
             changed = True
+
+        if destructive_changed:
+            # A label only: what the test does is the same, so a test that is ready to run stays ready.
+            test_case.is_destructive = bool(payload.is_destructive)
+            new_def["destructive_set_by"] = "user"
+            new_def["destructive_reason"] = (
+                "You marked it as destructive." if payload.is_destructive else "You marked it as not destructive."
+            )
+            test_case.structured_definition = new_def
+            _record_audit(
+                self.db,
+                user_id=_get_default_reviewer_id(self.db),
+                project_id=test_case.project_id,
+                action="test_case.destructive_set",
+                entity_id=test_case.id,
+                metadata={"is_destructive": test_case.is_destructive},
+            )
+            if not changed:
+                self.db.commit()
+                self.db.refresh(test_case)
 
         if changed:
             test_case.structured_definition = new_def

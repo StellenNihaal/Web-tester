@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Download } from 'lucide-react';
-import { getTestCaseById } from '../../api/approvals';
+import { Download, RotateCw } from 'lucide-react';
+import { batchApproveTestCases, getTestCaseById } from '../../api/approvals';
+import { enqueueBackendRunJob, enqueueFrontendRunJob } from '../../api/jobsApi';
+import { useBackgroundJobs } from '../../context/BackgroundJobsContext';
 import type { EvidenceArtifactRecord, TestResultRecord, TestRunRecord } from '../../api/executions';
 import { fetchAuthorizedBlob } from '../../api/reportsApi';
 import type { TestCaseRecord } from '../../api/testGeneration';
@@ -25,9 +27,7 @@ const fileName = (artifact: EvidenceArtifactRecord) =>
   artifact.file_path.split(/[\\/]/).pop() ?? `evidence_${artifact.id}`;
 
 function whyNoVideo(result: TestResultRecord): string {
-  const protection = result.response_snapshot?.evidence_protection as
-    | { video_recording_enabled?: boolean }
-    | undefined;
+  const protection = result.response_snapshot?.evidence_protection as { video_recording_enabled?: boolean } | undefined;
   return protection?.video_recording_enabled === false
     ? 'No video: recording was switched off for signed-in tests when this test ran. Run it again to get one.'
     : 'No video: the test stopped before the browser could record anything.';
@@ -46,10 +46,16 @@ export interface ResultWindowProps {
   run: TestRunRecord;
   result: TestResultRecord;
   onClose: () => void;
+  /** Called once the test is queued again, so the page can show its new result. */
+  onRunAgain?: (jobId: number) => void;
 }
 
 /** One test of a run, on top of the page: its result, its video, what it does, and its pictures. */
-export function ResultWindow({ run, result, onClose }: ResultWindowProps) {
+export function ResultWindow({ run, result, onClose, onRunAgain }: ResultWindowProps) {
+  const { trackJob } = useBackgroundJobs();
+  const [confirming, setConfirming] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
   const [testCase, setTestCase] = useState<TestCaseRecord | null>(null);
   const [testMissing, setTestMissing] = useState(false);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
@@ -99,6 +105,44 @@ export function ResultWindow({ run, result, onClose }: ResultWindowProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [result.id]);
 
+  /** Runs this one test again with the same login, browser and screen as this result. The click is the approval. */
+  const runAgain = async (confirmed: boolean) => {
+    if (!testCase) return;
+    if (testCase.is_destructive && !confirmed) {
+      setConfirming(true);
+      return;
+    }
+    setConfirming(false);
+    setStartError(null);
+    setStarting(true);
+    try {
+      if (testCase.approval_status !== 'approved') {
+        await batchApproveTestCases(run.project_id, [testCase.id], confirmed);
+      }
+      const payload = {
+        test_case_ids: [testCase.id],
+        auth_profile_id: run.auth_profile_id,
+        confirm_destructive: confirmed,
+      };
+      const job =
+        testCase.module_type === 'frontend'
+          ? await enqueueFrontendRunJob(run.project_id, {
+              ...payload,
+              browser: 'chromium',
+              viewport_width: run.viewport_width ?? 1920,
+              viewport_height: run.viewport_height ?? 1080,
+            })
+          : await enqueueBackendRunJob(run.project_id, payload);
+      trackJob(job);
+      onRunAgain?.(job.id);
+      onClose();
+    } catch (err) {
+      setStartError(err instanceof Error ? err.message : 'The test could not be started.');
+    } finally {
+      setStarting(false);
+    }
+  };
+
   return (
     <Modal
       open
@@ -128,6 +172,29 @@ export function ResultWindow({ run, result, onClose }: ResultWindowProps) {
               Download Video
             </Button>
           )}
+          {confirming ? (
+            <>
+              <span className="text-xs font-medium text-red-700">This test changes data on the website.</span>
+              <Button variant="secondary" size="sm" onClick={() => setConfirming(false)}>
+                Cancel
+              </Button>
+              <Button variant="danger" size="sm" loading={starting} onClick={() => void runAgain(true)}>
+                Yes, run it again
+              </Button>
+            </>
+          ) : (
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={<RotateCw className="h-3.5 w-3.5" />}
+              loading={starting}
+              disabled={!testCase}
+              title={testMissing ? 'This test no longer exists.' : undefined}
+              onClick={() => void runAgain(false)}
+            >
+              Run again
+            </Button>
+          )}
           <Button variant="primary" size="sm" onClick={onClose}>
             Close
           </Button>
@@ -135,6 +202,11 @@ export function ResultWindow({ run, result, onClose }: ResultWindowProps) {
       }
     >
       <div className="space-y-5">
+        {startError && (
+          <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+            Not started: {startError}
+          </p>
+        )}
         <section aria-label="Result" className="flex items-start gap-3">
           <Badge tone={resultTone(result.status, result.with_warnings)}>
             {resultLabel(result.status, result.with_warnings)}
@@ -160,7 +232,9 @@ export function ResultWindow({ run, result, onClose }: ResultWindowProps) {
             {result.review.evidence && (
               <p className="mt-1 text-xs text-slate-500">The website said: “{result.review.evidence}”</p>
             )}
-            <p className="mt-1 text-xs text-slate-500">This is the opinion of the AI. The video shows what really happened.</p>
+            <p className="mt-1 text-xs text-slate-500">
+              This is the opinion of the AI. The video shows what really happened.
+            </p>
           </section>
         )}
 

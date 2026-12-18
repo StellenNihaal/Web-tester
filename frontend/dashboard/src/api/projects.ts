@@ -13,6 +13,8 @@ export interface Project {
   environment_type: EnvironmentType;
   target_verified: boolean;
   signup_email?: string | null;
+  /** New tests that are likely to find a bug, and change no data, run as soon as they are written. */
+  auto_run_new_tests?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -27,7 +29,7 @@ export interface ProjectCreatePayload {
   signup_email?: string | null;
 }
 
-export type ProjectUpdatePayload = Partial<ProjectCreatePayload>;
+export type ProjectUpdatePayload = Partial<ProjectCreatePayload> & { auto_run_new_tests?: boolean };
 
 export function listProjects(): Promise<Project[]> {
   return apiRequest<Project[]>('/api/v1/projects');
@@ -44,10 +46,7 @@ export function createProject(payload: ProjectCreatePayload): Promise<Project> {
   });
 }
 
-export function updateProject(
-  projectId: number,
-  payload: ProjectUpdatePayload,
-): Promise<Project> {
+export function updateProject(projectId: number, payload: ProjectUpdatePayload): Promise<Project> {
   return apiRequest<Project>(`/api/v1/projects/${projectId}`, {
     method: 'PATCH',
     body: JSON.stringify(payload),

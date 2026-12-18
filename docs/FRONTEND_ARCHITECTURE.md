@@ -11,8 +11,9 @@
   - `context/BackgroundJobsContext.tsx`: polls `/api/v1/jobs/active` independently of route navigation, handles tab visibility throttling, and fires deduplicated completion/failure toasts.
 - **Feature Pages (`pages/`)**:
   - `DashboardPage.tsx`, `ProjectsPage.tsx`, `ProjectDetailPage.tsx`
-  - Execution step (`ExecutionsPage.tsx`): one line per test batch. `ExecutionDetailPage.tsx` shows either one run (`execution/:runId`, linked from reports) or a batch (`execution/batch/:number`) with the newest result of each of its tests
-  - `ResultWindow.tsx` (Inspect on a result) marks each step as worked, did not work or not run, with the runner's notes, and shows the AI's answer to "Is this what the test was looking for?"
+  - Execution step (`ExecutionsPage.tsx`): one line per test batch. `ExecutionDetailPage.tsx` shows either one run (`execution/:runId`, linked from reports) or a batch (`execution/batch/:number`) with the newest result of each of its tests, the one that ran last on top with a "Latest run" label (`latestRunFirst` in `grouping.ts`)
+  - Inspect on a test (`TestCasesPage.tsx`) says why the test is or is not destructive and has a "Mark as destructive" / "Mark as not destructive" button; the choice keeps the test ready to run
+  - `ResultWindow.tsx` (Inspect on a result) marks each step as worked, did not work or not run, with the runner's notes, and shows the AI's answer to "Is this what the test was looking for?". "Run again" starts that one test with the same login and screen size (a destructive test asks first); the batch page shows the new result when it is done
   - `TestCasesPage.tsx` and `ExecutionDetailPage.tsx` show priority (P0 to P3) and severity of each test; the execution page can filter by severity and reads both from the test case list
   - `TestingModulePage.tsx`: the shell of the Frontend Testing and Backend Testing modules (project picker, the four steps, nested routes). The step pages below render inside it with `module` and `project` props and only show that module's data:
     1. `FrontendTestingPage.tsx` (login, crawl) or `BackendTestingPage.tsx` (login, API import)

@@ -376,6 +376,40 @@ def _show_visual_indicator(
         pass
 
 
+_SHOW_MESSAGE_JS = """([texts, label]) => {
+    // The message can be far from the button (an error next to a field at the top of a long form).
+    const where = '[role="alert"], .invalid-feedback, .error, .error-message, .text-danger, [class*="text-red"], '
+        + '[class*="text-error"], .alert, .toast, .swal2-html-container, .swal2-title';
+    const el = [...document.querySelectorAll(where)].find(
+        (e) => e.getClientRects().length && texts.includes((e.innerText || '').trim().replace(/\\s+/g, ' ')));
+    const badge = document.getElementById('__wt_action_badge');
+    if (badge) badge.dataset.label = label;
+    document.getElementById('__wt_highlight_box')?.remove();
+    document.getElementById('__wt_click_ring')?.remove();
+    if (!el || !document.body) return false;
+    el.scrollIntoView({ block: 'center', inline: 'nearest' });
+    const r = el.getBoundingClientRect();
+    const hl = document.createElement('div');
+    hl.id = '__wt_highlight_box';
+    Object.assign(hl.style, {
+        position: 'fixed', left: `${r.x - 6}px`, top: `${r.y - 6}px`, width: `${r.width + 12}px`,
+        height: `${r.height + 12}px`, border: '3px solid #f59e0b', background: 'rgba(245, 158, 11, 0.12)',
+        borderRadius: '6px', zIndex: '2147483646', pointerEvents: 'none',
+    });
+    document.body.appendChild(hl);
+    return true;
+}"""
+
+
+def _show_page_message(page: Page, messages: list[str]) -> bool:
+    """Bring the website's answer to a click into view and name it, so that the video shows it."""
+    label = "Website says: " + " · ".join(messages)[:160]
+    try:
+        return bool(page.evaluate(_SHOW_MESSAGE_JS, [messages, label]))
+    except Exception:  # only the video is poorer without it
+        return False
+
+
 def _is_check(step: dict[str, Any] | None) -> bool:
     return str((step or {}).get("action") or "").startswith(("assert_", "wait_for_"))
 
@@ -1016,7 +1050,11 @@ class FrontendExecutor:
                     if exec_ctx.get("notes"):
                         current_step["notes"] = redact_sensitive_data(exec_ctx.pop("notes"))
                     if action == "click" and exec_ctx.get("page_messages"):
-                        current_step["page_messages"] = redact_sensitive_data(exec_ctx.pop("page_messages"))
+                        said = exec_ctx.pop("page_messages")
+                        current_step["page_messages"] = redact_sensitive_data(said)
+                        if pause_ms and settings.ENABLE_VISUAL_INDICATORS:
+                            _show_page_message(page, said)
+                            paused_s += _hold(page, pause_ms * 2)  # long enough to read it
                     current_step["status"] = "passed"
                     current_step = None
 
