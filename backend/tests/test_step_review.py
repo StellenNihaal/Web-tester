@@ -157,8 +157,12 @@ def test_other_words_for_success_are_not_a_bug(db, env, site, ai):
     assert "the goal of the test was reached" in _said(result)[0]
 
 
-def test_a_pass_with_an_error_on_the_page_gets_a_warning(db, env, site, ai):
-    ai.answer = {"goal_reached": "no", "reason": "It only shows the form.", "evidence": "Contact"}
+_WITH_ERROR = PAGES["/contact"].replace('<p id="result"></p>', '<p id="result"></p><div class="alert">Sending failed, try again</div>')
+
+
+def test_a_pass_with_an_error_on_the_page_gets_a_warning(db, env, site, ai, monkeypatch):
+    monkeypatch.setitem(PAGES, "/contact", _WITH_ERROR)
+    ai.answer = {"goal_reached": "no", "reason": "The page says sending failed.", "evidence": "Sending failed"}
     _, results = run(db, env, site, "form_testing", _contact(FILL, SEND, assertions=THANKS))
     assert results["FE-1"].status == "passed" and not results["FE-1"].bug
     text, warned = _said(results["FE-1"])
@@ -172,7 +176,13 @@ def test_proof_that_is_not_on_the_page_does_not_count(db, env, site, ai):
     assert results["FE-1"].snapshot["review"]["goal_reached"] == "unsure"
 
 
-def test_no_answer_from_the_ai_changes_nothing_and_it_is_not_asked_again(db, env, site, ai):
+def test_a_clean_pass_does_not_use_an_ai_request(db, env, site, ai):
+    _, results = run(db, env, site, "form_testing", _contact(FILL, SEND, assertions=THANKS))
+    assert results["FE-1"].status == "passed" and ai.asked == []
+
+
+def test_no_answer_from_the_ai_changes_nothing_and_it_is_not_asked_again(db, env, site, ai, monkeypatch):
+    monkeypatch.setitem(PAGES, "/contact", _WITH_ERROR)
     ai.answer = RuntimeError("limit reached")
     second = case("FE-2", "form_testing", step(1, "navigate", "/contact"), assertions=[shows("Contact")])
     _, results = run(db, env, site, "form_testing", _contact(FILL, SEND, assertions=THANKS), second)

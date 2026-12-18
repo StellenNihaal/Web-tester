@@ -60,7 +60,7 @@ from app.security.execution_policy import ExecutionLimits, enforce_test_executio
 from app.security.redaction import redact_sensitive_data, redact_url
 from app.services.job_lifecycle import complete_run
 from app.services.report_generator import ReportGeneratorService
-from app.services.result_review import ResultReviewer, page_facts, reviewed_outcome
+from app.services.result_review import ResultReviewer, page_facts, reviewed_outcome, worth_asking
 
 logger = logging.getLogger(__name__)
 
@@ -1297,10 +1297,12 @@ class FrontendExecutor:
             ]
             if forensic_snapshot is None:
                 forensic_snapshot = {}
-            review = self.reviewer.review(
-                title=test_case.title, goal=test_case.expected_result or test_case.description or "",
-                steps=steps_list, states=step_results, facts=facts,
-            )
+            review = None
+            if worth_asking(result_status, step_results, facts):
+                review = self.reviewer.review(
+                    title=test_case.title, goal=test_case.expected_result or test_case.description or "",
+                    steps=steps_list, states=step_results, facts=facts,
+                )
             if review is not None:
                 forensic_snapshot["review"] = review
                 before_review = result_status

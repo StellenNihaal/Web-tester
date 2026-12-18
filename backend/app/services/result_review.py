@@ -161,6 +161,19 @@ class ResultReviewer:
         return {"goal_reached": answer.goal_reached, "reason": answer.reason, "evidence": answer.evidence if proven else ""}
 
 
+_ERROR_WORDS_RE = re.compile(r"error|invalid|required|failed|wrong|denied|unable|not allowed|already|must", re.IGNORECASE)
+
+
+def worth_asking(status: str, states: list[dict[str, Any]], facts: dict[str, Any] | None = None) -> bool:
+    """Whether the AI should look at this result. The AI's daily requests are few: a clean pass (every step worked,
+    every check passed) is only looked at when the page still shows an error or a field marked wrong."""
+    clean = status == "passed" and bool(states) and all(r.get("status") == "passed" for r in states)
+    if not clean:
+        return True
+    facts = facts or {}
+    return bool(facts.get("fields_marked_wrong")) or any(_ERROR_WORDS_RE.search(str(m)) for m in facts.get("messages") or [])
+
+
 def reviewed_outcome(
     status: str, snapshot: dict[str, Any], steps: list[dict[str, Any]], states: list[dict[str, Any]], review: dict[str, str] | None
 ) -> tuple[str, dict[str, Any]]:

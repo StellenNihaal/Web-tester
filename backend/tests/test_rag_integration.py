@@ -537,19 +537,19 @@ def test_many_tests_are_asked_for_in_rounds_and_a_late_failure_keeps_the_earlier
 
     llm = MagicMock()
     late = [GeminiAPIError(504, "timed out"), GeminiAPIError(504, "timed out again")]
-    llm.generate_json.side_effect = [answer("First", 10), answer("Second", 12), *late]
+    llm.generate_json.side_effect = [answer("First", 15), answer("Second", 17), *late]
     service = TestGeneratorService(db_session, llm_client=llm, rag_enabled=False)
-    cases = service.generate_frontend_tests(project, max_cases=24)
+    cases = service.generate_frontend_tests(project, max_cases=34)
 
-    assert [c.structured_definition["test_case_id"] for c in cases] == [f"FE-{n:03d}" for n in range(1, 21)]
+    assert [c.structured_definition["test_case_id"] for c in cases] == [f"FE-{n:03d}" for n in range(1, 31)]
     assert service.generation_note == (
-        "Only 20 of 24 tests were written: the AI took too long to answer, twice. "
+        "Only 30 of 34 tests were written: the AI took too long to answer, twice. "
         "Try again, or ask for fewer tests at a time"
     )
     assert service.generation_problem == "timed out again"
     prompts = [call.args[1] for call in llm.generate_json.call_args_list]
-    assert '"max_cases":10' in prompts[0] and '"max_cases":4' in prompts[2]
-    assert "First 10 (/login)" in prompts[1] and "already_covered" not in prompts[0]
+    assert '"max_cases":15' in prompts[0] and '"max_cases":4' in prompts[2]
+    assert "First 15 (/login)" in prompts[1] and "already_covered" not in prompts[0]
 
     llm.generate_json.side_effect = GeminiAPIError(504, "timed out")
     with pytest.raises(GeminiAPIError):
@@ -568,11 +568,23 @@ def test_a_round_that_fails_once_is_asked_again(db_session) -> None:
     llm = MagicMock()
     llm.generate_json.side_effect = [good, wrong_page, good]
     service = TestGeneratorService(db_session, llm_client=llm, rag_enabled=False)
-    cases = service.generate_frontend_tests(project, max_cases=11)
+    cases = service.generate_frontend_tests(project, max_cases=16)
     assert len(cases) == 2 and service.generation_note is None
 
     llm.generate_json.side_effect = [good, wrong_page, wrong_page]
     service = TestGeneratorService(db_session, llm_client=llm, rag_enabled=False)
-    service.generate_frontend_tests(project, max_cases=11)
-    assert service.generation_note.startswith("Only 1 of 11 tests were written: twice, none of the tests")
+    service.generate_frontend_tests(project, max_cases=16)
+    assert service.generation_note.startswith("Only 1 of 16 tests were written: twice, none of the tests")
     assert "/nowhere" in service.generation_problem
+
+    # With no AI requests left, asking again is pointless: one try, and the reason in plain words.
+    used_up = GeminiAPIError(
+        402, "The OpenRouter account has no credits left. Gemini: The daily Gemini limit of 20 requests is used up"
+    )
+    llm.generate_json.side_effect = [good, used_up, good]
+    service = TestGeneratorService(db_session, llm_client=llm, rag_enabled=False)
+    calls_before = llm.generate_json.call_count
+    service.generate_frontend_tests(project, max_cases=16)
+    assert llm.generate_json.call_count - calls_before == 2
+    assert service.generation_note.startswith("Only 1 of 16 tests were written: no AI requests are left for now (")
+    assert "daily Gemini limit of 20 requests" in service.generation_note

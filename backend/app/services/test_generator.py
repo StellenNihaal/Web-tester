@@ -61,8 +61,20 @@ def _daily_limit_message(upstream: str) -> str | None:
     )
 
 
+_NO_REQUESTS_LEFT_RE = re.compile(r"limit|quota|credits?|exhausted", re.IGNORECASE)
+
+
+def no_ai_requests_left(exc: Exception) -> bool:
+    """Gemini's daily limit is used up and the backup has nothing left either: asking again only wastes time."""
+    code = getattr(exc, "status_code", None)
+    return isinstance(exc, GeminiAPIError) and (code in (402, 429) or bool(_NO_REQUESTS_LEFT_RE.search(exc.detail or "")))
+
+
 def why_ai_round_failed(exc: Exception) -> str:
     """The reason a round of test writing failed, in plain words."""
+    if no_ai_requests_left(exc):
+        said = " ".join(str(redact_sensitive_data(str(exc))).split())[:240]
+        return f"no AI requests are left for now ({said}). The tests written so far are kept"
     if isinstance(exc, TestValidationError):
         return "twice, none of the tests the AI wrote fitted the crawled pages (wrong page, button or field), so they were left out"
     code = getattr(exc, "status_code", None)
@@ -173,7 +185,7 @@ class GeminiClient:
         gen_config: dict[str, object] = {
             "responseMimeType": "application/json",
             "temperature": 0.2,
-            "maxOutputTokens": 16384,
+            "maxOutputTokens": 32768,  # room for a full round of tests
         }
         if any(tag in self.model.lower() for tag in ("gemini-2.5", "gemini-3", "gemini-4")):
             gen_config["thinkingConfig"] = {"thinkingBudget": 1024}
@@ -367,7 +379,8 @@ class GeminiClient:
 
 
 # More in one request takes the AI so long that the request can time out, and then nothing is left.
-_TESTS_PER_REQUEST = 10
+# Fewer, larger requests: the AI's daily limit counts requests, not tests.
+_TESTS_PER_REQUEST = 15
 _AI_TIME_BUDGET_S = 2700  # for all page groups of one job, so its results are saved before the job's time limit
 
 
@@ -588,6 +601,8 @@ class TestGeneratorService:
                     logger.warning(
                         "Round %s of %s, try %s failed: %s", number + 1, rounds, attempt + 1, redact_sensitive_data(str(exc))
                     )
+                    if no_ai_requests_left(exc):
+                        break
             if failure is not None:
                 if not cases:
                     raise failure
