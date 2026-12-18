@@ -61,6 +61,18 @@ def _daily_limit_message(upstream: str) -> str | None:
     )
 
 
+def why_ai_round_failed(exc: Exception) -> str:
+    """The reason a round of test writing failed, in plain words."""
+    if isinstance(exc, TestValidationError):
+        return "twice, none of the tests the AI wrote fitted the crawled pages (wrong page, button or field), so they were left out"
+    code = getattr(exc, "status_code", None)
+    if code == 429:
+        return "the AI's usage limit was reached. Try again later"
+    if code == 504:
+        return "the AI took too long to answer, twice. Try again, or ask for fewer tests at a time"
+    return "the AI service gave an error twice. Try again later"
+
+
 class GeminiAPIError(RuntimeError):
     """Raised when the upstream Gemini API returns an error or times out."""
 
@@ -435,6 +447,7 @@ class TestGeneratorService:
         self.rag_retriever = rag_retriever
         self.rag_enabled = rag_enabled
         self.generation_note: str | None = None  # what the user should know about the last generation
+        self.generation_problem: str | None = None  # the exact reason behind the note, without secrets
 
     def _is_rag_enabled(self) -> bool:
         if self.rag_enabled is not None:
@@ -563,15 +576,23 @@ class TestGeneratorService:
                 rag_chunks=rag_result.chunks if rag_result else None,
                 already_covered=[f"{c.title} ({c.target_route})" for c in cases] or None,
             )
-            try:
-                raw_json = self.llm_client.generate_json(FRONTEND_SYSTEM_PROMPT, user_prompt)
-                cases += validate_frontend_generation(raw_json, pages, environment=project.environment_type)[:wanted]
-            except (GeminiAPIError, TestValidationError) as exc:
+            failure: Exception | None = None
+            for attempt in range(2):  # one bad answer or slow moment should not end the whole batch
+                try:
+                    raw_json = self.llm_client.generate_json(FRONTEND_SYSTEM_PROMPT, user_prompt)
+                    cases += validate_frontend_generation(raw_json, pages, environment=project.environment_type)[:wanted]
+                    failure = None
+                    break
+                except (GeminiAPIError, TestValidationError) as exc:
+                    failure = exc
+                    logger.warning(
+                        "Round %s of %s, try %s failed: %s", number + 1, rounds, attempt + 1, redact_sensitive_data(str(exc))
+                    )
+            if failure is not None:
                 if not cases:
-                    raise
-                reason = redact_sensitive_data(str(exc))
-                logger.warning("Round %s of %s failed: %s", number + 1, rounds, reason)
-                self.generation_note = f"Only {len(cases)} of {max_cases} tests were written, because the AI stopped answering"
+                    raise failure
+                self.generation_problem = str(redact_sensitive_data(str(failure)))[:500]
+                self.generation_note = f"Only {len(cases)} of {max_cases} tests were written: {why_ai_round_failed(failure)}"
                 break
         if progress_cb:
             progress_cb(85, "Validating and saving generated test cases")

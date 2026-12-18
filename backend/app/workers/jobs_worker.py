@@ -458,6 +458,8 @@ def execute_generate_frontend_job_sync(job_id: int) -> dict[str, Any]:
         step = f"Generated {len(cases)} frontend test case(s)"
         if generator.generation_note:
             result_ref["note"] = generator.generation_note
+            if generator.generation_problem:
+                result_ref["problem"] = generator.generation_problem
             step += f". {generator.generation_note}"
         auto, said = _auto_run_new_tests(db, project, job, cases, "frontend")
         result_ref.update(auto)

@@ -536,12 +536,17 @@ def test_many_tests_are_asked_for_in_rounds_and_a_late_failure_keeps_the_earlier
         )
 
     llm = MagicMock()
-    llm.generate_json.side_effect = [answer("First", 10), answer("Second", 12), GeminiAPIError(504, "timed out")]
+    late = [GeminiAPIError(504, "timed out"), GeminiAPIError(504, "timed out again")]
+    llm.generate_json.side_effect = [answer("First", 10), answer("Second", 12), *late]
     service = TestGeneratorService(db_session, llm_client=llm, rag_enabled=False)
     cases = service.generate_frontend_tests(project, max_cases=24)
 
     assert [c.structured_definition["test_case_id"] for c in cases] == [f"FE-{n:03d}" for n in range(1, 21)]
-    assert "Only 20 of 24" in service.generation_note
+    assert service.generation_note == (
+        "Only 20 of 24 tests were written: the AI took too long to answer, twice. "
+        "Try again, or ask for fewer tests at a time"
+    )
+    assert service.generation_problem == "timed out again"
     prompts = [call.args[1] for call in llm.generate_json.call_args_list]
     assert '"max_cases":10' in prompts[0] and '"max_cases":4' in prompts[2]
     assert "First 10 (/login)" in prompts[1] and "already_covered" not in prompts[0]
@@ -549,3 +554,25 @@ def test_many_tests_are_asked_for_in_rounds_and_a_late_failure_keeps_the_earlier
     llm.generate_json.side_effect = GeminiAPIError(504, "timed out")
     with pytest.raises(GeminiAPIError):
         service.generate_frontend_tests(project, max_cases=24)
+
+
+def test_a_round_that_fails_once_is_asked_again(db_session) -> None:
+    project = _make_project_with_discovery(db_session, suffix="retry")
+    case = {
+        "description": "Verify /login", "category": "functional", "priority": "P2", "severity": "medium",
+        "target_route": "/login", "steps": [{"action": "navigate", "url": "/login"}], "expected_result": "It works",
+    }
+    good = json.dumps({"test_cases": [{**case, "test_case_id": "FE-001", "title": "Login page"}]})
+    wrong_page = json.dumps({"test_cases": [{**case, "test_case_id": "FE-001", "title": "Nowhere", "target_route": "/nowhere"}]})
+
+    llm = MagicMock()
+    llm.generate_json.side_effect = [good, wrong_page, good]
+    service = TestGeneratorService(db_session, llm_client=llm, rag_enabled=False)
+    cases = service.generate_frontend_tests(project, max_cases=11)
+    assert len(cases) == 2 and service.generation_note is None
+
+    llm.generate_json.side_effect = [good, wrong_page, wrong_page]
+    service = TestGeneratorService(db_session, llm_client=llm, rag_enabled=False)
+    service.generate_frontend_tests(project, max_cases=11)
+    assert service.generation_note.startswith("Only 1 of 11 tests were written: twice, none of the tests")
+    assert "/nowhere" in service.generation_problem
