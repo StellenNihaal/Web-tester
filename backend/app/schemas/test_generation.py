@@ -1,7 +1,16 @@
+import re
 from datetime import datetime
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
+
+
+def _category_key(value: Any) -> Any:
+    """One spelling per category, so "Form Validation" and "form-validation" do not become two groups."""
+    return re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_") if isinstance(value, str) else value
+
+
+TestCategory = Annotated[str, BeforeValidator(_category_key)]
 
 ALLOWED_FRONTEND_ACTIONS = Literal[
     "navigate",
@@ -14,6 +23,8 @@ ALLOWED_FRONTEND_ACTIONS = Literal[
     "select_option",
     "check",
     "uncheck",
+    "toggle",
+    "restore_value",
     "hover",
     "focus",
     "press",
@@ -36,6 +47,7 @@ ALLOWED_FRONTEND_ACTIONS = Literal[
     "assert_enabled",
     "assert_disabled",
     "assert_checked",
+    "assert_value",
     "assert_attribute",
     "assert_element_count",
     "assert_http_response",
@@ -85,13 +97,16 @@ class FrontendGeneratedCase(BaseModel):
     test_case_id: str = Field(..., pattern=r"^FE-\d{3,}$")
     title: str = Field(..., min_length=3, max_length=255)
     description: str = Field(..., min_length=5)
-    category: str = Field(..., min_length=2, max_length=80)
+    category: TestCategory = Field(..., min_length=2, max_length=80)
     priority: PriorityLevel
     severity: SeverityLevel
     target_route: str = Field(..., min_length=1, max_length=512)
     preconditions: list[str] = Field(default_factory=list)
     steps: list[FrontendActionStep] = Field(..., min_length=1)
     expected_result: str = Field(..., min_length=3)
+    is_destructive: bool = False
+    # Whether the browser starts signed in. None: decided from the page the test is about.
+    session: Optional[Literal["anonymous", "authenticated"]] = None
     checks: FrontendChecks = Field(default_factory=FrontendChecks)
     rag_used: bool = False
     rag_retrieval_method: Optional[str] = None
@@ -109,13 +124,19 @@ class BackendAssertion(BaseModel):
     max_response_time_ms: Optional[int] = Field(default=3000, ge=50, le=60000)
     required_json_keys: list[str] = Field(default_factory=list)
     expected_content_type: Optional[str] = None
+    expected_headers: dict[str, str] = Field(default_factory=dict)  # `*` matches any text
+    json_schema: Optional[dict[str, Any]] = None
+    expected_json: Optional[Any] = None  # fields the response body must contain, with these values
+    body_contains: list[str] = Field(default_factory=list)
 
 
 class BackendRequestSpec(BaseModel):
     method: Literal["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"]
     path: str = Field(..., min_length=1, max_length=512)
+    path_params: dict[str, Any] = Field(default_factory=dict)
     query_params: dict[str, Any] = Field(default_factory=dict)
     headers: dict[str, str] = Field(default_factory=dict)
+    content_type: Optional[str] = None
     body: Optional[Any] = None
 
 
@@ -123,7 +144,7 @@ class BackendGeneratedCase(BaseModel):
     test_case_id: str = Field(..., pattern=r"^BE-\d{3,}$")
     title: str = Field(..., min_length=3, max_length=255)
     description: str = Field(..., min_length=5)
-    category: str = Field(..., min_length=2, max_length=80)
+    category: TestCategory = Field(..., min_length=2, max_length=80)
     priority: PriorityLevel
     severity: SeverityLevel
     is_destructive: bool = False
@@ -144,12 +165,16 @@ class BackendGenerationOutput(BaseModel):
 
 class GenerateTestsRequest(BaseModel):
     max_cases: int = Field(default=10, ge=1, le=50)
-    focus: Optional[str] = Field(default=None, max_length=255)
+    focus: Optional[str] = Field(default=None, max_length=8000)  # may list every page the user ticked
+    crawl_batch_id: Optional[int] = Field(default=None, ge=1)  # frontend only; default: the newest crawl
+    cover_all_pages: bool = False  # one round of tests per group of pages; max_cases is then ignored
 
 
 class TestCaseResponse(BaseModel):
     id: int
     project_id: int
+    crawl_batch_id: Optional[int] = None
+    generation_job_id: Optional[int] = None
     module_type: str
     title: str
     description: str
@@ -169,6 +194,16 @@ class TestCaseResponse(BaseModel):
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class TestBatchResponse(BaseModel):
+    """The tests written by one generation job."""
+
+    id: int  # the job's id, as in TestCaseResponse.generation_job_id
+    number: int
+    crawl_batch_id: Optional[int] = None
+    test_case_count: int
+    created_at: datetime
 
 
 class GenerateTestsResponse(BaseModel):

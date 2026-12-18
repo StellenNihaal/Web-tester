@@ -1,20 +1,31 @@
 import logging
 import math
+import re
 import threading
 import time
 from collections.abc import Callable
-from typing import Protocol
+from typing import Any, Protocol
 
 import httpx
 from sqlalchemy.orm import Session
 
+from app.automation.auth_manager import find_project_profile
 from app.config import settings
 from app.models.auth_profile import AuthProfile
 from app.models.discovery import DiscoveredEndpoint, DiscoveredPage
 from app.models.project import Project
 from app.models.test_case import TestCase
-from app.security.credential_vault import build_ai_safe_auth_summary
+from app.schemas.test_generation import FrontendGeneratedCase
+from app.security.credential_vault import build_ai_safe_auth_summary, decrypt_credentials
 from app.security.redaction import redact_sensitive_data
+from app.services.crawl_batches import pages_of_batch
+from app.services.baseline_tests import (
+    existing_account_signup_case,
+    is_signup_form,
+    login_case,
+    page_opens_case,
+)
+from app.services.openrouter_client import OpenRouterClient, OpenRouterError
 from app.services.prompt_templates import (
     BACKEND_SYSTEM_PROMPT,
     FRONTEND_SYSTEM_PROMPT,
@@ -22,12 +33,32 @@ from app.services.prompt_templates import (
     build_frontend_prompt,
     build_rag_attribution_metadata,
 )
+from app.services.setting_tests import saves_data
 from app.services.test_validator import (
+    TestValidationError,
+    normalize_route,
     validate_backend_generation,
     validate_frontend_generation,
 )
+from app.services.website_analyzer import password_form
 
 logger = logging.getLogger(__name__)
+
+
+_DAILY_LIMIT_TEXT = "The daily Gemini limit"
+
+
+def _daily_limit_message(upstream: str) -> str | None:
+    """Google's long quota text in one plain sentence. None when it is not about the limit per day."""
+    if "per day" not in upstream.lower():
+        return None
+    limit = re.search(r"limit: (\d+)", upstream)
+    wait = re.search(r"retry in (?:(\d+)h)?(?:(\d+)m)?", upstream)
+    hours = round(int(wait[1] or 0) + int(wait[2] or 0) / 60) if wait else 0
+    return (
+        f"{_DAILY_LIMIT_TEXT}{f' of {limit[1]} requests' if limit else ''} is used up"
+        f"{f' and resets in about {hours} hour(s)' if hours else ''}"
+    )
 
 
 class GeminiAPIError(RuntimeError):
@@ -38,24 +69,43 @@ class GeminiAPIError(RuntimeError):
         self.status_code = status_code
         self.detail = detail
 
+    @property
+    def daily_limit_reached(self) -> bool:
+        """Whether no request will be answered before the next day, so asking again is pointless."""
+        return self.status_code == 429 and self.detail.startswith(_DAILY_LIMIT_TEXT)
+
+
+class GeminiAnswerError(GeminiAPIError):
+    """Gemini works, but this one answer is empty or cut off."""
+
+
+def ai_is_configured() -> bool:
+    """Whether at least one AI service can be asked."""
+    return bool(settings.GEMINI_API_KEY.strip() or settings.OPENROUTER_API_KEY.strip())
+
 
 class LLMClientProtocol(Protocol):
     def generate_json(self, system_prompt: str, user_prompt: str) -> str: ...
 
 
 class GeminiClient:
-    """HTTP client for Google Gemini generateContent structured JSON API."""
+    """HTTP client for Google Gemini. Text requests go to OpenRouter when Gemini fails and a key for it is set."""
 
     BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
     _rate_lock = threading.Lock()
     _last_request_ts = 0.0
     MIN_REQUEST_INTERVAL_S = 1.5
+    # After a failure the next requests go straight to OpenRouter, instead of waiting for Gemini each time.
+    PAUSE_AFTER_FAILURE_S = 300
+    PAUSE_AFTER_DAILY_LIMIT_S = 1800
+    _paused_until = 0.0
+    _pause_reason: "GeminiAPIError | None" = None
 
     def __init__(
         self,
         api_key: str | None = None,
         model: str | None = None,
-        timeout_s: float = 120.0,
+        timeout_s: float = 240.0,  # larger models need two minutes for a full answer
         embedding_model: str | None = None,
         embedding_dimensions: int | None = None,
     ) -> None:
@@ -82,6 +132,28 @@ class GeminiClient:
             cls._last_request_ts = time.monotonic()
 
     def generate_json(self, system_prompt: str, user_prompt: str) -> str:
+        backup = OpenRouterClient(timeout_s=self.timeout_s)
+        if not backup.api_key:
+            return self._generate_with_gemini(system_prompt, user_prompt)
+
+        gemini_error = GeminiClient._pause_reason if time.monotonic() < GeminiClient._paused_until else None
+        if self.api_key and gemini_error is None:
+            try:
+                return self._generate_with_gemini(system_prompt, user_prompt)
+            except GeminiAPIError as exc:
+                gemini_error = exc
+                if not isinstance(exc, GeminiAnswerError):
+                    pause = self.PAUSE_AFTER_DAILY_LIMIT_S if exc.daily_limit_reached else self.PAUSE_AFTER_FAILURE_S
+                    GeminiClient._pause_reason = exc
+                    GeminiClient._paused_until = time.monotonic() + pause
+                logger.warning("Gemini failed, using OpenRouter (%s): %s", backup.model, redact_sensitive_data(str(exc)))
+        try:
+            return backup.generate_json(system_prompt, user_prompt)
+        except OpenRouterError as exc:
+            first = f". Gemini: {gemini_error.detail[:120]}" if gemini_error else ""
+            raise GeminiAPIError(exc.status_code, f"{exc.detail}{first}") from exc
+
+    def _generate_with_gemini(self, system_prompt: str, user_prompt: str) -> str:
         if not self.api_key:
             raise ValueError("GEMINI_API_KEY is not configured.")
 
@@ -89,7 +161,7 @@ class GeminiClient:
         gen_config: dict[str, object] = {
             "responseMimeType": "application/json",
             "temperature": 0.2,
-            "maxOutputTokens": 8192,
+            "maxOutputTokens": 16384,
         }
         if any(tag in self.model.lower() for tag in ("gemini-2.5", "gemini-3", "gemini-4")):
             gen_config["thinkingConfig"] = {"thinkingBudget": 1024}
@@ -120,7 +192,7 @@ class GeminiClient:
                     429 if status_code == 429 else 502,
                     detail,
                 )
-                if status_code in (429, 503) and attempt == 0:
+                if status_code in (429, 503) and attempt == 0 and not last_exc.daily_limit_reached:
                     retry_after = exc.response.headers.get("Retry-After")
                     try:
                         delay = min(max(float(retry_after), 1.0), 8.0) if retry_after else 2.5
@@ -139,17 +211,17 @@ class GeminiClient:
 
         candidates = data.get("candidates") or []
         if not candidates:
-            raise GeminiAPIError(502, "Gemini API returned no candidates.")
+            raise GeminiAnswerError(502, "Gemini API returned no candidates.")
         candidate = candidates[0]
         if candidate.get("finishReason") == "MAX_TOKENS":
-            raise GeminiAPIError(
+            raise GeminiAnswerError(
                 502,
                 "Gemini response was truncated due to output token limit (MAX_TOKENS). Try reducing Max Test Cases.",
             )
         raw_parts = (candidate.get("content") or {}).get("parts") or []
         text_parts = [str(p["text"]) for p in raw_parts if "text" in p and not p.get("thought")]
         if not text_parts:
-            raise GeminiAPIError(502, "Gemini API returned empty content parts.")
+            raise GeminiAnswerError(502, "Gemini API returned empty content parts.")
         return "".join(text_parts)
 
     @staticmethod
@@ -160,6 +232,9 @@ class GeminiClient:
         except Exception:
             msg = ""
         if status_code == 429:
+            daily = _daily_limit_message(msg)
+            if daily:
+                return daily
             return (
                 f"Gemini API rate limit reached (HTTP 429). {msg}".strip()
                 if msg
@@ -186,7 +261,7 @@ class GeminiClient:
                 status_code = exc.response.status_code
                 detail = self._extract_error_detail(exc.response, status_code)
                 last_exc = GeminiAPIError(429 if status_code == 429 else 502, detail)
-                if status_code in (429, 503) and attempt == 0:
+                if status_code in (429, 503) and attempt == 0 and not last_exc.daily_limit_reached:
                     retry_after = exc.response.headers.get("Retry-After")
                     try:
                         delay = min(max(float(retry_after), 1.0), 8.0) if retry_after else 2.5
@@ -276,6 +351,79 @@ class GeminiClient:
         return all_vectors
 
 
+_DESTRUCTIVE_RE = re.compile(
+    r"(?<![a-z])(delete|remove|deactivate|destroy|purchase|checkout|pay now|place order"
+    r"|cancel[\s_-]*(my[\s_-]*)?(subscription|plan|account)|close[\s_-]*account)(?![a-z])",
+    re.IGNORECASE,
+)
+
+
+# More in one request takes the AI so long that the request can time out, and then nothing is left.
+_TESTS_PER_REQUEST = 10
+_AI_TIME_BUDGET_S = 2700  # for all page groups of one job, so its results are saved before the job's time limit
+
+
+def _access(page: DiscoveredPage) -> str | None:
+    return page.interactive_elements.get("access") if isinstance(page.interactive_elements, dict) else None
+
+
+def _session_for(case: FrontendGeneratedCase, pages: list[DiscoveredPage]) -> str | None:
+    """Whether the test starts signed in, or None for pages crawled before the crawler recorded it."""
+    routes = {normalize_route(case.target_route)} | {
+        normalize_route(s.url) for s in case.steps if s.action == "navigate" and s.url
+    }
+    access: dict[str, set[str]] = {}
+    for page in pages:
+        if _access(page):
+            access.setdefault(normalize_route(page.route_path), set()).add(str(_access(page)))
+    if not access:
+        return case.session
+    on_public_page = "public" in access.get(normalize_route(case.target_route), set())
+    logs_in = any("{{AUTH_PASSWORD}}" in str(s.value) for s in case.steps)
+    if on_public_page and logs_in:
+        return "anonymous"
+    if case.session is not None:
+        return case.session
+    return "authenticated" if any(access.get(r) == {"authenticated"} for r in routes) else "anonymous"
+
+
+def _looks_destructive(case: FrontendGeneratedCase, session: str | None) -> bool:
+    """A second check, in case the AI does not mark a test that deletes, pays or changes the test account."""
+    for step in case.steps:
+        target = " ".join(
+            str(v) for v in (step.selector, step.text, step.name, step.accessible_name, step.label, step.test_id) if v
+        )
+        target = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", target)  # bulkDeleteBtn, deleteStaff(4)
+        if step.action in ("click", "double_click", "press", "check") and _DESTRUCTIVE_RE.search(target):
+            return True
+        if session == "authenticated" and step.action in ("fill", "type") and "password" in target.lower():
+            return True
+    return False
+
+
+def _tests_wanted(page: DiscoveredPage) -> int:
+    elements = page.interactive_elements if isinstance(page.interactive_elements, dict) else {}
+    fields = [f for form in elements.get("forms") or [] for f in form.get("fields") or form.get("inputs") or []]
+    fields += elements.get("standalone_inputs") or []
+    if any(f.get("visible") is not False and f.get("type") != "hidden" and not f.get("in_menu") for f in fields):
+        return 4
+    return 2 if _access(page) == "authenticated" else 1
+
+
+def _group_pages(pages: list[DiscoveredPage], tests_per_group: int = 12) -> list[list[DiscoveredPage]]:
+    """Small groups keep each answer within the AI's output limit. Pages with the most to test come first."""
+    groups: list[list[DiscoveredPage]] = []
+    size = tests_per_group
+    for page in sorted(pages, key=_tests_wanted, reverse=True):
+        wanted = _tests_wanted(page)
+        if size + wanted > tests_per_group:
+            groups.append([])
+            size = 0
+        groups[-1].append(page)
+        size += wanted
+    return groups
+
+
 class TestGeneratorService:
     """Generates, validates, and stores AI test cases in MySQL without executing them."""
 
@@ -286,11 +434,14 @@ class TestGeneratorService:
         *,
         rag_retriever: object | None = None,
         rag_enabled: bool | None = None,
+        job_id: int | None = None,
     ) -> None:
         self.db = db
+        self.job_id = job_id  # saved with every test, so the tests of one run stay together
         self.llm_client = llm_client or GeminiClient()
         self.rag_retriever = rag_retriever
         self.rag_enabled = rag_enabled
+        self.generation_note: str | None = None  # what the user should know about the last generation
 
     def _is_rag_enabled(self) -> bool:
         if self.rag_enabled is not None:
@@ -386,45 +537,76 @@ class TestGeneratorService:
         *,
         max_cases: int = 10,
         focus: str | None = None,
+        cover_all_pages: bool = False,
+        crawl_batch_id: int | None = None,
         progress_cb: Callable[[int, str], None] | None = None,
     ) -> list[TestCase]:
         if progress_cb:
             progress_cb(15, "Loading discovered frontend pages")
-        pages = (
-            self.db.query(DiscoveredPage)
-            .filter(DiscoveredPage.project_id == project.id)
-            .order_by(DiscoveredPage.id.asc())
-            .all()
-        )
+        # Only this crawl's pages reach the prompt and the validator, so no test can target another crawl's page.
+        pages = pages_of_batch(self.db, project.id, crawl_batch_id)
         if not pages:
             raise ValueError("No discovered frontend pages found. Run frontend discovery first.")
 
         if progress_cb:
             progress_cb(35, f"Building AI prompt from {len(pages)} discovered page(s)")
         auth_summaries = self._get_auth_summaries(project.id, "frontend")
-        rag_result = self._retrieve_qa_knowledge(
+        if cover_all_pages:
+            return self._generate_for_every_page(project, pages, auth_summaries, focus, progress_cb)
+        rag_result = self._frontend_knowledge(project, pages, focus)
+        cases: list[FrontendGeneratedCase] = []
+        rounds = math.ceil(max_cases / _TESTS_PER_REQUEST)
+        for number in range(rounds):
+            wanted = min(_TESTS_PER_REQUEST, max_cases - len(cases))
+            if progress_cb:
+                part = f" ({number + 1}/{rounds})" if rounds > 1 else ""
+                progress_cb(45 + int(40 * number / rounds), f"Generating structured frontend test cases via Gemini AI{part}")
+            user_prompt = build_frontend_prompt(
+                project,
+                pages,
+                auth_summaries,
+                max_cases=wanted,
+                focus=focus,
+                rag_chunks=rag_result.chunks if rag_result else None,
+                already_covered=[f"{c.title} ({c.target_route})" for c in cases] or None,
+            )
+            try:
+                raw_json = self.llm_client.generate_json(FRONTEND_SYSTEM_PROMPT, user_prompt)
+                cases += validate_frontend_generation(raw_json, pages, environment=project.environment_type)[:wanted]
+            except (GeminiAPIError, TestValidationError) as exc:
+                if not cases:
+                    raise
+                reason = redact_sensitive_data(str(exc))
+                logger.warning("Round %s of %s failed: %s", number + 1, rounds, reason)
+                self.generation_note = f"Only {len(cases)} of {max_cases} tests were written, because the AI stopped answering"
+                break
+        if progress_cb:
+            progress_cb(85, "Validating and saving generated test cases")
+        if rounds > 1:  # every round starts counting at FE-001
+            for number, case in enumerate(cases, start=1):
+                case.test_case_id = f"FE-{number:03d}"
+        return self._store_frontend_cases(project, pages, cases, rag_result)
+
+    def _frontend_knowledge(self, project: Project, pages: list[DiscoveredPage], focus: str | None) -> Any:
+        return self._retrieve_qa_knowledge(
             query=self._build_frontend_rag_query(pages, focus),
             scope="frontend",
             project_id=project.id,
             consumer_type="frontend_gen",
         )
-        user_prompt = build_frontend_prompt(
-            project,
-            pages,
-            auth_summaries,
-            max_cases=max_cases,
-            focus=focus,
-            rag_chunks=rag_result.chunks if rag_result else None,
-        )
-        if progress_cb:
-            progress_cb(55, "Generating structured frontend test cases via Gemini AI")
-        raw_json = self.llm_client.generate_json(FRONTEND_SYSTEM_PROMPT, user_prompt)
-        if progress_cb:
-            progress_cb(85, "Validating and saving generated test cases")
-        validated_cases = validate_frontend_generation(raw_json, pages)
 
+    def _store_frontend_cases(
+        self,
+        project: Project,
+        pages: list[DiscoveredPage],
+        cases: list[FrontendGeneratedCase],
+        rag_result: Any,
+        *,
+        created_by_ai: bool = True,
+    ) -> list[TestCase]:
         stored: list[TestCase] = []
-        for case in validated_cases[:max_cases]:
+        for case in cases:
+            session = _session_for(case, pages)
             structured_def = {
                 "schema_version": "1.0",
                 "test_case_id": case.test_case_id,
@@ -437,20 +619,26 @@ class TestGeneratorService:
                     rag_result, assumptions=case.assumptions
                 ),
             }
+            if session is not None:
+                structured_def["session"] = session
             record = TestCase(
                 project_id=project.id,
+                crawl_batch_id=pages[0].crawl_batch_id,
+                generation_job_id=self.job_id,
                 module_type="frontend",
                 title=f"[{case.test_case_id}] {case.title}"[:255],
                 description=case.description,
                 category=case.category,
                 severity=case.severity,
                 target_identifier=case.target_route,
-                is_destructive=False,
+                is_destructive=case.is_destructive
+                or _looks_destructive(case, session)
+                or saves_data(case.title, case.steps),
                 structured_definition=structured_def,
                 expected_result=case.expected_result,
                 approval_status="pending",
                 version=1,
-                created_by_ai=True,
+                created_by_ai=created_by_ai,
             )
             self.db.add(record)
             stored.append(record)
@@ -459,6 +647,104 @@ class TestGeneratorService:
         for rec in stored:
             self.db.refresh(rec)
         return stored
+
+    def _generate_for_every_page(
+        self,
+        project: Project,
+        pages: list[DiscoveredPage],
+        auth_summaries: list[dict],
+        focus: str | None,
+        progress_cb: Callable[[int, str], None] | None,
+    ) -> list[TestCase]:
+        """Ask the AI about a few pages at a time, and fill the gaps with tests that need no AI."""
+        pages = [p for p in pages if (p.interactive_elements or {}).get("discovery_status") != "failed"]
+        if not pages:
+            raise ValueError("None of the discovered pages could be opened. Run frontend discovery again.")
+        baseline = self._auth_baseline(project, pages)
+        covered_titles = [f"{c.title} ({c.target_route})" for c in baseline]
+        ai_cases: list[FrontendGeneratedCase] = []
+        answers: list[tuple[list[FrontendGeneratedCase], Any]] = []  # the cases of each group and the knowledge used
+        errors: list[str] = []
+        groups = _group_pages(pages)
+        failures_in_a_row = 0
+        started = time.monotonic()
+        for number, group in enumerate(groups, start=1):
+            if time.monotonic() - started > _AI_TIME_BUDGET_S:
+                errors.append("The AI took too long")
+                break
+            if progress_cb:
+                progress_cb(35 + int(50 * (number - 1) / len(groups)), f"Generating tests ({number}/{len(groups)})")
+            # Looked up per group: knowledge about bookings helps the booking pages, not the staff list.
+            rag_result = self._frontend_knowledge(project, group, focus)
+            prompt = build_frontend_prompt(
+                project,
+                group,
+                auth_summaries,
+                max_cases=sum(_tests_wanted(p) for p in group),
+                focus=focus,
+                rag_chunks=rag_result.chunks if rag_result else None,
+                cover_each_page=True,
+                already_covered=covered_titles,
+            )
+            try:
+                raw_json = self.llm_client.generate_json(FRONTEND_SYSTEM_PROMPT, prompt)
+                answers.append((validate_frontend_generation(raw_json, pages, environment=project.environment_type), rag_result))
+                ai_cases += answers[-1][0]
+                failures_in_a_row = 0
+            except (GeminiAPIError, TestValidationError) as exc:
+                logger.warning("Test generation for page group %s failed: %s", number, redact_sensitive_data(str(exc)))
+                if isinstance(exc, TestValidationError):  # the AI answers, only this answer was no use
+                    errors.append("Some answers of the AI could not be used")
+                    failures_in_a_row = 0
+                    continue
+                errors.append(str(redact_sensitive_data(str(exc))))
+                failures_in_a_row += 1
+                # An overloaded service will not recover within this job.
+                if exc.daily_limit_reached or failures_in_a_row >= 2:
+                    break
+
+        covered = {normalize_route(c.target_route) for c in baseline + ai_cases}
+        for page in pages:
+            route = normalize_route(page.route_path)
+            # A login or sign-up page is never covered by only opening it.
+            if route not in covered and password_form(page) is None:
+                covered.add(route)
+                baseline.append(page_opens_case(page))
+        if not baseline and not ai_cases:
+            raise ValueError(errors[0] if errors else "No test could be generated for the discovered pages.")
+        if progress_cb:
+            progress_cb(90, "Saving generated test cases")
+        for number, case in enumerate(baseline + ai_cases, start=1):
+            case.test_case_id = f"FE-{number:03d}"
+        self.generation_note = (
+            f"AI was unavailable for {len(groups) - len(answers)} of {len(groups)} page group(s), so some pages have only basic tests. "
+            f"Reason: {errors[-1].rstrip('.')[:220]}"
+            if errors
+            else None
+        )
+        stored = self._store_frontend_cases(project, pages, baseline, None, created_by_ai=False)
+        for cases, rag_result in answers:
+            stored += self._store_frontend_cases(project, pages, cases, rag_result)
+        return stored
+
+    def _auth_baseline(self, project: Project, pages: list[DiscoveredPage]) -> list[FrontendGeneratedCase]:
+        profile = find_project_profile(self.db, project.id)
+        creds = decrypt_credentials(profile.encrypted_credentials) if profile else {}
+        cases: list[FrontendGeneratedCase | None] = []
+        done: set[str] = set()
+        for page in pages:
+            form = password_form(page)
+            route = normalize_route(page.route_path)
+            if form is None or route in done:
+                continue
+            done.add(route)
+            if not is_signup_form(form, page.route_path):
+                cases.append(
+                    login_case(page, form, has_account=profile is not None, landing_url=creds.get("landing_url"))
+                )
+            elif "@" in str(creds.get("username") or ""):
+                cases.append(existing_account_signup_case(page, form))
+        return [c for c in cases if c is not None]
 
     def generate_backend_tests(
         self,
@@ -520,6 +806,7 @@ class TestGeneratorService:
             }
             record = TestCase(
                 project_id=project.id,
+                generation_job_id=self.job_id,
                 module_type="backend",
                 title=f"[{case.test_case_id}] {case.title}"[:255],
                 description=case.description,

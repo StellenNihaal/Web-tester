@@ -31,11 +31,17 @@ export interface EmptyStateProps {
   description: string;
   icon?: ReactNode;
   action?: ReactNode;
+  /** Without a border, for use inside a card. */
+  flush?: boolean;
 }
 
-export function EmptyState({ title, description, icon, action }: EmptyStateProps) {
+export function EmptyState({ title, description, icon, action, flush = false }: EmptyStateProps) {
   return (
-    <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
+    <div
+      className={`flex flex-col items-center justify-center bg-white px-6 py-10 text-center ${
+        flush ? 'rounded-b-xl' : 'rounded-xl border border-dashed border-slate-300'
+      }`}
+    >
       <div className="flex h-11 w-11 items-center justify-center rounded-full bg-slate-100 text-slate-500">
         {icon ?? <Inbox className="h-5 w-5" />}
       </div>
@@ -65,7 +71,7 @@ export function Badge({
 }) {
   return (
     <span
-      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${BADGE_STYLES[tone]}`}
+      className={`inline-flex items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-xs font-medium ${BADGE_STYLES[tone]}`}
     >
       {children}
     </span>

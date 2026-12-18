@@ -7,7 +7,7 @@ Implemented in `backend/app/automation/evidence_collector.py`, `backend/app/serv
 ```mermaid
 flowchart LR
     Run["TestRun + TestResult + EvidenceArtifact (MySQL + storage/)"] --> Gen["ReportGeneratorService (report_generator.py)"]
-    Gen -->|"status == 'failed' ONLY"| Bugs["BugReport (CONFIRMED_BUG)"]
+    Gen -->|"status == 'failed' ONLY"| Bugs["BugReport (possible bug; CONFIRMED_BUG only with proof)"]
     Gen -->|"status == 'error'"| Blocked["BLOCKED / INFRASTRUCTURE_ERROR (Never Confirmed Bug)"]
     Gen --> Timing["ExecutionTimingSchema (queue_wait_ms, overall_ms, sum_test_ms, overhead_ms)"]
     Gen --> API["GET /api/v1/runs/{id}/report & /export?format=pdf|csv|json"]

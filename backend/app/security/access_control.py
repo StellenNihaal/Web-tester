@@ -6,7 +6,7 @@ import secrets
 import time
 from typing import Any
 
-from fastapi import Cookie, Depends, Header, HTTPException, status
+from fastapi import Cookie, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -18,10 +18,12 @@ from app.models.user import User
 SESSION_COOKIE_NAME = "wt_session"
 SESSION_TTL_SECONDS = 86400  # 24 hours
 _PBKDF2_ITERATIONS = 100_000
+# Without a SECRET_KEY, sessions end when the API restarts. A fixed default could be used to forge them.
+_RANDOM_SECRET = secrets.token_hex(32)
 
 
 def _session_secret() -> bytes:
-    key = settings.SECRET_KEY.strip() or "dev-only-session-secret"
+    key = settings.SECRET_KEY.strip() or _RANDOM_SECRET
     return key.encode("utf-8")
 
 
@@ -88,65 +90,24 @@ def verify_session_token(token: str) -> dict[str, Any] | None:
 
 def get_current_user(
     wt_session: str | None = Cookie(default=None, alias=SESSION_COOKIE_NAME),
-    x_user_email: str | None = Header(default=None, alias="X-User-Email"),
     db: Session = Depends(get_db),
 ) -> User:
-    """
-    Resolve the authenticated user via signed HttpOnly session cookie,
-    explicit X-User-Email header, or local dev fallback.
-    """
-    if wt_session:
-        claims = verify_session_token(wt_session)
-        if claims is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Session expired or invalid. Please sign in again.",
-            )
-        user = db.query(User).filter(User.id == claims.get("uid")).first()
-        if user is None or not user.is_active:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="User session is no longer active.",
-            )
-        return user
-
-    if x_user_email:
-        email = x_user_email.strip().lower()
-        user = db.query(User).filter(User.email == email).first()
-        if user is None:
-            user = User(
-                email=email,
-                hashed_password="!external-header-user",
-                full_name=email.split("@")[0],
-                role="tester",
-                is_active=True,
-            )
-            db.add(user)
-            db.commit()
-            db.refresh(user)
-        if not user.is_active:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Inactive user account")
-        return user
-
-    if settings.APP_ENV == "production":
+    """The user who signed in with a password. Only the signed session cookie proves that."""
+    if not wt_session:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Please sign in.")
+    claims = verify_session_token(wt_session)
+    if claims is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication header X-User-Email is required in production.",
+            detail="Session expired or invalid. Please sign in again.",
         )
-
-    admin = db.query(User).filter(User.email == "admin@webtester.local").first()
-    if admin is None:
-        admin = User(
-            email="admin@webtester.local",
-            hashed_password="!local-dev-placeholder-not-for-login",
-            full_name="Workspace Admin",
-            role="admin",
-            is_active=True,
+    user = db.query(User).filter(User.id == claims.get("uid")).first()
+    if user is None or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User session is no longer active.",
         )
-        db.add(admin)
-        db.commit()
-        db.refresh(admin)
-    return admin
+    return user
 
 
 def verify_project_access(project: Project, current_user: User) -> Project:

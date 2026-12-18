@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Download, Sparkles } from 'lucide-react';
 import {
   explainReport,
@@ -9,12 +9,15 @@ import {
   type BugReportRecord,
 } from '../api/reportsApi';
 import { PageHeader } from '../components/layout/PageHeader';
+import { plainTitle, statusLabel } from '../components/testing/grouping';
+import { moduleFromPath, testingPath } from '../components/testing/testingPaths';
 import {
   Badge,
   Button,
   Card,
   CardBody,
   CardHeader,
+  CollapsibleCard,
   EmptyState,
   LoadingState,
   Select,
@@ -24,12 +27,14 @@ import {
 export function BugDetailPage() {
   const { reportId } = useParams<{ reportId: string }>();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const { showToast } = useToast();
 
   const [report, setReport] = useState<BugReportRecord | null>(null);
   const [screenshotUrl, setScreenshotUrl] = useState<string | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [explaining, setExplaining] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -140,7 +145,7 @@ export function BugDetailPage() {
               variant="secondary"
               size="sm"
               icon={<ArrowLeft className="h-3.5 w-3.5" />}
-              onClick={() => navigate('/reports')}
+              onClick={() => navigate(testingPath(moduleFromPath(pathname), 'bugs'))}
             >
               Back
             </Button>
@@ -157,15 +162,15 @@ export function BugDetailPage() {
   return (
     <>
       <PageHeader
-        title={report.title}
+        title={plainTitle(report.title)}
         description={report.route_or_endpoint}
         badge={
           <div className="flex items-center gap-2">
             <Badge tone={report.module_type === 'frontend' ? 'blue' : 'neutral'}>
-              {report.module_type}
+              {statusLabel(report.module_type)}
             </Badge>
             <Badge tone={report.severity === 'critical' || report.severity === 'high' ? 'red' : 'amber'}>
-              {report.severity}
+              {statusLabel(report.severity)}
             </Badge>
           </div>
         }
@@ -175,7 +180,9 @@ export function BugDetailPage() {
               variant="secondary"
               size="sm"
               icon={<ArrowLeft className="h-3.5 w-3.5" />}
-              onClick={() => navigate('/reports')}
+              onClick={() =>
+                navigate(testingPath(report.module_type, 'bugs', { projectId: report.project_id }))
+              }
             >
               Back
             </Button>
@@ -195,7 +202,7 @@ export function BugDetailPage() {
       <div className="space-y-6">
         <Card>
           <CardHeader
-            title="Failure Summary"
+            title="What went wrong"
             action={
               <div className="w-44">
                 <Select
@@ -207,9 +214,9 @@ export function BugDetailPage() {
                     )
                   }
                   options={[
-                    { value: 'open', label: 'open' },
-                    { value: 'acknowledged', label: 'acknowledged' },
-                    { value: 'resolved', label: 'resolved' },
+                    { value: 'open', label: 'Open' },
+                    { value: 'acknowledged', label: 'Confirmed' },
+                    { value: 'resolved', label: 'Resolved' },
                   ]}
                 />
               </div>
@@ -218,11 +225,11 @@ export function BugDetailPage() {
           <CardBody className="space-y-3 text-sm">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
-                <p className="text-xs font-semibold uppercase text-slate-500">Expected Result</p>
+                <p className="text-xs font-semibold text-slate-500">What should happen</p>
                 <p className="mt-1 text-slate-800">{report.expected_result}</p>
               </div>
               <div>
-                <p className="text-xs font-semibold uppercase text-slate-500">Actual Result / Error</p>
+                <p className="text-xs font-semibold text-slate-500">What happened</p>
                 <p className="mt-1 text-red-700">{report.actual_result}</p>
               </div>
             </div>
@@ -236,7 +243,7 @@ export function BugDetailPage() {
 
             {d.ai_assisted_explanation && (
               <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900">
-                <strong>AI-Assisted Explanation:</strong> {d.ai_assisted_explanation}
+                <strong>AI explanation:</strong> {d.ai_assisted_explanation}
               </div>
             )}
           </CardBody>
@@ -245,7 +252,7 @@ export function BugDetailPage() {
         {report.module_type === 'frontend' && (
           <Card>
             <CardHeader
-              title="Visual Evidence (Screenshot, Video & Playwright Trace)"
+              title="Picture and video"
               action={
                 traceId ? (
                   <Button
@@ -261,7 +268,7 @@ export function BugDetailPage() {
             />
             <CardBody className="grid grid-cols-1 gap-6 lg:grid-cols-2">
               <div>
-                <h4 className="mb-2 text-xs font-semibold uppercase text-slate-500">Screenshot</h4>
+                <h4 className="mb-2 text-xs font-semibold text-slate-500">Picture</h4>
                 {screenshotUrl ? (
                   <img
                     src={screenshotUrl}
@@ -273,7 +280,7 @@ export function BugDetailPage() {
                 )}
               </div>
               <div>
-                <h4 className="mb-2 text-xs font-semibold uppercase text-slate-500">Video Recording</h4>
+                <h4 className="mb-2 text-xs font-semibold text-slate-500">Video</h4>
                 {videoUrl ? (
                   <video
                     controls
@@ -288,14 +295,16 @@ export function BugDetailPage() {
           </Card>
         )}
 
-        <Card>
-          <CardHeader title="Execution Logs & Technical Details" />
-          <CardBody>
-            <pre className="max-h-96 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-4 font-mono text-xs text-slate-800">
-              {JSON.stringify(d, null, 2)}
-            </pre>
-          </CardBody>
-        </Card>
+        <CollapsibleCard
+          title="Technical details"
+          summary="For developers: everything that was recorded."
+          open={detailsOpen}
+          onToggle={setDetailsOpen}
+        >
+          <pre className="max-h-96 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-4 font-mono text-xs text-slate-800">
+            {JSON.stringify(d, null, 2)}
+          </pre>
+        </CollapsibleCard>
       </div>
     </>
   );

@@ -14,6 +14,8 @@ export interface TestRunRecord {
   passed_tests: number;
   failed_tests: number;
   error_tests: number;
+  /** The test batches its tests came from. Empty for old or hand-made tests. */
+  test_batch_numbers?: number[];
   started_at: string | null;
   finished_at: string | null;
   created_at: string;
@@ -33,6 +35,15 @@ export interface TestResultRecord {
   id: number;
   test_run_id: number;
   test_case_id: number;
+  test_title?: string | null;
+  explanation?: string | null;
+  /** Passed, but something on the way was not as it should be. */
+  with_warnings?: boolean;
+  /** passed, failed, error or not_run for each step of the test; empty when it was not recorded. */
+  step_outcomes?: string[];
+  step_notes?: string[];
+  /** Whether the goal of the test was reached, as the AI sees it. */
+  review?: { goal_reached: 'yes' | 'no' | 'unsure'; reason: string; evidence: string } | null;
   status: 'passed' | 'failed' | 'error' | 'skipped';
   duration_ms: number | null;
   actual_result: string | null;
@@ -47,45 +58,43 @@ export interface TestResultRecord {
   artifacts: EvidenceArtifactRecord[];
 }
 
-export interface FrontendRunPayload {
-  test_case_ids: number[];
-  browser: 'chromium';
-  viewport_width: number;
-  viewport_height: number;
-  auth_profile_id?: number | null;
-  confirm_destructive: boolean;
-  async_mode: boolean;
+/** One test batch on the Execution page, counted by the newest result of each of its tests. */
+export interface BatchSummary {
+  /** 0: tests that belong to no test batch. */
+  number: number;
+  test_case_count: number;
+  tested: number;
+  passed: number;
+  failed: number;
+  blocked: number;
+  with_warnings: number;
+  last_run_at: string | null;
+  active_run_ids: number[];
 }
 
-export interface BackendRunPayload {
-  test_case_ids: number[];
-  auth_profile_id?: number | null;
-  confirm_destructive: boolean;
-  async_mode: boolean;
+export interface BatchResults {
+  number: number;
+  test_case_count: number;
+  /** The newest result of each test that was run; running it again replaces it here. */
+  results: TestResultRecord[];
+  runs: TestRunRecord[];
+  active_run_ids: number[];
 }
 
-export function startFrontendRun(
+export function listBatchResults(projectId: number, module: 'frontend' | 'backend'): Promise<BatchSummary[]> {
+  return apiRequest<BatchSummary[]>(`/api/v1/projects/${projectId}/${module}/batch-results`);
+}
+
+export function getBatchResults(
   projectId: number,
-  payload: FrontendRunPayload,
-): Promise<TestRunRecord> {
-  return apiRequest<TestRunRecord>(`/api/v1/projects/${projectId}/frontend/runs`, {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
+  module: 'frontend' | 'backend',
+  batchNumber: number,
+): Promise<BatchResults> {
+  return apiRequest<BatchResults>(`/api/v1/projects/${projectId}/${module}/batch-results/${batchNumber}`);
 }
 
 export function listFrontendRuns(projectId: number): Promise<TestRunRecord[]> {
   return apiRequest<TestRunRecord[]>(`/api/v1/projects/${projectId}/frontend/runs`);
-}
-
-export function startBackendRun(
-  projectId: number,
-  payload: BackendRunPayload,
-): Promise<TestRunRecord> {
-  return apiRequest<TestRunRecord>(`/api/v1/projects/${projectId}/backend/runs`, {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
 }
 
 export function listBackendRuns(projectId: number): Promise<TestRunRecord[]> {

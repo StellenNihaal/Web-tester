@@ -31,11 +31,13 @@ flowchart TB
    - Backend API Discovery: `BackendTestingPage.tsx` -> `api_discovery.py` (OpenAPI, Postman, browser network) -> `DiscoveredEndpoint`.
 3. **AI Test Generation & Human Approval**:
    - `TestCasesPage.tsx` -> `jobs/generate-frontend` or `jobs/generate-backend` -> `TestGeneratorService` + `test_validator.py` -> `TestCase` (`pending`).
-   - `ApprovalsPage.tsx` -> `test_review.py` -> versioned `approved` / `rejected` state (`enforce_test_execution_policy`).
+   - Execute in `TestCasesPage.tsx` -> `test_review.py` (`batch-approve` of the ticked tests) -> versioned `approved` / `rejected` state (`enforce_test_execution_policy`).
 4. **Test Execution & Evidence**:
-   - `ExecutionsPage.tsx` -> `jobs/execute-frontend` or `jobs/execute-backend` -> `FrontendExecutor` / `ApiExecutor` -> `TestRun`, `TestResult`, `EvidenceArtifact`.
+   - `TestCasesPage.tsx` -> `jobs/run-frontend` or `jobs/run-backend` -> `FrontendExecutor` / `ApiExecutor` -> `TestRun`, `TestResult`, `EvidenceArtifact`.
 5. **Reporting & Bug Triage**:
    - `ExecutionReportsPage.tsx` & `ExecutionReportDetailPage.tsx` -> `ReportGeneratorService` (`reports.py`) -> PDF/CSV/JSON exports & `BugReport` triage.
+6. **SEO Testing**:
+   - `SeoTestingPage.tsx` -> `jobs/seo-check` -> `jobs_worker.execute_seo_check_job_sync` -> `SeoCheckService` (reads the public pages of a crawl batch) -> `seo_rules.evaluate` -> `SeoReport` -> PDF/Excel (`seo_export.py`).
 
 ---
 

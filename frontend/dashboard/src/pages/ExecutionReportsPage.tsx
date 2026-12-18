@@ -1,23 +1,26 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { BarChart3, ChevronLeft, ChevronRight, Eye, RefreshCw } from 'lucide-react';
-import { listProjects, type Project } from '../api/projects';
+import { ChevronLeft, ChevronRight, Eye, RefreshCw } from 'lucide-react';
+import { listBackendRuns, listFrontendRuns } from '../api/executions';
+import type { Project } from '../api/projects';
 import {
   listProjectExecutionReports,
   type ExecutionReportListItem,
 } from '../api/reportsApi';
+import { formatDateTime, localToApiDate } from '../components/dateTime';
 import { PageHeader } from '../components/layout/PageHeader';
+import { runBatchLabel, statusLabel } from '../components/testing/grouping';
+import { testingPath, type TestingModule } from '../components/testing/testingPaths';
 import {
   Badge,
   Button,
-  Card,
-  CardBody,
   DataTable,
-  EmptyState,
   Input,
   LoadingState,
+  Notice,
+  ResultBar,
   Select,
-  StatCard,
+  StatStrip,
   type BadgeTone,
   type TableColumn,
 } from '../components/ui';
@@ -40,15 +43,21 @@ function statusTone(status: string): BadgeTone {
   }
 }
 
-export function ExecutionReportsPage() {
+export interface ExecutionReportsPageProps {
+  module: TestingModule;
+  project: Project;
+}
+
+/** Step 4, execution reports: one report per run of this module. */
+export function ExecutionReportsPage({ module, project }: ExecutionReportsPageProps) {
   const navigate = useNavigate();
 
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [selectedProjectFilter, setSelectedProjectFilter] = useState<string>('all');
+  const projectId = project.id;
   const [reports, setReports] = useState<ExecutionReportListItem[]>([]);
 
+  const [batchNames, setBatchNames] = useState<Record<number, string>>({});
+
   const [search, setSearch] = useState('');
-  const [typeFilter, setTypeFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
@@ -58,91 +67,47 @@ export function ExecutionReportsPage() {
   const [loadingReports, setLoadingReports] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const projectById = useMemo(() => {
-    const map = new Map<number, Project>();
-    for (const p of projects) map.set(p.id, p);
-    return map;
-  }, [projects]);
-
-  const loadProjectsAndReports = useCallback(async () => {
-    setLoadingInit(true);
-    setError(null);
-    try {
-      const projectList = await listProjects();
-      setProjects(projectList);
-      if (projectList.length === 0) {
-        setReports([]);
-        return;
-      }
-      const batches = await Promise.all(
-        projectList.map((p) => listProjectExecutionReports(p.id)),
-      );
-      const merged = batches
-        .flat()
-        .sort((a, b) => b.execution_id - a.execution_id);
-      setReports(merged);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load execution reports.');
-    } finally {
-      setLoadingInit(false);
-    }
-  }, []);
-
   const refreshReports = useCallback(async () => {
-    if (projects.length === 0) return;
     setLoadingReports(true);
     setError(null);
     try {
-      const targetProjects =
-        selectedProjectFilter === 'all'
-          ? projects
-          : projects.filter((p) => String(p.id) === selectedProjectFilter);
-      const filters = {
+      const rows = await listProjectExecutionReports(projectId, {
+        executionType: module,
         status: statusFilter || undefined,
-        executionType: typeFilter || undefined,
-        dateFrom: dateFrom ? `${dateFrom}T00:00:00` : undefined,
-        dateTo: dateTo ? `${dateTo}T23:59:59` : undefined,
-      };
-      const batches = await Promise.all(
-        targetProjects.map((p) => listProjectExecutionReports(p.id, filters)),
-      );
-      const merged = batches
-        .flat()
-        .sort((a, b) => b.execution_id - a.execution_id);
-      setReports(merged);
+        dateFrom: dateFrom ? localToApiDate(dateFrom, '00:00:00') : undefined,
+        dateTo: dateTo ? localToApiDate(dateTo, '23:59:59') : undefined,
+      });
+      setReports(rows.sort((a, b) => b.execution_id - a.execution_id));
       setPage(1);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to filter execution reports.');
+      setError(err instanceof Error ? err.message : 'Failed to load execution reports.');
     } finally {
       setLoadingReports(false);
+      setLoadingInit(false);
     }
-  }, [projects, selectedProjectFilter, statusFilter, typeFilter, dateFrom, dateTo]);
+  }, [projectId, module, statusFilter, dateFrom, dateTo]);
 
   useEffect(() => {
-    void loadProjectsAndReports();
-  }, [loadProjectsAndReports]);
+    void refreshReports();
+  }, [refreshReports]);
 
+  // The reports know their run, the runs know their test batch.
   useEffect(() => {
-    if (!loadingInit && projects.length > 0) {
-      void refreshReports();
-    }
-  }, [loadingInit, projects.length, refreshReports]);
+    (module === 'frontend' ? listFrontendRuns(projectId) : listBackendRuns(projectId))
+      .then((runs) => setBatchNames(Object.fromEntries(runs.map((r) => [r.id, runBatchLabel(r)]))))
+      .catch(() => setBatchNames({}));
+  }, [module, projectId, reports]);
 
   const filteredReports = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return reports.filter((r) => {
-      if (selectedProjectFilter !== 'all' && String(r.project_id) !== selectedProjectFilter) {
-        return false;
-      }
-      if (!q) return true;
-      const projUrl = projectById.get(r.project_id)?.base_url ?? '';
-      return (
-        String(r.execution_id).includes(q) ||
-        r.project_name.toLowerCase().includes(q) ||
-        projUrl.toLowerCase().includes(q)
-      );
-    });
-  }, [reports, selectedProjectFilter, search, projectById]);
+    const q = search.trim().replace(/^#/, '').toLowerCase();
+    return q
+      ? reports.filter(
+          (r) =>
+            String(r.execution_id).includes(q) ||
+            (batchNames[r.execution_id] ?? '').toLowerCase().includes(q),
+        )
+      : reports;
+  }, [reports, search, batchNames]);
 
   const totalPages = Math.max(1, Math.ceil(filteredReports.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -154,84 +119,64 @@ export function ExecutionReportsPage() {
   const columns: TableColumn<ExecutionReportListItem>[] = [
     {
       key: 'id',
-      header: 'Report ID',
+      header: 'Report',
       render: (r) => (
-        <span className="font-mono text-xs font-semibold text-slate-900">
-          #{r.execution_id}
-        </span>
+        <div>
+          <div className="font-semibold text-slate-900">{batchNames[r.execution_id] ?? 'Report'}</div>
+          <div className="text-xs text-slate-500">
+            <span>#{r.execution_id}</span> · {r.total_test_cases} test(s)
+          </div>
+        </div>
       ),
     },
     {
-      key: 'project',
-      header: 'Project',
-      render: (r) => <span className="font-medium text-slate-900">{r.project_name}</span>,
-    },
-    {
-      key: 'url',
-      header: 'Website URL',
+      key: 'results',
+      header: 'Result',
       render: (r) => (
-        <span className="font-mono text-xs text-slate-600">
-          {projectById.get(r.project_id)?.base_url ?? '—'}
-        </span>
+        <ResultBar
+          passed={r.passed_tests}
+          failed={r.failed_tests}
+          blocked={r.blocked_tests}
+          total={r.total_test_cases}
+        />
       ),
     },
     {
-      key: 'type',
-      header: 'Type',
-      render: (r) => (
-        <Badge tone={r.execution_type === 'frontend' ? 'blue' : 'neutral'}>
-          {r.execution_type}
-        </Badge>
-      ),
+      key: 'bugs',
+      header: 'Confirmed bugs',
+      render: (r) =>
+        r.confirmed_bugs_count > 0 ? (
+          <Badge tone="red">{r.confirmed_bugs_count}</Badge>
+        ) : (
+          <span className="text-xs text-slate-400">None</span>
+        ),
     },
     {
       key: 'date',
-      header: 'Execution Date',
+      header: 'Started',
       render: (r) => (
         <span className="text-xs text-slate-600">
-          {r.start_time ? new Date(r.start_time).toLocaleString() : '—'}
-        </span>
-      ),
-    },
-    {
-      key: 'total',
-      header: 'Total',
-      render: (r) => <span className="font-mono text-xs">{r.total_test_cases}</span>,
-    },
-    {
-      key: 'passed',
-      header: 'Passed',
-      render: (r) => (
-        <span className="font-mono text-xs font-semibold text-emerald-700">
-          {r.passed_tests}
-        </span>
-      ),
-    },
-    {
-      key: 'failed',
-      header: 'Failed',
-      render: (r) => (
-        <span className="font-mono text-xs font-semibold text-red-700">
-          {r.failed_tests}
+          {r.start_time ? formatDateTime(r.start_time) : '—'}
         </span>
       ),
     },
     {
       key: 'status',
-      header: 'Overall Status',
+      header: 'Status',
       render: (r) => (
-        <Badge tone={statusTone(r.overall_status)}>{r.overall_status}</Badge>
+        <Badge tone={statusTone(r.overall_status)}>{statusLabel(r.overall_status)}</Badge>
       ),
     },
     {
       key: 'actions',
-      header: 'Actions',
+      header: '',
+      className: 'text-right',
       render: (r) => (
         <Button
           variant="secondary"
           size="sm"
           icon={<Eye className="h-3.5 w-3.5" />}
-          onClick={() => navigate(`/execution-reports/${r.execution_id}`)}
+          onClick={() => navigate(testingPath(module, 'reports', { projectId, id: r.execution_id }))}
         >
           View Report
         </Button>
@@ -246,8 +191,9 @@ export function ExecutionReportsPage() {
   return (
     <>
       <PageHeader
+        section
         title="Execution Reports"
-        description="Inspect test execution summaries, pass/failure metrics, confirmed bugs, and authorized evidence."
+        description="One report for every run, newest first."
         actions={
           <Button
             variant="secondary"
@@ -262,163 +208,127 @@ export function ExecutionReportsPage() {
       />
 
       {error && (
-        <div
-          role="alert"
-          className="mb-6 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
-        >
+        <Notice tone="error" className="mb-5">
           {error}
-        </div>
+        </Notice>
       )}
 
-      {projects.length === 0 ? (
-        <EmptyState
-          title="No projects available"
-          description="Create a project and run approved tests to generate execution reports."
-          icon={<BarChart3 className="h-5 w-5" />}
+      <div className="space-y-4">
+        <StatStrip
+          items={[
+            { label: 'Reports', value: filteredReports.length },
+            {
+              label: 'All passed',
+              value: filteredReports.filter(
+                (r) => r.total_test_cases > 0 && r.passed_tests === r.total_test_cases,
+              ).length,
+              tone: 'green',
+            },
+            {
+              label: 'With failed or blocked tests',
+              value: filteredReports.filter((r) => r.failed_tests > 0 || r.blocked_tests > 0).length,
+              tone: 'amber',
+            },
+            {
+              label: 'Confirmed bugs',
+              value: filteredReports.reduce((acc, r) => acc + r.confirmed_bugs_count, 0),
+              tone: 'red',
+            },
+          ]}
         />
-      ) : (
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
-            <StatCard label="Total Reports" value={filteredReports.length} />
-            <StatCard
-              label="Completed"
-              value={filteredReports.filter((r) => r.overall_status === 'completed').length}
-            />
-            <StatCard
-              label="With Failures"
-              value={filteredReports.filter((r) => r.failed_tests > 0 || r.blocked_tests > 0).length}
-            />
-            <StatCard
-              label="Confirmed Bugs"
-              value={filteredReports.reduce((acc, r) => acc + r.confirmed_bugs_count, 0)}
+
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="min-w-48 flex-1">
+            <Input
+              aria-label="Search"
+              placeholder="Search test batch or report number..."
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
             />
           </div>
-
-          <Card>
-            <CardBody className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-6 items-end">
-              <div className="lg:col-span-2">
-                <Input
-                  label="Search"
-                  placeholder="Report ID, project, or URL..."
-                  value={search}
-                  onChange={(e) => {
-                    setSearch(e.target.value);
-                    setPage(1);
-                  }}
-                />
-              </div>
-
-              <Select
-                label="Project"
-                value={selectedProjectFilter}
+          <div className="w-full sm:w-44">
+            <Select
+              aria-label="Status"
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setPage(1);
+              }}
+              options={[
+                { value: '', label: 'All Statuses' },
+                { value: 'completed', label: 'Completed' },
+                { value: 'partially_completed', label: 'Partially Completed' },
+                { value: 'failed', label: 'Failed' },
+                { value: 'running', label: 'Running' },
+                { value: 'queued', label: 'Queued' },
+                { value: 'cancelled', label: 'Cancelled' },
+              ]}
+            />
+          </div>
+          {(
+            [
+              ['From', dateFrom, setDateFrom],
+              ['To', dateTo, setDateTo],
+            ] as const
+          ).map(([label, value, setValue]) => (
+            <label key={label} className="flex items-center gap-2 text-xs font-medium text-slate-600">
+              {label}
+              <Input
+                type="date"
+                value={value}
                 onChange={(e) => {
-                  setSelectedProjectFilter(e.target.value);
+                  setValue(e.target.value);
                   setPage(1);
                 }}
-                options={[
-                  { value: 'all', label: 'All Projects' },
-                  ...projects.map((p) => ({ value: String(p.id), label: p.name })),
-                ]}
               />
-
-              <Select
-                label="Execution Type"
-                value={typeFilter}
-                onChange={(e) => {
-                  setTypeFilter(e.target.value);
-                  setPage(1);
-                }}
-                options={[
-                  { value: '', label: 'All Types' },
-                  { value: 'frontend', label: 'Frontend' },
-                  { value: 'backend', label: 'Backend' },
-                  { value: 'combined', label: 'Combined' },
-                ]}
-              />
-
-              <Select
-                label="Status"
-                value={statusFilter}
-                onChange={(e) => {
-                  setStatusFilter(e.target.value);
-                  setPage(1);
-                }}
-                options={[
-                  { value: '', label: 'All Statuses' },
-                  { value: 'completed', label: 'Completed' },
-                  { value: 'partially_completed', label: 'Partially Completed' },
-                  { value: 'failed', label: 'Failed' },
-                  { value: 'running', label: 'Running' },
-                  { value: 'queued', label: 'Queued' },
-                  { value: 'cancelled', label: 'Cancelled' },
-                ]}
-              />
-
-              <div className="grid grid-cols-2 gap-2">
-                <Input
-                  label="From"
-                  type="date"
-                  value={dateFrom}
-                  onChange={(e) => {
-                    setDateFrom(e.target.value);
-                    setPage(1);
-                  }}
-                />
-                <Input
-                  label="To"
-                  type="date"
-                  value={dateTo}
-                  onChange={(e) => {
-                    setDateTo(e.target.value);
-                    setPage(1);
-                  }}
-                />
-              </div>
-            </CardBody>
-          </Card>
-
-          <DataTable
-            columns={columns}
-            data={paginatedReports}
-            rowKey={(r) => r.execution_id}
-            emptyTitle="No execution reports found"
-            emptyDescription="Run an approved test suite or adjust your filters."
-          />
-
-          {filteredReports.length > PAGE_SIZE && (
-            <div className="flex items-center justify-between text-xs text-slate-600">
-              <span>
-                Showing {(safePage - 1) * PAGE_SIZE + 1}–
-                {Math.min(safePage * PAGE_SIZE, filteredReports.length)} of{' '}
-                {filteredReports.length} reports
-              </span>
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={safePage <= 1}
-                  icon={<ChevronLeft className="h-3.5 w-3.5" />}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                >
-                  Previous
-                </Button>
-                <span className="font-mono">
-                  Page {safePage} / {totalPages}
-                </span>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={safePage >= totalPages}
-                  icon={<ChevronRight className="h-3.5 w-3.5" />}
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                >
-                  Next
-                </Button>
-              </div>
-            </div>
-          )}
+            </label>
+          ))}
         </div>
-      )}
+
+        <DataTable
+          columns={columns}
+          data={paginatedReports}
+          rowKey={(r) => r.execution_id}
+          emptyTitle="No execution reports found"
+          emptyDescription="Execute tests or adjust your filters."
+        />
+
+        {filteredReports.length > PAGE_SIZE && (
+          <div className="flex items-center justify-between text-xs text-slate-600">
+            <span>
+              Showing {(safePage - 1) * PAGE_SIZE + 1}–
+              {Math.min(safePage * PAGE_SIZE, filteredReports.length)} of{' '}
+              {filteredReports.length} reports
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={safePage <= 1}
+                icon={<ChevronLeft className="h-3.5 w-3.5" />}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                Previous
+              </Button>
+              <span className="font-mono">
+                Page {safePage} / {totalPages}
+              </span>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={safePage >= totalPages}
+                icon={<ChevronRight className="h-3.5 w-3.5" />}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              >
+                Next
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
     </>
   );
 }

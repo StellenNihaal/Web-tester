@@ -14,7 +14,7 @@ from app.schemas.rag import RAGRetrievalResult, RetrievedKnowledgeChunk
 from app.services.auto_signup_data_generator import AutoSignupDataGenerator
 from app.services.auto_signup_scenario_generator import AutoSignupScenarioGenerator
 from app.services.prompt_templates import format_retrieved_qa_knowledge
-from app.services.test_generator import TestGeneratorService
+from app.services.test_generator import GeminiAPIError, TestGeneratorService
 from app.services.test_validator import TestValidationError
 
 
@@ -139,7 +139,8 @@ def _make_signup_form() -> SignupFormSchema:
     )
 
 
-def test_rag_disabled_by_default_makes_zero_retrieval_calls(db_session):
+def test_rag_disabled_by_default_makes_zero_retrieval_calls(db_session, monkeypatch):
+    monkeypatch.setattr("app.config.settings.RAG_ENABLED", False)  # a local installation may have it on
     assert settings.RAG_ENABLED is False
     project = _make_project_with_discovery(db_session, suffix="disabled")
 
@@ -520,3 +521,31 @@ def test_concurrent_retrieval_with_repeated_queries():
 
     assert len(results) == 8
     assert all(r.chunks[0].chunk_id == 501 for r in results)
+
+
+def test_many_tests_are_asked_for_in_rounds_and_a_late_failure_keeps_the_earlier_ones(db_session) -> None:
+    project = _make_project_with_discovery(db_session, suffix="rounds")
+
+    def answer(prefix: str, count: int) -> str:
+        case = {
+            "description": "Verify /login", "category": "functional", "priority": "P2", "severity": "medium",
+            "target_route": "/login", "steps": [{"action": "navigate", "url": "/login"}], "expected_result": "It works",
+        }
+        return json.dumps(
+            {"test_cases": [{**case, "test_case_id": f"FE-{n:03d}", "title": f"{prefix} {n}"} for n in range(1, count + 1)]}
+        )
+
+    llm = MagicMock()
+    llm.generate_json.side_effect = [answer("First", 10), answer("Second", 12), GeminiAPIError(504, "timed out")]
+    service = TestGeneratorService(db_session, llm_client=llm, rag_enabled=False)
+    cases = service.generate_frontend_tests(project, max_cases=24)
+
+    assert [c.structured_definition["test_case_id"] for c in cases] == [f"FE-{n:03d}" for n in range(1, 21)]
+    assert "Only 20 of 24" in service.generation_note
+    prompts = [call.args[1] for call in llm.generate_json.call_args_list]
+    assert '"max_cases":10' in prompts[0] and '"max_cases":4' in prompts[2]
+    assert "First 10 (/login)" in prompts[1] and "already_covered" not in prompts[0]
+
+    llm.generate_json.side_effect = GeminiAPIError(504, "timed out")
+    with pytest.raises(GeminiAPIError):
+        service.generate_frontend_tests(project, max_cases=24)

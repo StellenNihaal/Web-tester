@@ -32,7 +32,11 @@ class Settings(BaseSettings):
     VIDEO_RECORDING_WIDTH: int = 1920
     VIDEO_RECORDING_HEIGHT: int = 1080
     ENABLE_VISUAL_INDICATORS: bool = True
+    # How long a recorded test stands still around each action, so that a person can follow the video. 0: full speed.
+    VIDEO_STEP_PAUSE_MS: int = 1000
     CAPTURE_STEP_SCREENSHOTS: bool = True
+    # After each browser test the AI says whether the goal of the test was reached. One AI request per test.
+    AI_RESULT_REVIEW: bool = True
     BROWSER_LAUNCH_TIMEOUT_MS: int = 30000
     NAVIGATION_TIMEOUT_MS: int = 45000
     ELEMENT_TIMEOUT_MS: int = 15000
@@ -52,11 +56,15 @@ class Settings(BaseSettings):
     JOB_HEARTBEAT_INTERVAL_S: int = 15
     STALE_JOB_TIMEOUT_S: int = 120
     TRACE_CAPTURE_SNAPSHOTS: bool = False
+    # false: signed-in tests are recorded as well (password fields stay masked, other data on the page is visible)
     DISABLE_VIDEO_FOR_SENSITIVE_SESSIONS: bool = True
 
     # AI (Gemini)
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-4-hydrogen"
+    # Second AI service for when Gemini fails or its limit is reached. Off while the key is empty.
+    OPENROUTER_API_KEY: str = ""
+    OPENROUTER_MODEL: str = "google/gemini-4-hydrogen"
 
     # RAG / Knowledge Intelligence Engine
     RAG_ENABLED: bool = False

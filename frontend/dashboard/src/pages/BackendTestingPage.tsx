@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from 'react';
-import { Eye, FileUp, Globe, RefreshCw, Search, Server } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { ArrowRight, Eye, FileUp, Globe, KeyRound, RefreshCw, Search } from 'lucide-react';
 import {
-  captureBrowserNetwork,
   importOpenApiSpec,
   importPostmanCollection,
   listDiscoveredEndpoints,
   type DiscoveredEndpoint,
 } from '../api/backendDiscovery';
-import { listProjects, type Project } from '../api/projects';
+import { enqueueApiCaptureJob } from '../api/jobsApi';
+import type { Project } from '../api/projects';
+import type { AuthProfileRecord } from '../api/settingsApi';
+import { ProjectLogins } from '../components/projects/ProjectLogins';
+import { testingPath } from '../components/testing/testingPaths';
 import { PageHeader } from '../components/layout/PageHeader';
 import { formatJobTypeLabel, useBackgroundJobs } from '../context/BackgroundJobsContext';
 import {
@@ -16,17 +20,29 @@ import {
   Card,
   CardBody,
   CardHeader,
+  ChoiceTabs,
+  CollapsibleCard,
   DataTable,
-  EmptyState,
   Input,
-  LoadingState,
+  JobProgress,
   Modal,
+  Notice,
   Select,
   Textarea,
   useToast,
   type BadgeTone,
   type TableColumn,
 } from '../components/ui';
+
+/** The rest of a long list opens with one click. */
+const FIRST_ROWS = 15;
+
+const SOURCE_NAMES: Record<string, string> = {
+  openapi: 'OpenAPI',
+  postman: 'Postman',
+  browser_network: 'Found by the browser',
+  manual: 'Added by hand',
+};
 
 function methodTone(method: string): BadgeTone {
   switch (method.toUpperCase()) {
@@ -44,74 +60,78 @@ function methodTone(method: string): BadgeTone {
   }
 }
 
-export function BackendTestingPage() {
-  const { showToast } = useToast();
-  const { activeJobs, cancelJob } = useBackgroundJobs();
+export interface BackendTestingPageProps {
+  project: Project;
+  onProjectUpdated: (project: Project) => void;
+}
 
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [selectedProjectId, setSelectedProjectId] = useState<number | null>(null);
+/** Step 1 of Backend Testing: the API login and the API import. */
+export function BackendTestingPage({ project, onProjectUpdated }: BackendTestingPageProps) {
+  const navigate = useNavigate();
+  const { showToast } = useToast();
+  const { activeJobs, lastFinishedJob, trackJob, cancelJob } = useBackgroundJobs();
+
+  const projectId = project.id;
   const [endpoints, setEndpoints] = useState<DiscoveredEndpoint[]>([]);
 
   const [importTab, setImportTab] = useState<'openapi' | 'postman' | 'network'>('openapi');
-  const [swaggerUrl, setSwaggerUrl] = useState('');
+  const [swaggerUrl, setSwaggerUrl] = useState(project.swagger_url ?? '');
   const [specContent, setSpecContent] = useState('');
   const [postmanContent, setPostmanContent] = useState('');
-  const [networkStartUrl, setNetworkStartUrl] = useState('');
+  const [networkStartUrl, setNetworkStartUrl] = useState(project.base_url);
 
   const [search, setSearch] = useState('');
   const [methodFilter, setMethodFilter] = useState('');
   const [sourceFilter, setSourceFilter] = useState('');
   const [authFilter, setAuthFilter] = useState('');
 
+  const [showAll, setShowAll] = useState(false);
+  const [loginNames, setLoginNames] = useState<string[]>([]);
+  // null until the endpoints are known: both forms open by themselves only while there are none.
+  const [importOpen, setImportOpen] = useState<boolean | null>(null);
+  const [loginOpen, setLoginOpen] = useState<boolean | null>(null);
+  const handleProfilesChanged = useCallback((profiles: AuthProfileRecord[]) => {
+    const names = profiles.filter((p) => p.module_type === 'backend').map((p) => p.name);
+    setLoginNames(names);
+  }, []);
+
   const [selectedEndpoint, setSelectedEndpoint] = useState<DiscoveredEndpoint | null>(null);
-  const [loadingInit, setLoadingInit] = useState(true);
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const loadProjects = useCallback(async () => {
-    setLoadingInit(true);
-    try {
-      const list = await listProjects();
-      setProjects(list);
-      if (list.length > 0) {
-        setSelectedProjectId((prev) => prev ?? list[0].id);
-        setNetworkStartUrl((prev) => prev || list[0].base_url);
-        if (list[0].swagger_url) {
-          setSwaggerUrl((prev) => prev || list[0].swagger_url || '');
-        }
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load projects.');
-    } finally {
-      setLoadingInit(false);
-    }
-  }, []);
 
   const loadEndpoints = useCallback(async (projectId: number) => {
     try {
       const rows = await listDiscoveredEndpoints(projectId);
       setEndpoints(rows);
+      setLoginOpen((prev) => prev ?? rows.length === 0);
+      setImportOpen((prev) => prev ?? rows.length === 0);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load endpoints.');
     }
   }, []);
 
   useEffect(() => {
-    void loadProjects();
-  }, [loadProjects]);
+    void loadEndpoints(projectId);
+  }, [projectId, loadEndpoints]);
+
+  const capturing = activeJobs.some(
+    (j) => j.project_id === projectId && j.job_type === 'api_capture',
+  );
 
   useEffect(() => {
-    if (selectedProjectId !== null) {
-      const proj = projects.find((p) => p.id === selectedProjectId);
-      if (proj) {
-        setNetworkStartUrl(proj.base_url);
-        setSwaggerUrl(proj.swagger_url ?? '');
-      }
-      void loadEndpoints(selectedProjectId);
-    } else {
-      setEndpoints([]);
+    if (lastFinishedJob?.project_id !== projectId || lastFinishedJob.job_type !== 'api_capture') {
+      return;
     }
-  }, [selectedProjectId, projects, loadEndpoints]);
+    if (lastFinishedJob.status === 'failed') {
+      setError(lastFinishedJob.error_details ?? 'Network capture failed.');
+    } else if (
+      lastFinishedJob.status === 'completed' &&
+      lastFinishedJob.result_reference?.endpoints_discovered === 0
+    ) {
+      setError('No APIs were found. The pages that open without a login make no API calls.');
+    }
+    void loadEndpoints(projectId);
+  }, [lastFinishedJob, projectId, loadEndpoints]);
 
   const handleFileUpload = async (
     e: ChangeEvent<HTMLInputElement>,
@@ -125,7 +145,6 @@ export function BackendTestingPage() {
   };
 
   const handleOpenApiImport = async () => {
-    if (selectedProjectId === null) return;
     setError(null);
     if (!swaggerUrl.trim() && !specContent.trim()) {
       setError('Provide a Swagger/OpenAPI URL or paste/upload a JSON/YAML specification.');
@@ -134,7 +153,7 @@ export function BackendTestingPage() {
 
     setImporting(true);
     try {
-      const res = await importOpenApiSpec(selectedProjectId, {
+      const res = await importOpenApiSpec(projectId, {
         swagger_url: swaggerUrl.trim() || undefined,
         spec_content: specContent.trim() || undefined,
       });
@@ -143,7 +162,7 @@ export function BackendTestingPage() {
         message: `Discovered ${res.endpoints_discovered} endpoint(s).`,
         variant: 'success',
       });
-      await loadEndpoints(selectedProjectId);
+      await loadEndpoints(projectId);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'OpenAPI import failed.';
       setError(msg);
@@ -154,7 +173,6 @@ export function BackendTestingPage() {
   };
 
   const handlePostmanImport = async () => {
-    if (selectedProjectId === null) return;
     setError(null);
     if (!postmanContent.trim()) {
       setError('Paste or upload a Postman Collection v2.1 JSON.');
@@ -171,13 +189,13 @@ export function BackendTestingPage() {
 
     setImporting(true);
     try {
-      const res = await importPostmanCollection(selectedProjectId, parsed);
+      const res = await importPostmanCollection(projectId, parsed);
       showToast({
         title: 'Postman import complete',
         message: `Discovered ${res.endpoints_discovered} endpoint(s).`,
         variant: 'success',
       });
-      await loadEndpoints(selectedProjectId);
+      await loadEndpoints(projectId);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Postman import failed.';
       setError(msg);
@@ -188,22 +206,21 @@ export function BackendTestingPage() {
   };
 
   const handleNetworkCapture = async () => {
-    if (selectedProjectId === null) return;
     setError(null);
     setImporting(true);
     try {
-      const res = await captureBrowserNetwork(selectedProjectId, {
+      const job = await enqueueApiCaptureJob(projectId, {
         start_url: networkStartUrl.trim() || undefined,
         max_depth: 1,
         max_pages: 10,
         timeout_ms: 15000,
       });
+      trackJob(job);
       showToast({
-        title: 'Network capture complete',
-        message: `Captured ${res.endpoints_discovered} endpoint(s).`,
-        variant: 'success',
+        title: `API Capture Job #${job.id} queued`,
+        message: 'The capture runs in the background — you can navigate away safely.',
+        variant: 'info',
       });
-      await loadEndpoints(selectedProjectId);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Network capture failed.';
       setError(msg);
@@ -237,31 +254,26 @@ export function BackendTestingPage() {
     },
     {
       key: 'path',
-      header: 'Endpoint URL / Path',
+      header: 'Endpoint',
       render: (ep) => (
-        <div>
-          <div className="font-mono text-xs font-semibold text-slate-900">{ep.path}</div>
-          <div className="font-mono text-[11px] text-slate-500">{ep.full_url}</div>
+        <div title={ep.full_url}>
+          <div className="break-all font-mono text-xs font-semibold text-slate-900">{ep.path}</div>
+          {ep.summary && <div className="text-xs text-slate-500">{ep.summary}</div>}
         </div>
       ),
     },
     {
-      key: 'summary',
-      header: 'Summary',
-      render: (ep) => ep.summary ?? <span className="text-slate-400">—</span>,
-    },
-    {
       key: 'source',
       header: 'Source',
-      render: (ep) => <Badge tone="neutral">{ep.source}</Badge>,
+      render: (ep) => <span className="whitespace-nowrap text-xs text-slate-600">{SOURCE_NAMES[ep.source] ?? ep.source}</span>,
     },
     {
       key: 'auth',
-      header: 'Auth',
+      header: 'Access',
       render: (ep) => (
         <div className="flex items-center gap-1.5">
           <Badge tone={ep.auth_required ? 'amber' : 'green'}>
-            {ep.auth_required ? 'Auth Required' : 'Public'}
+            {ep.auth_required ? 'Needs login' : 'Public'}
           </Badge>
           {ep.is_destructive && <Badge tone="red">Destructive</Badge>}
         </div>
@@ -269,7 +281,7 @@ export function BackendTestingPage() {
     },
     {
       key: 'actions',
-      header: 'Details',
+      header: '',
       className: 'text-right',
       render: (ep) => (
         <Button
@@ -284,278 +296,264 @@ export function BackendTestingPage() {
     },
   ];
 
-  if (loadingInit) {
-    return <LoadingState title="Loading Backend API Discovery" />;
-  }
-
   return (
     <>
       <PageHeader
-        title="Backend API Discovery"
-        description="Import OpenAPI JSON/YAML specs, Postman collections, or capture browser XHR/fetch requests."
+        section
+        title="Login & APIs"
+        description="Save the API login, then import the API or let the browser find it."
         actions={
-          selectedProjectId !== null && (
+          <>
             <Button
               variant="secondary"
               size="sm"
               icon={<RefreshCw className="h-3.5 w-3.5" />}
-              onClick={() => void loadEndpoints(selectedProjectId)}
+              onClick={() => void loadEndpoints(projectId)}
               disabled={importing}
             >
               Reload Endpoints
             </Button>
-          )
+            {endpoints.length > 0 && (
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={<ArrowRight className="h-3.5 w-3.5" />}
+                onClick={() => navigate(testingPath('backend', 'test-cases', { projectId }))}
+              >
+                Next: Test Cases
+              </Button>
+            )}
+          </>
         }
       />
 
-      {projects.length === 0 ? (
-        <EmptyState
-          title="No projects available"
-          description="Create a project first in the Projects module before importing APIs."
-          icon={<Server className="h-5 w-5" />}
-        />
-      ) : (
-        <div className="space-y-6">
-          <Card>
-            <CardHeader
-              title="Import & Discovery Source"
-              description="Select a project and discovery method."
-              action={
-                <div className="w-60">
-                  <Select
-                    aria-label="Project"
-                    value={selectedProjectId ? String(selectedProjectId) : ''}
-                    onChange={(e) => setSelectedProjectId(Number(e.target.value))}
-                    options={projects.map((p) => ({
-                      value: String(p.id),
-                      label: `${p.name} (${p.environment_type})`,
-                    }))}
-                  />
-                </div>
-              }
+      <div className="space-y-5">
+        <CollapsibleCard
+          title="API login"
+          icon={<KeyRound className="h-4 w-4" />}
+          summary={
+            loginNames.length > 0
+              ? `Saved: ${loginNames.join(', ')}. Pick one in step 2 when you run API tests.`
+              : 'Needed only for endpoints behind a login. Stored encrypted. Pick it in step 2 when you run API tests.'
+          }
+          open={loginOpen ?? false}
+          onToggle={setLoginOpen}
+        >
+          <ProjectLogins
+            project={project}
+            modules={['backend']}
+            onProjectUpdated={onProjectUpdated}
+            onProfilesChanged={handleProfilesChanged}
+          />
+        </CollapsibleCard>
+
+        {error && <Notice tone="error">{error}</Notice>}
+
+        {activeJobs
+          .filter(
+            (j) =>
+              j.project_id === projectId &&
+              ['backend_test_generation', 'backend_execution', 'api_capture'].includes(j.job_type),
+          )
+          .map((job) => (
+            <JobProgress
+              key={job.id}
+              label={`${formatJobTypeLabel(job.job_type)} #${job.id} (${job.status})`}
+              percent={job.progress_percent}
+              step={job.current_step}
+              onCancel={() => void cancelJob(job.id)}
             />
-            <CardBody className="space-y-4">
-              {activeJobs
-                .filter(
-                  (j) =>
-                    j.project_id === selectedProjectId &&
-                    (j.job_type === 'backend_test_generation' || j.job_type === 'backend_execution'),
-                )
-                .map((job) => (
-                  <div
-                    key={job.id}
-                    className="rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs"
-                  >
-                    <div className="flex items-center justify-between gap-2 mb-1">
-                      <span className="font-semibold text-blue-900">
-                        {formatJobTypeLabel(job.job_type)} #{job.id} ({job.status}) —{' '}
-                        {job.progress_percent}%
-                      </span>
-                      <Button variant="secondary" size="sm" onClick={() => void cancelJob(job.id)}>
-                        Cancel
-                      </Button>
-                    </div>
-                    <p className="text-blue-700">{job.current_step ?? 'Running in Celery...'}</p>
-                  </div>
-                ))}
-              <div className="flex flex-wrap gap-2 border-b border-slate-100 pb-3">
-                <Button
-                  variant={importTab === 'openapi' ? 'primary' : 'secondary'}
-                  size="sm"
-                  onClick={() => setImportTab('openapi')}
-                >
-                  OpenAPI JSON / YAML
-                </Button>
-                <Button
-                  variant={importTab === 'postman' ? 'primary' : 'secondary'}
-                  size="sm"
-                  onClick={() => setImportTab('postman')}
-                >
-                  Postman Collection
-                </Button>
-                <Button
-                  variant={importTab === 'network' ? 'primary' : 'secondary'}
-                  size="sm"
-                  icon={<Globe className="h-3.5 w-3.5" />}
-                  onClick={() => setImportTab('network')}
-                >
-                  Browser Network Capture
-                </Button>
-              </div>
+          ))}
 
-              {error && (
-                <div
-                  role="alert"
-                  className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700"
-                >
-                  {error}
-                </div>
-              )}
+        <CollapsibleCard
+          title="Add endpoints"
+          icon={<FileUp className="h-4 w-4" />}
+          summary="From an OpenAPI file, a Postman collection, or by watching the website in the browser."
+          open={importOpen ?? false}
+          onToggle={setImportOpen}
+        >
+          <div className="space-y-4">
+            <ChoiceTabs
+              label="Source of the endpoints"
+              value={importTab}
+              onChange={setImportTab}
+              options={[
+                { value: 'openapi', label: 'OpenAPI JSON / YAML' },
+                { value: 'postman', label: 'Postman Collection' },
+                { value: 'network', label: 'Browser Network Capture' },
+              ]}
+            />
 
-              {importTab === 'openapi' && (
-                <div className="space-y-3">
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 items-end">
-                    <Input
-                      label="Swagger / OpenAPI URL (Optional)"
-                      placeholder="https://api.example.com/openapi.json"
-                      value={swaggerUrl}
-                      onChange={(e) => setSwaggerUrl(e.target.value)}
-                      disabled={importing}
-                    />
-                    <label className="flex flex-col gap-1.5 text-xs font-medium text-slate-700">
-                      <span>Upload OpenAPI JSON/YAML File</span>
-                      <input
-                        type="file"
-                        accept=".json,.yaml,.yml"
-                        onChange={(e) => void handleFileUpload(e, 'openapi')}
-                        className="text-xs text-slate-600 file:mr-3 file:rounded-lg file:border file:border-slate-300 file:bg-white file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-slate-700 hover:file:bg-slate-50"
-                      />
-                    </label>
-                  </div>
-                  <Textarea
-                    label="OpenAPI JSON or YAML Specification"
-                    rows={5}
-                    placeholder="Paste OpenAPI 3.x or Swagger 2.0 JSON/YAML..."
-                    value={specContent}
-                    onChange={(e) => setSpecContent(e.target.value)}
+            {importTab === 'openapi' && (
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 items-end">
+                  <Input
+                    label="Swagger / OpenAPI URL (Optional)"
+                    placeholder="https://api.example.com/openapi.json"
+                    value={swaggerUrl}
+                    onChange={(e) => setSwaggerUrl(e.target.value)}
                     disabled={importing}
-                    className="font-mono text-xs"
                   />
-                  <div className="flex justify-end">
-                    <Button
-                      loading={importing}
-                      icon={<FileUp className="h-4 w-4" />}
-                      onClick={() => void handleOpenApiImport()}
-                    >
-                      Import OpenAPI
-                    </Button>
-                  </div>
-                </div>
-              )}
-
-              {importTab === 'postman' && (
-                <div className="space-y-3">
                   <label className="flex flex-col gap-1.5 text-xs font-medium text-slate-700">
-                    <span>Upload Postman Collection (.json)</span>
+                    <span>Upload OpenAPI JSON/YAML File</span>
                     <input
                       type="file"
-                      accept=".json"
-                      onChange={(e) => void handleFileUpload(e, 'postman')}
+                      accept=".json,.yaml,.yml"
+                      onChange={(e) => void handleFileUpload(e, 'openapi')}
                       className="text-xs text-slate-600 file:mr-3 file:rounded-lg file:border file:border-slate-300 file:bg-white file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-slate-700 hover:file:bg-slate-50"
                     />
                   </label>
-                  <Textarea
-                    label="Postman Collection v2.1 JSON"
-                    rows={5}
-                    placeholder='{"info": {...}, "item": [...]}'
-                    value={postmanContent}
-                    onChange={(e) => setPostmanContent(e.target.value)}
-                    disabled={importing}
-                    className="font-mono text-xs"
-                  />
-                  <div className="flex justify-end">
-                    <Button
-                      loading={importing}
-                      icon={<FileUp className="h-4 w-4" />}
-                      onClick={() => void handlePostmanImport()}
-                    >
-                      Import Postman Collection
-                    </Button>
-                  </div>
                 </div>
-              )}
-
-              {importTab === 'network' && (
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-                  <div className="flex-1">
-                    <Input
-                      label="Target Start URL"
-                      placeholder="https://example.com"
-                      value={networkStartUrl}
-                      onChange={(e) => setNetworkStartUrl(e.target.value)}
-                      disabled={importing}
-                    />
-                  </div>
+                <Textarea
+                  label="OpenAPI JSON or YAML Specification"
+                  rows={5}
+                  placeholder="Paste OpenAPI 3.x or Swagger 2.0 JSON/YAML..."
+                  value={specContent}
+                  onChange={(e) => setSpecContent(e.target.value)}
+                  disabled={importing}
+                  className="font-mono text-xs"
+                />
+                <div className="flex justify-end">
                   <Button
                     loading={importing}
-                    icon={<Globe className="h-4 w-4" />}
-                    onClick={() => void handleNetworkCapture()}
+                    icon={<FileUp className="h-4 w-4" />}
+                    onClick={() => void handleOpenApiImport()}
                   >
-                    Capture Network APIs
+                    Import OpenAPI
                   </Button>
                 </div>
-              )}
-            </CardBody>
-          </Card>
+              </div>
+            )}
 
-          <Card>
-            <CardHeader
-              title={`Discovered Endpoints (${filteredEndpoints.length})`}
-              description="Search and filter API endpoints stored in MySQL."
-            />
-            <CardBody className="space-y-4">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-                <div className="relative">
-                  <Input
-                    aria-label="Search endpoints"
-                    placeholder="Search path or summary..."
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    className="pl-9"
+            {importTab === 'postman' && (
+              <div className="space-y-3">
+                <label className="flex flex-col gap-1.5 text-xs font-medium text-slate-700">
+                  <span>Upload Postman Collection (.json)</span>
+                  <input
+                    type="file"
+                    accept=".json"
+                    onChange={(e) => void handleFileUpload(e, 'postman')}
+                    className="text-xs text-slate-600 file:mr-3 file:rounded-lg file:border file:border-slate-300 file:bg-white file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-slate-700 hover:file:bg-slate-50"
                   />
-                  <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                </label>
+                <Textarea
+                  label="Postman Collection v2.1 JSON"
+                  rows={5}
+                  placeholder='{"info": {...}, "item": [...]}'
+                  value={postmanContent}
+                  onChange={(e) => setPostmanContent(e.target.value)}
+                  disabled={importing}
+                  className="font-mono text-xs"
+                />
+                <div className="flex justify-end">
+                  <Button
+                    loading={importing}
+                    icon={<FileUp className="h-4 w-4" />}
+                    onClick={() => void handlePostmanImport()}
+                  >
+                    Import Postman Collection
+                  </Button>
                 </div>
+              </div>
+            )}
 
-                <Select
-                  aria-label="Filter by HTTP method"
-                  value={methodFilter}
-                  onChange={(e) => setMethodFilter(e.target.value)}
-                  options={[
-                    { value: '', label: 'All Methods' },
-                    { value: 'GET', label: 'GET' },
-                    { value: 'POST', label: 'POST' },
-                    { value: 'PUT', label: 'PUT' },
-                    { value: 'PATCH', label: 'PATCH' },
-                    { value: 'DELETE', label: 'DELETE' },
-                  ]}
-                />
+            {importTab === 'network' && (
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                <div className="flex-1">
+                  <Input
+                    label="Target Start URL"
+                    placeholder="https://example.com"
+                    value={networkStartUrl}
+                    onChange={(e) => setNetworkStartUrl(e.target.value)}
+                    disabled={importing}
+                  />
+                </div>
+                <Button
+                  loading={importing || capturing}
+                  icon={<Globe className="h-4 w-4" />}
+                  onClick={() => void handleNetworkCapture()}
+                >
+                  {capturing ? 'Capturing...' : 'Capture Network APIs'}
+                </Button>
+              </div>
+            )}
+          </div>
+        </CollapsibleCard>
 
-                <Select
-                  aria-label="Filter by source"
-                  value={sourceFilter}
-                  onChange={(e) => setSourceFilter(e.target.value)}
-                  options={[
-                    { value: '', label: 'All Sources' },
-                    { value: 'openapi', label: 'OpenAPI' },
-                    { value: 'postman', label: 'Postman' },
-                    { value: 'browser_network', label: 'Browser Network' },
-                    { value: 'manual', label: 'Manual' },
-                  ]}
+        <Card>
+          <CardHeader
+            title={`Discovered Endpoints (${filteredEndpoints.length})`}
+            description="Tests are written for these endpoints in step 2."
+          />
+          <CardBody className="space-y-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+              <div className="relative">
+                <Input
+                  aria-label="Search endpoints"
+                  placeholder="Search path or summary..."
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  className="pl-9"
                 />
-
-                <Select
-                  aria-label="Filter by auth"
-                  value={authFilter}
-                  onChange={(e) => setAuthFilter(e.target.value)}
-                  options={[
-                    { value: '', label: 'All Auth States' },
-                    { value: 'required', label: 'Auth Required' },
-                    { value: 'public', label: 'Public' },
-                  ]}
-                />
+                <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
               </div>
 
-              <DataTable
-                columns={columns}
-                data={filteredEndpoints}
-                rowKey={(ep) => ep.id}
-                emptyTitle="No discovered endpoints yet"
-                emptyDescription="Import an OpenAPI spec, Postman collection, or run browser network capture."
+              <Select
+                aria-label="Filter by HTTP method"
+                value={methodFilter}
+                onChange={(e) => setMethodFilter(e.target.value)}
+                options={[
+                  { value: '', label: 'All Methods' },
+                  { value: 'GET', label: 'GET' },
+                  { value: 'POST', label: 'POST' },
+                  { value: 'PUT', label: 'PUT' },
+                  { value: 'PATCH', label: 'PATCH' },
+                  { value: 'DELETE', label: 'DELETE' },
+                ]}
               />
-            </CardBody>
-          </Card>
-        </div>
-      )}
+
+              <Select
+                aria-label="Filter by source"
+                value={sourceFilter}
+                onChange={(e) => setSourceFilter(e.target.value)}
+                options={[
+                  { value: '', label: 'All Sources' },
+                  { value: 'openapi', label: 'OpenAPI' },
+                  { value: 'postman', label: 'Postman' },
+                  { value: 'browser_network', label: 'Browser Network' },
+                  { value: 'manual', label: 'Manual' },
+                ]}
+              />
+
+              <Select
+                aria-label="Filter by auth"
+                value={authFilter}
+                onChange={(e) => setAuthFilter(e.target.value)}
+                options={[
+                  { value: '', label: 'Public and login' },
+                  { value: 'required', label: 'Needs login' },
+                  { value: 'public', label: 'Public' },
+                ]}
+              />
+            </div>
+
+            <DataTable
+              columns={columns}
+              data={showAll ? filteredEndpoints : filteredEndpoints.slice(0, FIRST_ROWS)}
+              rowKey={(ep) => ep.id}
+              emptyTitle="No discovered endpoints yet"
+              emptyDescription="Import an OpenAPI spec, Postman collection, or run browser network capture."
+            />
+            {filteredEndpoints.length > FIRST_ROWS && (
+              <div className="text-center">
+                <Button variant="secondary" size="sm" onClick={() => setShowAll(!showAll)}>
+                  {showAll ? 'Show fewer' : `Show all ${filteredEndpoints.length} endpoints`}
+                </Button>
+              </div>
+            )}
+          </CardBody>
+        </Card>
+      </div>
 
       <Modal
         open={Boolean(selectedEndpoint)}
@@ -574,7 +572,7 @@ export function BackendTestingPage() {
               <Badge tone={methodTone(selectedEndpoint.method)}>{selectedEndpoint.method}</Badge>
               <Badge tone="neutral">{selectedEndpoint.source}</Badge>
               <Badge tone={selectedEndpoint.auth_required ? 'amber' : 'green'}>
-                {selectedEndpoint.auth_required ? 'Auth Required' : 'Public'}
+                {selectedEndpoint.auth_required ? 'Needs login' : 'Public'}
               </Badge>
               {selectedEndpoint.is_destructive && <Badge tone="red">Destructive</Badge>}
             </div>

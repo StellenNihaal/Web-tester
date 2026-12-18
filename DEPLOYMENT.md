@@ -12,6 +12,7 @@
      ```
    - `SECRET_KEY` — strong random 64-character secret
    - `GEMINI_API_KEY` — Google Gemini API key
+   - `OPENROUTER_API_KEY` (optional) — second AI service, asked only when Gemini fails or its limit is reached. `OPENROUTER_MODEL` chooses the model. The same prompts (addresses, titles and forms of the crawled pages, never passwords) then go to OpenRouter; models that end in `:free` may keep them for training. Knowledge search (RAG) always needs the Gemini key
    - `DATABASE_URL` — MySQL connection string (`mysql+pymysql://user:pass@host:3306/web_tester`)
 
 ---
@@ -51,16 +52,47 @@ docker compose exec backend alembic upgrade head
   ```
 - **Run FastAPI Backend**:
   ```powershell
-  cd backend; ..\.venv\Scripts\fastapi.exe dev app/main.py
+  cd backend; ..\.venv\Scripts\python.exe ..\scripts\dev_reload.py api --port 8000
   ```
 - **Run Celery Worker (Windows)**:
   ```powershell
-  cd backend; ..\.venv\Scripts\celery.exe -A app.workers.celery_app worker --pool=solo -l info
+  cd backend; ..\.venv\Scripts\python.exe ..\scripts\dev_reload.py worker
   ```
+  `dev_reload.py` restarts the API or worker by itself when code in `backend/app` changes. It first checks that the new
+  code loads (otherwise the old version keeps running) and waits for running jobs and requests to finish. Changed
+  settings, new packages and new migrations still need a manual step.
 - **Run React Dashboard**:
   ```powershell
   cd frontend\dashboard; npm run dev
   ```
+- **Open the Dashboard to the Local Network (by IP)**:
+  ```powershell
+  cd frontend\dashboard; npx vite --host 0.0.0.0 --port 4173 --strictPort
+  ```
+  This is the development server: changes appear in open browsers without a rebuild.
+  Other devices open `http://<this-pc-ip>:4173`. Only the dashboard port is exposed: it forwards `/api` to the API on
+  `127.0.0.1:8000` (override with `API_PROXY_TARGET`), so keep the API, MySQL and Redis private. Traffic is plain HTTP
+  and registration is open, so use this only on a trusted network; use the Nginx/TLS setup in sections 2-3 for anything public.
+
+### Running the backend tests
+
+```powershell
+cd backend; . "$env:USERPROFILE\webtester\Use-WebTester.ps1" test; ..\.venv\Scripts\python.exe -m pytest
+```
+The tests can only use the database `web_tester_test`. `tests/db_guard.py` checks every MySQL connection and statement, also
+in the programs that tests start, and the suite does not start when it is configured for another database. Do not run pytest
+with `--noconftest`: that is the one option that leaves the guard out. One test runs Alembic commands against
+`web_tester_test`; leave it out with `--deselect` if the schema must not be touched:
+`tests/test_auto_signup_batch_service.py::test_migration_downgrade_refuses_history_deletion_and_legacy_null_compatibility`.
+
+### Testing the job pipeline
+
+`tests/test_chunk11_9_celery_redis_integration.py` starts its own Redis (on a free port), API and Celery worker as separate
+processes and runs jobs through them against a local website. It needs `web_tester_test` and a `redis-server` program (found on
+`PATH`, under `~/webtester/redis`, or through `WEBTESTER_REDIS_SERVER`); without one it is skipped. A running app is not touched.
+```powershell
+cd backend; . "$env:USERPROFILE\webtester\Use-WebTester.ps1" test; ..\.venv\Scripts\python.exe -m pytest tests\test_chunk11_9_celery_redis_integration.py
+```
 
 ---
 
@@ -79,7 +111,14 @@ Get-Content .\backups\web_tester_YYYYMMDD_HHMMSS.sql | C:\xampp\mysql\bin\mysql.
 
 ## 6. Known Limitations
 
-1. **Authentication Header**: Project-level access control currently resolves users via `X-User-Email` (with local dev fallback when `APP_ENV != "production"`). Full JWT/session login for platform users should be layered on top before multi-tenant public exposure.
-2. **CAPTCHA / MFA**: Automated discovery and login intentionally stop when CAPTCHA, OTP, or third-party MFA challenges are detected.
-3. **Windows Celery Pool**: Local Windows development requires `--pool=solo` for Celery; Linux Docker containers use standard concurrency pools.
+1. **Accounts**: Every request needs a session from `POST /api/v1/auth/login`, in every `APP_ENV`. Anyone who can reach the dashboard can still create an account, which sees only its own projects. Set `SECRET_KEY`; without it, everyone is signed out when the API restarts.
+2. **CAPTCHA / MFA**: Automated discovery and login intentionally stop when CAPTCHA, OTP, or third-party MFA challenges are detected. On a local installation with a screen, use **Log in by hand** next to the saved login.
+3. **Windows Celery Pool**: Local Windows development requires `--pool=solo` for Celery; Linux Docker containers use standard concurrency pools. The solo pool runs one job at a time and does not enforce Celery's time limits (`MAX_EXECUTION_DURATION_S`).
 4. **External Gemini API**: Requires a valid `GEMINI_API_KEY` in `.env` for live LLM test generation and AI bug explanations (deterministic fallback is used for explanations when unset).
+
+## QA knowledge (RAG)
+
+With `RAG_ENABLED=True`, test generation looks up QA knowledge for each group of pages. It needs Qdrant at `QDRANT_URL` and knowledge to find; without them tests are still generated, without knowledge. Load it from `backend`, with the app's settings in the environment:
+
+- Built-in QA knowledge: `python ../scripts/load_qa_knowledge.py`
+- A tester's Excel sheet: `python ../scripts/load_qa_knowledge.py --sheet "C:/path/tests.xlsx"`. Each sheet needs a header row with a title column (Feature, Scenario, Test Case...) and an Expected Result column. Its cases show the AI, for every project, how test cases are written. Add `--site example.com` to use them only for projects on that domain and its subdomains. Load a changed file again under the same name to replace the earlier version.

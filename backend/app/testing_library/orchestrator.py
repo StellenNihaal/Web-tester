@@ -8,9 +8,10 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
-from app.models.discovery import DiscoveredEndpoint, DiscoveredPage
+from app.models.discovery import DiscoveredEndpoint
+from app.services.crawl_batches import pages_of_batch
 from app.models.project import Project
-from app.security.redaction import redact_sensitive_data, redact_url
+from app.security.redaction import redact_request_definition, redact_sensitive_data, redact_url
 from app.security.target_validation import validate_target_url
 from app.testing_library.capabilities.login_testing import _extract_auth_observations
 from app.testing_library.capabilities.security_testing import _extract_security_observations
@@ -136,6 +137,17 @@ def _normalize_id(raw_id: str, fallback_prefix: str, idx: int) -> str:
     if not cleaned or not cleaned[0].isalpha():
         cleaned = f"{fallback_prefix}-{idx:03d}"
     return cleaned[:64]
+
+
+def _redact_raw_scenarios(scenarios: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Redact raw scenarios, keeping API requests and assertions executable: the bridge stores them."""
+    return [
+        {
+            k: redact_request_definition(v) if k in ("request", "assertions") else redact_sensitive_data({k: v})[k]
+            for k, v in raw.items()
+        }
+        for raw in scenarios
+    ]
 
 
 def _functional_case_from_auto_signup(
@@ -268,12 +280,7 @@ class CapabilityOrchestrator:
         raw_endpoints = list(req.options.get("endpoints") or [])
 
         if not raw_pages and self.db is not None:
-            raw_pages = (
-                self.db.query(DiscoveredPage)
-                .filter(DiscoveredPage.project_id == req.project_id)
-                .order_by(DiscoveredPage.id.asc())
-                .all()
-            )
+            raw_pages = pages_of_batch(self.db, req.project_id)
         if not raw_endpoints and self.db is not None:
             raw_endpoints = (
                 self.db.query(DiscoveredEndpoint)
@@ -546,7 +553,7 @@ class CapabilityOrchestrator:
                         approval_required=True,
                         requires_destructive_confirmation=any(c.is_destructive for c in norm_cases),
                         functional_cases=norm_cases,
-                        raw_scenarios=redact_sensitive_data(valid_raw),
+                        raw_scenarios=_redact_raw_scenarios(valid_raw),
                         validation_errors=list(val_res.errors),
                         warnings=list(gen_res.warnings) + list(val_res.warnings),
                         rag_used=gen_res.rag_used,

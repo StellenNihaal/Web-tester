@@ -2,6 +2,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app.automation.api_scenario import ApiScenarioError, compile_api_scenario
 from app.database.base import utc_now
 from app.models.reporting import AuditLog
 from app.models.test_case import TestCase
@@ -28,6 +29,17 @@ def _validate_structured_definition(module_type: str, definition: dict[str, Any]
     elif module_type == "backend":
         req = definition.get("request")
         assertions = definition.get("assertions")
+        if not req and (definition.get("steps") or definition.get("functional_scenario")):
+            # Several ordered calls, or a row saved before `request` was written: every call is checked.
+            try:
+                scenario = compile_api_scenario(definition)
+            except ApiScenarioError as exc:
+                raise TestValidationError(f"Backend test case cannot be executed as written: {exc}") from exc
+            if not scenario.calls[-1].assertions.get("expected_status_codes"):
+                raise TestValidationError("Backend test case must state the expected HTTP status of its last request.")
+            for call in scenario.calls:
+                BackendRequestSpec.model_validate(call.request)
+            return
         if not isinstance(req, dict) or not isinstance(assertions, dict):
             raise TestValidationError("Backend test case must include 'request' and 'assertions'.")
         BackendRequestSpec.model_validate(req)

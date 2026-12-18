@@ -16,6 +16,7 @@ from app.models.job import BackgroundJob
 from app.models.project import Project
 from app.models.test_case import TestCase
 from app.models.user import User
+from app.security.access_control import SESSION_COOKIE_NAME, create_session_token
 from app.schemas.project import ProjectUpdate
 from app.security.execution_policy import ExecutionPolicyError, enforce_verified_target
 from app.security.target_validation import TargetValidationError, validate_target_url
@@ -100,7 +101,7 @@ def make_project(db):
 
 
 def _headers(db, project: Project) -> dict[str, str]:
-    return {"X-User-Email": db.get(User, project.owner_id).email}
+    return {"Cookie": f"{SESSION_COOKIE_NAME}={create_session_token(db.get(User, project.owner_id))}"}
 
 
 def _persisted(project_id: int) -> SimpleNamespace:
@@ -268,7 +269,7 @@ def test_unverified_project_is_rejected(db, make_project):
 
 def test_missing_or_invalid_sessions_fail_closed(make_project):
     project = make_project()
-    broken = create_engine("mysql+pymysql://nobody:x@127.0.0.1:1/none")
+    broken = create_engine("mysql+pymysql://nobody:x@127.0.0.1:1/web_tester_test")  # nothing listens there
     for bad in [
         None, object(), MagicMock(), MagicMock(spec=Session), Session(), Session(bind=broken),
     ]:

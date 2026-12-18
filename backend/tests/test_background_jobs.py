@@ -170,7 +170,7 @@ def test_background_jobs_enqueue_dedup_progress_result_cancel_and_auth(
         # 4. Cancel job
         fe_job2 = client.post(
             f"/api/v1/projects/{project_id}/jobs/generate-frontend",
-            json={"max_cases": 2, "focus": "cancel test"},
+            json={"max_cases": 2, "focus": "Focus on routes: " + ", ".join(f"/settings/page-{n}" for n in range(100))},
         )
         assert fe_job2.status_code == 202
         cancel_resp = client.post(f"/api/v1/jobs/{fe_job2.json()['id']}/cancel")

@@ -54,7 +54,7 @@ Web tester/
 │   ├── frontend-testing/    # Frontend discovery & execution views
 │   ├── backend-testing/     # API discovery, OpenAPI/Postman import & execution views
 │   ├── authentication/      # Auth profile management (frontend & backend)
-│   ├── test-cases/          # Review, edit, approve/reject, batch approval UI
+│   ├── test-cases/          # Review, edit, reject, execute (the click approves the ticked tests)
 │   ├── execution/           # Live/polled test run status & logs
 │   └── reports/             # Bug reports, screenshots, videos, trace viewer links
 │
@@ -68,7 +68,8 @@ Web tester/
 │   │   │   ├── frontend_tests.py
 │   │   │   ├── backend_tests.py
 │   │   │   ├── authentication.py
-│   │   │   └── reports.py
+│   │   │   ├── reports.py
+│   │   │   └── seo.py
 │   │   │
 │   │   ├── services/        # Business logic & orchestration
 │   │   │   ├── website_analyzer.py
@@ -76,7 +77,8 @@ Web tester/
 │   │   │   ├── api_discovery.py
 │   │   │   ├── test_generator.py
 │   │   │   ├── test_validator.py
-│   │   │   └── report_generator.py
+│   │   │   ├── report_generator.py
+│   │   │   └── seo_checker.py, seo_rules.py, seo_export.py
 │   │   │
 │   │   ├── automation/      # Playwright & HTTP execution primitives
 │   │   │   ├── browser_engine.py
@@ -123,9 +125,12 @@ Web tester/
 6. **Authentication Manager (`automation/auth_manager.py` + `security/credential_vault.py`)**: Decrypts credentials only in-memory inside the worker/executor right before use, performs form login or injects headers/tokens/cookies, and saves isolated `storage_state` files under protected paths.
 7. **Execution Engines (`automation/frontend_executor.py`, `automation/api_executor.py`)**:
    - **Frontend Executor**: Verifies `approval_status == "approved"`, runs Playwright steps in an isolated context with tracing/video/console/network listeners enabled.
+   - **Step watcher (`automation/step_review.py`)**: fixed rules, no AI. A field must keep what was typed and a click must change something; otherwise the step gets a note. After a step that did not work, the remaining approved steps still run when they can: the next element is there, the page was not left by accident, and nothing that deletes or pays would follow. At most 3 such problems; the first one is the reason in the report. Closing a pop-up that did not come, or looking around (hover, scroll), only gives `PASSED_WITH_WARNINGS`.
+   - **Result review (`services/result_review.py`)**: after each browser test the AI compares the goal of the test with what each step did and what the website said (`AI_RESULT_REVIEW`, one request per test). It only gives an opinion (`yes`, `no`, `unsure`), which counts only when the words it quotes were on the page. `no` turns a pass into a pass with warnings; `yes` turns a wrong-words check into inconclusive instead of a bug, and a missed action into a pass with warnings when every check passed. It never gives a clean pass, never reports a bug, and never adds or runs a step. Without an answer the result stays as it is.
    - **Backend Executor**: Verifies `approval_status == "approved"`, executes HTTP calls via Playwright `APIRequestContext` with timeouts, rate limits, and destructive-operation guards.
 8. **Evidence Manager (`automation/evidence_collector.py`)**: Saves screenshots, `.webm` recordings, `.zip` Playwright traces, and redacted console/network logs to `storage/` and registers paths in MySQL.
 9. **Reporting Engine (`services/report_generator.py`)**: Aggregates `test_results` and `evidence_artifacts` into structured `bug_reports` with severity classification and exportable formats (JSON/HTML/Markdown).
+10. **SEO Check (`services/seo_checker.py`, `services/seo_rules.py`, `services/seo_export.py`)**: Opens the public pages of one crawl batch in a phone-sized browser without a login, reads them, `robots.txt`, the sitemap and the links, and saves an `seo_reports` row. `seo_rules.py` is plain Python without browser or AI and alone decides what is a problem and how the score is counted. The AI can only add suggested titles and descriptions. The module shares crawl batches with Frontend Testing and nothing else: no test cases, runs or bug reports.
 
 ---
 

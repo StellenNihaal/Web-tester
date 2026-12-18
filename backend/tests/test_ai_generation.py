@@ -44,6 +44,28 @@ def _sample_endpoint() -> DiscoveredEndpoint:
     )
 
 
+def test_generated_cases_that_cannot_run_are_discarded(caplog) -> None:
+    def case(case_id: str, title_check: dict) -> dict:
+        return {
+            "test_case_id": case_id,
+            "title": "Login page title",
+            "description": "Checks the page title",
+            "category": "navigation",
+            "priority": "P1",
+            "severity": "medium",
+            "target_route": "/login",
+            "steps": [{"action": "navigate", "url": "/login"}, {"action": "assert_title", **title_check}],
+            "expected_result": "Title is shown",
+        }
+
+    broken, good = case("FE-001", {}), case("FE-002", {"expected_text": "Login"})
+    kept = validate_frontend_generation({"test_cases": [broken, good]}, [_sample_page()])
+    assert [c.test_case_id for c in kept] == ["FE-002"]
+    assert "FE-001" in caplog.text and "no expected text" in caplog.text
+    with pytest.raises(TestValidationError, match="FE-001.*no expected text"):
+        validate_frontend_generation({"test_cases": [broken]}, [_sample_page()])
+
+
 def test_validator_rejects_code_injection_and_unsupported_actions() -> None:
     malicious_frontend = {
         "test_cases": [
@@ -296,6 +318,42 @@ def test_ai_generation_end_to_end_persists_pending_tests_without_secrets_or_exec
         client.delete(f"/api/v1/projects/{project_id}")
 
 
+def test_prompt_lists_the_form_fields_that_the_crawler_saved() -> None:
+    """The crawler saves `fields`. When they were dropped, the AI could only click the submit button."""
+    from app.services.prompt_templates import _compact_interactive_elements
+
+    def field(name: str, **extra) -> dict:
+        return {"tag": "input", "type": "text", "name": name, "id": None, "required": False, "visible": True,
+                "locators": [], **extra}
+
+    form = {
+        "id": None,
+        "method": "get",
+        "fields": [
+            field("email", id="_R_6slfivb_", type="email", required=True, label="Work email"),
+            field("phone", id="phone-number"),
+            field("csrf", type="hidden", visible=False),
+            field("nickname", visible=False),
+            field("plan", tag="select", type="select", options=[{"value": "1", "text": "Free"}]),
+        ],
+    }
+    (compacted,) = _compact_interactive_elements({"forms": [form]})["forms"]
+    by_name = {f["name"]: f for f in compacted["inputs"]}
+    assert list(by_name) == ["email", "phone", "nickname", "plan"], "hidden inputs cannot be filled"
+    assert by_name["email"] == {
+        "selector": 'input[name="email"]', "tag": "input", "type": "email", "name": "email",
+        "label": "Work email", "required": True,
+    }, "a generated id is not a stable selector"
+    assert by_name["phone"]["selector"] == "#phone-number"
+    assert by_name["nickname"]["visible"] is False
+    assert by_name["plan"]["options"] == ["Free"]
+
+    many = {"id": "contact", "fields": [field(f"f{i}", required=i >= 18) for i in range(20)]}
+    (compacted,) = _compact_interactive_elements({"forms": [many]})["forms"]
+    assert len(compacted["inputs"]) == 15
+    assert {"#contact input[name=\"f18\"]", "#contact input[name=\"f19\"]"} <= {f["selector"] for f in compacted["inputs"]}
+
+
 def test_compact_interactive_elements_caps_and_deduplicates_buttons() -> None:
     from app.services.prompt_templates import _compact_interactive_elements
 
@@ -312,8 +370,8 @@ def test_compact_interactive_elements_caps_and_deduplicates_buttons() -> None:
     assert len(compacted["meta_description"]) == 160
     assert len(compacted["forms"]) == 3
     assert len(compacted["forms"][0]["inputs"]) == 8
-    assert len(compacted["standalone_inputs"]) == 8
-    assert len(compacted["buttons"]) == 8
+    assert len(compacted["standalone_inputs"]) == 20
+    assert len(compacted["buttons"]) == 20
 
 
 def test_frontend_generation_surfaces_gemini_429_as_429(

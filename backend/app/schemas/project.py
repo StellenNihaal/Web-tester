@@ -1,7 +1,14 @@
 from datetime import datetime
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
+
+# Kept to a plain pattern: pydantic's EmailStr needs an extra package and rejects some test domains.
+_EMAIL_PATTERN = r"^[^@\s\x00-\x1f<>\"']+@[^@\s\x00-\x1f<>\"']+\.[^@\s\x00-\x1f<>\"']+$"
+SignupEmail = Annotated[
+    Optional[Annotated[str, Field(max_length=254, pattern=_EMAIL_PATTERN)]],
+    BeforeValidator(lambda v: (v.strip() or None) if isinstance(v, str) else v),
+]
 
 
 class ProjectCreate(BaseModel):
@@ -11,6 +18,7 @@ class ProjectCreate(BaseModel):
     swagger_url: Optional[str] = Field(default=None, max_length=512)
     allowed_domains: Optional[list[str]] = None
     environment_type: Literal["staging", "qa", "sandbox", "production"] = "staging"
+    signup_email: SignupEmail = None
 
 
 class ProjectUpdate(BaseModel):
@@ -20,6 +28,7 @@ class ProjectUpdate(BaseModel):
     swagger_url: Optional[str] = Field(default=None, max_length=512)
     allowed_domains: Optional[list[str]] = None
     environment_type: Optional[Literal["staging", "qa", "sandbox", "production"]] = None
+    signup_email: SignupEmail = None
 
 
 class ProjectResponse(BaseModel):
@@ -32,6 +41,7 @@ class ProjectResponse(BaseModel):
     allowed_domains: list[str]
     environment_type: str
     target_verified: bool
+    signup_email: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 

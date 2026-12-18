@@ -2,6 +2,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from rank_bm25 import BM25Okapi
 
 from app.database.session import SessionLocal
 from app.models.project import Project
@@ -83,6 +84,23 @@ class FakeDeterministicEmbedder:
         return [self._vec(t) for t in texts]
 
 
+class _OnlyNewKnowledge(BM25IndexManager):
+    """The database may already hold knowledge for the app itself; this test looks only at what it adds."""
+
+    def __init__(self, db, index_path: Path) -> None:
+        super().__init__(index_path=index_path)
+        self._existing = {chunk_id for (chunk_id,) in db.query(RAGChunk.id)}
+
+    def rebuild_from_db(self, db) -> int:
+        super().rebuild_from_db(db)
+        new = [(c, t) for c, t in zip(self.chunk_ids, self.tokenized_corpus) if c not in self._existing]
+        self.chunk_ids = [c for c, _ in new]
+        self.tokenized_corpus = [t for _, t in new]
+        self._bm25 = BM25Okapi(self.tokenized_corpus) if new else None
+        self._save_snapshot()
+        return len(new)
+
+
 def test_hybrid_retrieval_rrf_metadata_fallback_logging_and_security(tmp_path: Path) -> None:
     """Comprehensive mocked-Qdrant/embedder + real MySQL/BM25 tests for RAG Chunk 4."""
     db = SessionLocal()
@@ -104,7 +122,7 @@ def test_hybrid_retrieval_rrf_metadata_fallback_logging_and_security(tmp_path: P
 
         q_client = FakeHybridQdrantClient()
         q_store = QdrantStore(client=q_client, vector_size=4)
-        bm25 = BM25IndexManager(index_path=tmp_path / "bm25.json")
+        bm25 = _OnlyNewKnowledge(db, tmp_path / "bm25.json")
         embedder = FakeDeterministicEmbedder()
         ing = RAGIngestionService(db, gemini_client=embedder, qdrant_store=q_store, bm25_manager=bm25)  # type: ignore[arg-type]
 

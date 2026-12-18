@@ -2,17 +2,20 @@ import hashlib
 import logging
 import time
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.models.project import Project
 from app.models.rag import RAGChunk, RAGDocument, RAGRetrievalLog
 from app.schemas.rag import RAGRetrievalFilters, RAGRetrievalResult, RetrievedKnowledgeChunk
 from app.security.rag_validator import RAGSecurityError, format_untrusted_retrieved_chunk
 from app.security.redaction import redact_sensitive_data
 from app.services.rag_bm25 import BM25IndexManager, tokenize_for_bm25
 from app.services.rag_qdrant import QdrantStore
+from app.services.rag_test_sheets import SITE_TAG_PREFIX
 from app.services.test_generator import GeminiClient
 
 logger = logging.getLogger(__name__)
@@ -60,6 +63,25 @@ class RAGRetrievalService:
         self.scope_weight = float(scope_weight if scope_weight is not None else settings.RAG_SCOPE_WEIGHT)
         self.category_weight = float(category_weight if category_weight is not None else settings.RAG_CATEGORY_WEIGHT)
         self.trust_weight = float(trust_weight if trust_weight is not None else settings.RAG_TRUST_WEIGHT)
+
+    def _chunks_of_other_sites(self, project_id: int | None) -> tuple[set[int], set[str]]:
+        """Chunk and vector ids of knowledge that is about a website other than this project's (tag `site:<domain>`)."""
+        project = self.db.get(Project, project_id) if project_id is not None else None
+        host = (urlparse(project.base_url).hostname or "").lower() if project else ""
+        chunk_ids: set[int] = set()
+        point_ids: set[str] = set()
+        rows = (
+            self.db.query(RAGChunk.id, RAGChunk.qdrant_point_id, RAGChunk.metadata_json)
+            .join(RAGDocument, RAGChunk.document_id == RAGDocument.id)
+            .filter(RAGDocument.is_active.is_(True))
+        )
+        for chunk_id, point_id, metadata in rows:
+            tags = [str(t).lower() for t in (metadata or {}).get("tags") or []]
+            sites = [t.removeprefix(SITE_TAG_PREFIX) for t in tags if t.startswith(SITE_TAG_PREFIX)]
+            if sites and not any(host == site or host.endswith(f".{site}") for site in sites):
+                chunk_ids.add(chunk_id)
+                point_ids.add(point_id)
+        return chunk_ids, point_ids
 
     @staticmethod
     def _matches_filters(
@@ -132,6 +154,8 @@ class RAGRetrievalService:
                 warnings=["Empty retrieval query."],
             )
 
+        other_chunks, other_points = self._chunks_of_other_sites(project_id)
+
         # 1. Vector search (Gemini embed + Qdrant)
         vector_ok = False
         vector_hits: list[dict[str, Any]] = []
@@ -140,13 +164,14 @@ class RAGRetrievalService:
             q_vec = self.gemini_client.embed_text(safe_query, task_type="RETRIEVAL_QUERY")
             vector_hits = self.qdrant_store.search_vectors(
                 q_vec,
-                top_k=self.vector_top_k,
+                top_k=self.vector_top_k + len(other_points),
                 category=parsed_filters.category,
                 scope=parsed_filters.scope,
                 tags=parsed_filters.tags or None,
                 trust_level=parsed_filters.trust_level,
                 timeout=self.retrieval_timeout_s,
             )
+            vector_hits = [h for h in vector_hits if h["qdrant_point_id"] not in other_points][: self.vector_top_k]
             vector_ok = True
         except Exception as exc:
             vector_err = str(redact_sensitive_data(str(exc)))
@@ -159,7 +184,8 @@ class RAGRetrievalService:
         bm25_err: str | None = None
         try:
             self.bm25_manager.load_or_rebuild(self.db)
-            bm25_hits = self.bm25_manager.search_scores(safe_query, top_k=self.bm25_top_k)
+            bm25_hits = self.bm25_manager.search_scores(safe_query, top_k=self.bm25_top_k + len(other_chunks))
+            bm25_hits = [hit for hit in bm25_hits if hit[0] not in other_chunks][: self.bm25_top_k]
             bm25_ok = True
         except Exception as exc:
             bm25_err = str(redact_sensitive_data(str(exc)))

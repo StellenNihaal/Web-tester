@@ -8,7 +8,7 @@ from app.automation.browser_engine import BrowserConfig, BrowserContextManager, 
 from app.automation.frontend_executor import FrontendExecutor
 from app.automation.playwright_services import NavigationService
 from app.models.auth_profile import AuthProfile
-from app.models.discovery import DiscoveredPage
+from app.services.crawl_batches import pages_of_batch
 from app.models.execution import TestResult, TestRun
 from app.models.project import Project
 from app.models.reporting import EvidenceArtifact
@@ -174,12 +174,7 @@ class FormTestingCapability:
         if "pages" in ctx.options and isinstance(ctx.options["pages"], list):
             pages_raw = list(ctx.options["pages"])
         elif ctx.options.get("use_existing") and self.db is not None:
-            pages_raw = (
-                self.db.query(DiscoveredPage)
-                .filter(DiscoveredPage.project_id == ctx.project_id)
-                .order_by(DiscoveredPage.id.asc())
-                .all()
-            )
+            pages_raw = pages_of_batch(self.db, ctx.project_id)
         elif ctx.options.get("page") is not None:
             analyzed = self._analyze_fn(
                 ctx.options["page"],

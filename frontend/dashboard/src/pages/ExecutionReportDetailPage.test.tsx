@@ -253,7 +253,7 @@ describe('ExecutionReportDetailPage', () => {
     await waitFor(() => {
       expect(screen.getAllByText('Passed w/ Warnings').length).toBeGreaterThan(0);
     });
-    expect(screen.getByText('Warning Percentage')).toBeTruthy();
+    expect(screen.getByText(/Warning Rate: \d+/)).toBeTruthy();
 
     // Switch to Test Cases tab and filter by Passed with Warnings
     fireEvent.click(screen.getByRole('button', { name: /Test Cases \(5\)/i }));

@@ -4,7 +4,7 @@
 
 ```mermaid
 flowchart TD
-    Req["Incoming Request"] --> Auth["access_control.py (wt_session HMAC cookie / X-User-Email)"]
+    Req["Incoming Request"] --> Auth["access_control.py (wt_session HMAC cookie)"]
     Auth --> ProjAuth["verify_project_access (Owner or Admin)"]
     ProjAuth --> Policy["execution_policy.py (Approved-Only + Production Destructive Guard)"]
     ProjAuth --> SSRF["target_validation.py (HTTP/HTTPS Only, Domain Allowlist, Private/Metadata IP Block)"]
@@ -19,5 +19,5 @@ flowchart TD
 - **SSRF & Domain Guard**: `validate_target_url` blocks `127.0.0.1`, private subnets, and `169.254.169.254` unless `allow_local=True` is explicitly enabled in non-production testing.
 - **Code Execution Prevention**: `test_validator.py` scans for `eval`, `exec`, `__import__`, `subprocess`, `os.system`, `<script>`, and `javascript:`; execution uses only `FRONTEND_ACTION_REGISTRY`.
 - **Security Gaps Found**:
-  1. `access_control.get_current_user` auto-provisions a new `tester` user when an unknown `X-User-Email` header is sent without a cookie, and `_session_secret()` falls back to `"dev-only-session-secret"` if `SECRET_KEY` is blank.
+  1. Fixed: requests without a signed session cookie are refused (401) in every environment. The `X-User-Email` header and the local admin fallback are gone, and a blank `SECRET_KEY` gives a random secret per start.
   2. `frontend_tests.py` and `backend_tests.py` routes omit `verify_project_access`.

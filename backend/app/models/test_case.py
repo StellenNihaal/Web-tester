@@ -19,6 +19,14 @@ class TestCase(Base, TimestampMixin):
     project_id: Mapped[int] = mapped_column(
         UnsignedBigInt, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
     )
+    # Frontend tests only: the crawl whose pages this test was generated from.
+    crawl_batch_id: Mapped[Optional[int]] = mapped_column(
+        UnsignedBigInt, ForeignKey("crawl_batches.id", ondelete="SET NULL"), nullable=True
+    )
+    # The job ("test batch") that generated this test. NULL for tests made in another way.
+    generation_job_id: Mapped[Optional[int]] = mapped_column(
+        UnsignedBigInt, ForeignKey("background_jobs.id", ondelete="SET NULL"), nullable=True
+    )
     module_type: Mapped[str] = mapped_column(
         Enum("frontend", "backend", name="testcase_module_enum"), nullable=False
     )

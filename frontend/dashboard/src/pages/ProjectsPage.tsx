@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Eye, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { Eye, Globe, Pencil, Plus, Search, Server, Trash2 } from 'lucide-react';
 import {
   createProject,
   deleteProject,
@@ -9,17 +9,19 @@ import {
   type Project,
   type ProjectCreatePayload,
 } from '../api/projects';
+import { formatDate } from '../components/dateTime';
 import { PageHeader } from '../components/layout/PageHeader';
+import { statusLabel } from '../components/testing/grouping';
+import { testingPath } from '../components/testing/testingPaths';
 import { ProjectFormModal } from '../components/projects/ProjectFormModal';
 import {
   Badge,
   Button,
-  Card,
-  CardBody,
   ConfirmDialog,
   DataTable,
   Input,
   LoadingState,
+  Notice,
   Select,
   useToast,
   type TableColumn,
@@ -27,6 +29,7 @@ import {
 
 export function ProjectsPage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { showToast } = useToast();
 
   const [projects, setProjects] = useState<Project[]>([]);
@@ -35,9 +38,9 @@ export function ProjectsPage() {
 
   const [search, setSearch] = useState('');
   const [envFilter, setEnvFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
 
-  const [formOpen, setFormOpen] = useState(false);
+  // New Project on the dashboard opens the form right away.
+  const [formOpen, setFormOpen] = useState(Boolean((location.state as { create?: boolean } | null)?.create));
   const [editingProject, setEditingProject] = useState<Project | null>(null);
   const [deletingProject, setDeletingProject] = useState<Project | null>(null);
   const [deleteLoading, setDeleteLoading] = useState(false);
@@ -63,8 +66,6 @@ export function ProjectsPage() {
     const q = search.trim().toLowerCase();
     return projects.filter((p) => {
       if (envFilter && p.environment_type !== envFilter) return false;
-      if (statusFilter === 'verified' && !p.target_verified) return false;
-      if (statusFilter === 'pending' && p.target_verified) return false;
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
@@ -72,7 +73,7 @@ export function ProjectsPage() {
         p.allowed_domains.some((d) => d.toLowerCase().includes(q))
       );
     });
-  }, [projects, search, envFilter, statusFilter]);
+  }, [projects, search, envFilter]);
 
   const handleSave = async (payload: ProjectCreatePayload) => {
     if (editingProject) {
@@ -119,27 +120,20 @@ export function ProjectsPage() {
   const columns: TableColumn<Project>[] = [
     {
       key: 'name',
-      header: 'Project Name',
+      header: 'Project',
       render: (p) => (
         <div>
           <button
             type="button"
             onClick={() => navigate(`/projects/${p.id}`)}
-            className="font-semibold text-blue-600 hover:text-blue-700 hover:underline text-left"
+            className="text-left font-semibold text-slate-900 hover:text-blue-700 hover:underline"
           >
             {p.name}
           </button>
-          <div className="text-xs text-slate-500">
-            Domains: {p.allowed_domains.join(', ')}
+          <div className="break-all text-xs text-slate-500" title={`Allowed domains: ${p.allowed_domains.join(', ')}`}>
+            {p.base_url}
           </div>
         </div>
-      ),
-    },
-    {
-      key: 'base_url',
-      header: 'Website URL',
-      render: (p) => (
-        <span className="font-mono text-xs text-slate-700">{p.base_url}</span>
       ),
     },
     {
@@ -147,16 +141,7 @@ export function ProjectsPage() {
       header: 'Environment',
       render: (p) => (
         <Badge tone={p.environment_type === 'production' ? 'red' : 'blue'}>
-          {p.environment_type}
-        </Badge>
-      ),
-    },
-    {
-      key: 'status',
-      header: 'Status',
-      render: (p) => (
-        <Badge tone={p.target_verified ? 'green' : 'amber'}>
-          {p.target_verified ? 'Verified' : 'Pending Verification'}
+          {statusLabel(p.environment_type)}
         </Badge>
       ),
     },
@@ -165,46 +150,59 @@ export function ProjectsPage() {
       header: 'Created',
       render: (p) => (
         <span className="text-xs text-slate-500">
-          {new Date(p.created_at).toLocaleDateString()}
+          {formatDate(p.created_at)}
         </span>
       ),
     },
     {
       key: 'actions',
-      header: 'Actions',
+      header: '',
       className: 'text-right',
       render: (p) => (
         <div className="inline-flex items-center justify-end gap-1">
           <Button
+            variant="secondary"
+            size="sm"
+            icon={<Globe className="h-3.5 w-3.5" />}
+            onClick={() => navigate(testingPath('frontend', 'setup', { projectId: p.id }))}
+          >
+            Test website
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            icon={<Server className="h-3.5 w-3.5" />}
+            onClick={() => navigate(testingPath('backend', 'setup', { projectId: p.id }))}
+          >
+            Test API
+          </Button>
+          <Button
             variant="ghost"
             size="sm"
             aria-label={`View ${p.name}`}
-            icon={<Eye className="h-3.5 w-3.5" />}
+            title="View"
+            icon={<Eye className="h-4 w-4" />}
             onClick={() => navigate(`/projects/${p.id}`)}
-          >
-            View
-          </Button>
+          />
           <Button
             variant="ghost"
             size="sm"
             aria-label={`Edit ${p.name}`}
-            icon={<Pencil className="h-3.5 w-3.5" />}
+            title="Edit"
+            icon={<Pencil className="h-4 w-4" />}
             onClick={() => {
               setEditingProject(p);
               setFormOpen(true);
             }}
-          >
-            Edit
-          </Button>
+          />
           <Button
             variant="ghost"
             size="sm"
             aria-label={`Delete ${p.name}`}
-            icon={<Trash2 className="h-3.5 w-3.5 text-red-600" />}
+            title="Delete"
+            icon={<Trash2 className="h-4 w-4 text-red-600" />}
             onClick={() => setDeletingProject(p)}
-          >
-            <span className="text-red-600">Delete</span>
-          </Button>
+          />
         </div>
       ),
     },
@@ -214,7 +212,7 @@ export function ProjectsPage() {
     <>
       <PageHeader
         title="Projects"
-        description="Manage target websites, API base URLs, allowed domains, and testing environments."
+        description="The websites and APIs you test."
         actions={
           <Button
             variant="primary"
@@ -231,16 +229,12 @@ export function ProjectsPage() {
       />
 
       {error && (
-        <div
-          role="alert"
-          className="mb-6 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
-        >
+        <Notice tone="error" className="mb-5">
           {error}
-        </div>
+        </Notice>
       )}
 
-      <Card className="mb-6">
-        <CardBody className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_12rem]">
           <div className="relative">
             <Input
               aria-label="Search projects"
@@ -265,18 +259,7 @@ export function ProjectsPage() {
             ]}
           />
 
-          <Select
-            aria-label="Filter by status"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            options={[
-              { value: '', label: 'All Statuses' },
-              { value: 'verified', label: 'Verified' },
-              { value: 'pending', label: 'Pending Verification' },
-            ]}
-          />
-        </CardBody>
-      </Card>
+      </div>
 
       {loading ? (
         <LoadingState title="Loading projects" description="Fetching registered target projects..." />
@@ -299,6 +282,7 @@ export function ProjectsPage() {
         onClose={() => {
           setFormOpen(false);
           setEditingProject(null);
+          if (location.state) navigate('/projects', { replace: true }); // not again on reload
         }}
         onSubmit={handleSave}
         initialProject={editingProject}

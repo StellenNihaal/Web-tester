@@ -1,24 +1,25 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Bug, Download, Eye, RefreshCw } from 'lucide-react';
-import { listProjects, type Project } from '../api/projects';
+import { Download, Eye, RefreshCw } from 'lucide-react';
+import type { Project } from '../api/projects';
 import {
   fetchAuthorizedBlob,
   listProjectReports,
   updateReportStatus,
   type BugReportRecord,
 } from '../api/reportsApi';
+import { formatDateTime } from '../components/dateTime';
 import { PageHeader } from '../components/layout/PageHeader';
+import { plainTitle, statusLabel } from '../components/testing/grouping';
+import { testingPath, type TestingModule } from '../components/testing/testingPaths';
 import {
   Badge,
   Button,
-  Card,
-  CardBody,
   DataTable,
-  EmptyState,
   LoadingState,
+  Notice,
   Select,
-  StatCard,
+  StatStrip,
   useToast,
   type BadgeTone,
   type TableColumn,
@@ -36,15 +37,19 @@ function severityTone(severity: string): BadgeTone {
   }
 }
 
-export function ReportsPage() {
+export interface ReportsPageProps {
+  module: TestingModule;
+  project: Project;
+}
+
+/** Step 4, bug reports: confirmed and possible bugs of this module. */
+export function ReportsPage({ module, project }: ReportsPageProps) {
   const navigate = useNavigate();
   const { showToast } = useToast();
 
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [selectedProjectId, setSelectedProjectId] = useState<number | null>(null);
+  const projectId = project.id;
   const [reports, setReports] = useState<BugReportRecord[]>([]);
 
-  const [moduleFilter, setModuleFilter] = useState('');
   const [severityFilter, setSeverityFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
 
@@ -52,60 +57,37 @@ export function ReportsPage() {
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const loadProjects = useCallback(async () => {
-    setLoadingInit(true);
+  const loadReports = useCallback(async () => {
+    setError(null);
     try {
-      const list = await listProjects();
-      setProjects(list);
-      if (list.length > 0) {
-        setSelectedProjectId((prev) => prev ?? list[0].id);
-      }
+      setReports(await listProjectReports(projectId, { moduleType: module }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load projects.');
+      setError(err instanceof Error ? err.message : 'Failed to load bug reports.');
     } finally {
       setLoadingInit(false);
     }
-  }, []);
-
-  const loadReports = useCallback(async (projectId: number) => {
-    setError(null);
-    try {
-      const rows = await listProjectReports(projectId);
-      setReports(rows);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load bug reports.');
-    }
-  }, []);
+  }, [projectId, module]);
 
   useEffect(() => {
-    void loadProjects();
-  }, [loadProjects]);
-
-  useEffect(() => {
-    if (selectedProjectId !== null) {
-      void loadReports(selectedProjectId);
-    }
-  }, [selectedProjectId, loadReports]);
+    void loadReports();
+  }, [loadReports]);
 
   const filteredReports = useMemo(() => {
     return reports.filter((r) => {
-      if (moduleFilter && r.module_type !== moduleFilter) return false;
       if (severityFilter && r.severity !== severityFilter) return false;
       if (statusFilter && r.status !== statusFilter) return false;
       return true;
     });
-  }, [reports, moduleFilter, severityFilter, statusFilter]);
+  }, [reports, severityFilter, statusFilter]);
 
   const counts = useMemo(() => {
     let open = 0;
-    let ack = 0;
     let resolved = 0;
     for (const r of reports) {
       if (r.status === 'open') open += 1;
-      else if (r.status === 'acknowledged') ack += 1;
       else if (r.status === 'resolved') resolved += 1;
     }
-    return { open, ack, resolved };
+    return { open, resolved, confirmed: reports.filter((r) => r.confirmation).length };
   }, [reports]);
 
   const handleStatusChange = async (
@@ -116,10 +98,10 @@ export function ReportsPage() {
       await updateReportStatus(reportId, nextStatus);
       showToast({
         title: 'Status updated',
-        message: `Bug #${reportId} marked ${nextStatus}.`,
+        message: `Bug #${reportId} marked ${nextStatus === 'acknowledged' ? 'confirmed' : nextStatus}.`,
         variant: 'success',
       });
-      if (selectedProjectId !== null) await loadReports(selectedProjectId);
+      await loadReports();
     } catch (err) {
       showToast({
         title: 'Update failed',
@@ -130,16 +112,15 @@ export function ReportsPage() {
   };
 
   const handleExport = async (format: 'pdf' | 'xlsx' | 'markdown' | 'json') => {
-    if (selectedProjectId === null) return;
     setExporting(true);
     try {
       const blob = await fetchAuthorizedBlob(
-        `/api/v1/projects/${selectedProjectId}/reports/export?format=${format}`,
+        `/api/v1/projects/${projectId}/reports/export?format=${format}&module_type=${module}`,
       );
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `project_${selectedProjectId}_reports.${format === 'markdown' ? 'md' : format}`;
+      a.download = `project_${projectId}_${module}_bugs.${format === 'markdown' ? 'md' : format}`;
       a.click();
       URL.revokeObjectURL(url);
       showToast({
@@ -161,33 +142,38 @@ export function ReportsPage() {
   const columns: TableColumn<BugReportRecord>[] = [
     {
       key: 'title',
-      header: 'Bug Title & Target',
+      header: 'Bug',
+      className: 'min-w-64',
       render: (r) => (
         <div>
           <button
             type="button"
-            onClick={() => navigate(`/reports/${r.id}`)}
-            className="font-medium text-blue-600 hover:text-blue-700 hover:underline text-left"
+            onClick={() => navigate(testingPath(module, 'bugs', { projectId, id: r.id }))}
+            className="text-left font-medium text-slate-900 hover:text-blue-700 hover:underline"
           >
-            {r.title}
+            {plainTitle(r.title)}
           </button>
-          <div className="font-mono text-xs text-slate-500">{r.route_or_endpoint}</div>
+          <div className="break-all text-xs text-slate-500">{r.route_or_endpoint}</div>
         </div>
       ),
     },
     {
-      key: 'module',
-      header: 'Module',
-      render: (r) => (
-        <Badge tone={r.module_type === 'frontend' ? 'blue' : 'neutral'}>
-          {r.module_type}
-        </Badge>
-      ),
+      key: 'confirmation',
+      header: 'Sure?',
+      render: (r) =>
+        r.confirmation ? (
+          <div>
+            <Badge tone="red">Confirmed bug</Badge>
+            <div className="mt-1 max-w-56 text-xs text-slate-500">{r.confirmation}</div>
+          </div>
+        ) : (
+          <Badge tone="amber">Possible bug</Badge>
+        ),
     },
     {
       key: 'severity',
       header: 'Severity',
-      render: (r) => <Badge tone={severityTone(r.severity)}>{r.severity}</Badge>,
+      render: (r) => <Badge tone={severityTone(r.severity)}>{statusLabel(r.severity)}</Badge>,
     },
     {
       key: 'status',
@@ -204,9 +190,9 @@ export function ReportsPage() {
           }
           className="h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs text-slate-800"
         >
-          <option value="open">open</option>
-          <option value="acknowledged">acknowledged</option>
-          <option value="resolved">resolved</option>
+          <option value="open">Open</option>
+          <option value="acknowledged">Confirmed</option>
+          <option value="resolved">Resolved</option>
         </select>
       ),
     },
@@ -215,20 +201,20 @@ export function ReportsPage() {
       header: 'Reported',
       render: (r) => (
         <span className="text-xs text-slate-500">
-          {new Date(r.created_at).toLocaleString()}
+          {formatDateTime(r.created_at)}
         </span>
       ),
     },
     {
       key: 'actions',
-      header: 'Details',
+      header: '',
       className: 'text-right',
       render: (r) => (
         <Button
           variant="ghost"
           size="sm"
           icon={<Eye className="h-3.5 w-3.5" />}
-          onClick={() => navigate(`/reports/${r.id}`)}
+          onClick={() => navigate(testingPath(module, 'bugs', { projectId, id: r.id }))}
         >
           Inspect
         </Button>
@@ -243,10 +229,10 @@ export function ReportsPage() {
   return (
     <>
       <PageHeader
-        title="Reports & Bug Management"
-        description="Inspect confirmed execution failures, screenshots, videos, Playwright traces, logs, and export PDF/Excel reports."
+        section
+        title="Bug Reports"
+        description="Possible bug: a check failed, but the test may be wrong. Watch the video; if it is real, set its status to confirmed."
         actions={
-          selectedProjectId !== null && (
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 variant="secondary"
@@ -270,98 +256,69 @@ export function ReportsPage() {
                 variant="ghost"
                 size="sm"
                 icon={<RefreshCw className="h-3.5 w-3.5" />}
-                onClick={() => void loadReports(selectedProjectId)}
+                onClick={() => void loadReports()}
               >
                 Refresh
               </Button>
             </div>
-          )
         }
       />
 
       {error && (
-        <div
-          role="alert"
-          className="mb-6 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
-        >
+        <Notice tone="error" className="mb-5">
           {error}
-        </div>
+        </Notice>
       )}
 
-      {projects.length === 0 ? (
-        <EmptyState
-          title="No projects available"
-          description="Create a project and execute approved tests to view bug reports."
-          icon={<Bug className="h-5 w-5" />}
-        />
-      ) : (
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
-            <StatCard label="Total Bugs" value={reports.length} />
-            <StatCard label="Open" value={counts.open} />
-            <StatCard label="Acknowledged" value={counts.ack} />
-            <StatCard label="Resolved" value={counts.resolved} />
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex-1">
+            <StatStrip
+              items={[
+                { label: 'Confirmed bugs', value: counts.confirmed, tone: 'red' },
+                { label: 'Possible bugs', value: reports.length - counts.confirmed, tone: 'amber' },
+                { label: 'Open', value: counts.open },
+                { label: 'Resolved', value: counts.resolved, tone: 'green' },
+              ]}
+            />
           </div>
-
-          <Card>
-            <CardBody className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-              <Select
-                label="Project"
-                value={selectedProjectId ? String(selectedProjectId) : ''}
-                onChange={(e) => setSelectedProjectId(Number(e.target.value))}
-                options={projects.map((p) => ({
-                  value: String(p.id),
-                  label: `${p.name} (${p.environment_type})`,
-                }))}
-              />
-
-              <Select
-                label="Module"
-                value={moduleFilter}
-                onChange={(e) => setModuleFilter(e.target.value)}
-                options={[
-                  { value: '', label: 'All Modules' },
-                  { value: 'frontend', label: 'Frontend' },
-                  { value: 'backend', label: 'Backend' },
-                ]}
-              />
-
-              <Select
-                label="Severity"
-                value={severityFilter}
-                onChange={(e) => setSeverityFilter(e.target.value)}
-                options={[
-                  { value: '', label: 'All Severities' },
-                  { value: 'critical', label: 'Critical' },
-                  { value: 'high', label: 'High' },
-                  { value: 'medium', label: 'Medium' },
-                  { value: 'low', label: 'Low' },
-                ]}
-              />
-
-              <Select
-                label="Bug Status"
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
-                options={[
-                  { value: '', label: 'All Statuses' },
-                  { value: 'open', label: 'Open' },
-                  { value: 'acknowledged', label: 'Acknowledged' },
-                  { value: 'resolved', label: 'Resolved' },
-                ]}
-              />
-            </CardBody>
-          </Card>
-
-          <DataTable
-            columns={columns}
-            data={filteredReports}
-            rowKey={(r) => r.id}
-            emptyTitle="No confirmed bug reports"
-            emptyDescription="Failed test executions will automatically generate bug reports here."
-          />
+          <div className="w-full sm:w-40">
+            <Select
+              aria-label="Severity"
+              value={severityFilter}
+              onChange={(e) => setSeverityFilter(e.target.value)}
+              options={[
+                { value: '', label: 'All Severities' },
+                { value: 'critical', label: 'Critical' },
+                { value: 'high', label: 'High' },
+                { value: 'medium', label: 'Medium' },
+                { value: 'low', label: 'Low' },
+              ]}
+            />
+          </div>
+          <div className="w-full sm:w-44">
+            <Select
+              aria-label="Bug Status"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              options={[
+                { value: '', label: 'All Statuses' },
+                { value: 'open', label: 'Open' },
+                { value: 'acknowledged', label: 'Confirmed by you' },
+                { value: 'resolved', label: 'Resolved' },
+              ]}
+            />
+          </div>
         </div>
-      )}
+
+        <DataTable
+          columns={columns}
+          data={filteredReports}
+          rowKey={(r) => r.id}
+          emptyTitle="No bug reports"
+          emptyDescription="When a test finds a problem, it is listed here."
+        />
+      </div>
     </>
   );
 }

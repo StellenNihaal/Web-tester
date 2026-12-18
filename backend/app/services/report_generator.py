@@ -34,7 +34,8 @@ from app.schemas.reporting import (
     TestStatisticsSchema,
 )
 from app.security.redaction import redact_sensitive_data
-from app.services.test_generator import GeminiClient
+from app.services.failure_explanation import explain_failure, step_notes, step_outcomes
+from app.services.test_generator import GeminiClient, ai_is_configured
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +75,9 @@ class ReportGeneratorService:
         self.llm_client = llm_client or GeminiClient()
 
     def generate_for_run(self, test_run: TestRun) -> list[BugReport]:
-        """Create BugReport entries strictly for confirmed failed TestResults in a TestRun.
+        """Create BugReport entries strictly for failed TestResults in a TestRun.
+
+        A frontend entry is only a possible bug until something proves it, see bug_evidence.
 
         Execution errors (navigation timeouts, locator/auth blocks, infrastructure
         failures) are intentionally excluded so they are never misclassified as
@@ -187,7 +190,7 @@ class ReportGeneratorService:
         }
 
         explanation_text: str
-        if settings.GEMINI_API_KEY:
+        if ai_is_configured():
             try:
                 system_prompt = (
                     "You are a Senior QA Debugging Assistant. Return JSON {\"explanation\": \"...\", \"suggested_fix\": \"...\"} "
@@ -243,7 +246,7 @@ class ReportGeneratorService:
             c.drawString(40, y, f"{idx}. [{rep.severity.upper()}] [{rep.module_type}] {rep.title[:80]}")
             y -= 15
             c.setFont("Helvetica", 9)
-            c.drawString(52, y, f"Target: {rep.route_or_endpoint[:90]} | Status: {rep.status}")
+            c.drawString(52, y, f"Target: {rep.route_or_endpoint[:90]} | Status: {rep.status} | {'Confirmed' if rep.confirmation else 'Possible bug'}")
             y -= 13
             c.drawString(52, y, f"Expected: {rep.expected_result[:90]}")
             y -= 13
@@ -265,6 +268,7 @@ class ReportGeneratorService:
                 "Module",
                 "Severity",
                 "Status",
+                "Confirmed",
                 "Classification",
                 "Title",
                 "Route / Endpoint",
@@ -280,6 +284,7 @@ class ReportGeneratorService:
                     rep.module_type,
                     rep.severity,
                     rep.status,
+                    rep.confirmation or "No, possible bug",
                     rep.details_json.get("classification", ""),
                     rep.title,
                     rep.route_or_endpoint,
@@ -565,7 +570,9 @@ class ReportGeneratorService:
         for res in results:
             tc = test_cases_by_id.get(res.test_case_id)
             defn = (tc.structured_definition if tc else None) or {}
-            has_confirmed_bug = res.status == "failed" and res.bug_report is not None
+            has_confirmed_bug = (
+                res.status == "failed" and res.bug_report is not None and res.bug_report.confirmation is not None
+            )
             failure_category = self.classify_result_category(
                 res, has_confirmed_bug=has_confirmed_bug
             )
@@ -665,6 +672,7 @@ class ReportGeneratorService:
                     for e in res.console_errors
                     if isinstance(e, dict) and e.get("source") == "first_party"
                 ) or None
+            explanation = explain_failure(res, tc)
             case_item = ExecutionTestCaseResultSchema(
                 test_result_id=res.id,
                 test_case_id=res.test_case_id,
@@ -680,8 +688,12 @@ class ReportGeneratorService:
                 failure_category=failure_category,
                 error_code=snap.get("error_code"),
                 original_exception=snap.get("original_exception"),
-                confidence=js_impact.get("confidence"),
-                classification_evidence=js_impact.get("evidence_summary"),
+                confidence="low" if failure_category == "SUSPECTED_FAILURE" else js_impact.get("confidence"),
+                classification_evidence=(
+                    "Only a check of the test failed. No server error or script error of the website was seen."
+                    if failure_category == "SUSPECTED_FAILURE" and js_impact
+                    else js_impact.get("evidence_summary")
+                ),
                 reproduction_count=repro_count,
                 timing_breakdown=snap.get("timing_breakdown"),
                 failed_action=snap.get("failed_action"),
@@ -691,9 +703,12 @@ class ReportGeneratorService:
                 ended_at=ended_at,
                 preconditions=preconditions,
                 test_steps=steps,
+                step_outcomes=step_outcomes(steps, snap),
+                step_notes=step_notes(steps, snap),
                 expected_result=tc.expected_result if tc else "",
                 actual_result=res.actual_result,
                 error_message=res.error_description,
+                explanation=explanation,
                 execution_duration_ms=res.duration_ms,
                 related_target=tc.target_identifier if tc else "",
                 screenshot_references=[s.download_url for s in screenshots],
@@ -719,6 +734,7 @@ class ReportGeneratorService:
                             expected_behavior=bug.expected_result,
                             actual_behavior=bug.actual_result,
                             failure_reason=res.error_description,
+                            explanation=explanation,
                             related_target=bug.route_or_endpoint,
                             status=bug.status,
                         )
@@ -733,8 +749,9 @@ class ReportGeneratorService:
                             expected_behavior=case_item.expected_result,
                             actual_behavior=res.actual_result,
                             failure_reason=res.error_description,
+                            explanation=explanation,
                             related_target=case_item.related_target,
-                            note="Unconfirmed failure — requires triage before confirming as a bug.",
+                            note="Possible bug: a check of the test failed, but nothing proves that the website is at fault. Look at the video.",
                         )
                     )
 
@@ -809,7 +826,7 @@ class ReportGeneratorService:
                 if self.classify_result_category(r, has_confirmed_bug=r.bug_report is not None) == "BLOCKED"
             )
             pass_pct = round((passed_count / total_cases) * 100.0, 2) if total_cases > 0 else 0.0
-            bugs_count = sum(1 for r in results if r.bug_report is not None)
+            bugs_count = sum(1 for r in results if r.bug_report is not None and r.bug_report.confirmation is not None)
             items.append(
                 ExecutionReportListItemSchema(
                     execution_id=run.id,
@@ -1024,7 +1041,7 @@ class ReportGeneratorService:
                     indent=14,
                 )
             draw_wrapped(f"Expected: {tc.expected_result or 'N/A'}", indent=14)
-            draw_wrapped(f"Actual: {tc.actual_result or 'N/A'}", indent=14)
+            draw_wrapped(f"Actual: {tc.explanation or tc.actual_result or 'N/A'}", indent=14)
             if tc.error_message:
                 draw_wrapped(
                     f"Error: {tc.error_message}",
@@ -1045,9 +1062,9 @@ class ReportGeneratorService:
                 bold=True,
                 indent=8,
             )
-            if item.error_message or item.actual_result:
+            if item.explanation or item.error_message or item.actual_result:
                 draw_wrapped(
-                    f"Reason: {item.error_message or item.actual_result}",
+                    f"Reason: {item.explanation or item.error_message or item.actual_result}",
                     indent=16,
                 )
 

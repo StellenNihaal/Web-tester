@@ -1,11 +1,13 @@
 import json
 import logging
 from collections import deque
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import parse_qs, urljoin, urlparse
 
 import httpx
 import yaml
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from sqlalchemy.orm import Session
 
 from app.automation.browser_engine import BrowserEngine
@@ -362,8 +364,13 @@ class ApiDiscoveryService:
         max_pages: int = 10,
         timeout_ms: int = 15000,
         allow_local: bool = False,
+        progress_cb: Callable[[int, str], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> list[DiscoveredEndpoint]:
-        """Navigate authorized routes with Playwright and capture XHR/fetch API calls."""
+        """Navigate authorized routes with Playwright and capture XHR/fetch API calls.
+
+        When cancelled, or when no page opens, the endpoints of the last capture are kept.
+        """
         seed_url = validate_target_url(
             start_url or project.base_url,
             allowed_domains=project.allowed_domains,
@@ -372,6 +379,7 @@ class ApiDiscoveryService:
 
         captured: dict[tuple[str, str], dict[str, Any]] = {}
         visited: set[str] = set()
+        opened = 0
         queue: deque[tuple[str, int]] = deque([(seed_url, 0)])
 
         with BrowserEngine(browser_type="chromium", headless=True, default_timeout_ms=timeout_ms) as engine:
@@ -438,7 +446,14 @@ class ApiDiscoveryService:
                 current_url, depth = queue.popleft()
                 if current_url in visited:
                     continue
+                if cancel_check and cancel_check():
+                    return []
                 visited.add(current_url)
+                if progress_cb:
+                    progress_cb(
+                        10 + int(80 * (len(visited) - 1) / max_pages),
+                        f"Opening page {len(visited)} ({len(captured)} API(s) found): {current_url[:100]}",
+                    )
 
                 try:
                     validate_target_url(
@@ -446,7 +461,12 @@ class ApiDiscoveryService:
                         allowed_domains=project.allowed_domains,
                         allow_local=allow_local,
                     )
-                    response = page.goto(current_url, wait_until="networkidle", timeout=timeout_ms)
+                    response = page.goto(current_url, wait_until="load", timeout=timeout_ms)
+                    opened += 1
+                    try:
+                        page.wait_for_load_state("networkidle", timeout=min(timeout_ms, 8000))
+                    except PlaywrightTimeoutError:
+                        pass  # the page keeps asking for new data; its first requests were captured
                     http_status = response.status if response else None
                     snapshot = analyze_page(page, http_status)
                     if depth < max_depth:
@@ -460,6 +480,8 @@ class ApiDiscoveryService:
                 except Exception:
                     logger.warning("Network capture navigation issue on %s", current_url, exc_info=True)
 
+        if opened == 0:
+            raise ValueError(f"The website could not be opened: {seed_url}")
         return self._replace_source_endpoints(project.id, "browser_network", list(captured.values()))
 
     def add_manual_endpoints(

@@ -66,6 +66,13 @@ class BugReport(Base):
     project = relationship("Project", back_populates="bug_reports")
     test_result = relationship("TestResult", back_populates="bug_report")
 
+    @property
+    def confirmation(self) -> str | None:
+        """Why this is a confirmed bug; None while it is only a possible one."""
+        from app.services.bug_evidence import confirmation_of
+
+        return confirmation_of(self)
+
 
 class AuditLog(Base):
     """Security and compliance audit log (no secrets stored)."""

@@ -2659,7 +2659,12 @@ def test_migration_downgrade_refuses_history_deletion_and_legacy_null_compatibil
     from pathlib import Path
     from alembic import command
     from alembic.config import Config
+    from alembic.operations import Operations
+    from alembic.runtime.migration import MigrationContext
+    from alembic.script import ScriptDirectory
     from sqlalchemy import text
+
+    from app.database.session import engine
 
     db = SessionLocal()
     project_id = None
@@ -2693,7 +2698,9 @@ def test_migration_downgrade_refuses_history_deletion_and_legacy_null_compatibil
         j2 = BackgroundJob(project_id=proj.id, user_id=user.id, job_type="website_crawl", status="completed", idempotency_key=None)
         j3 = BackgroundJob(project_id=proj.id, user_id=user.id, job_type="website_crawl", status="completed", idempotency_key="crawl-same")
         j4 = BackgroundJob(project_id=proj.id, user_id=user.id, job_type="website_crawl", status="completed", idempotency_key="crawl-same")
-        db.add_all([j1, j2, j3, j4])
+        # Of the type the newest migration added, so that its guard stops the downgrade below.
+        newest = BackgroundJob(project_id=proj.id, user_id=user.id, job_type="seo_check", status="completed")
+        db.add_all([j1, j2, j3, j4, newest])
         db.commit()
 
         # 3. Create an auto_signup job record -> Alembic downgrade must REFUSE without deleting it
@@ -2711,8 +2718,14 @@ def test_migration_downgrade_refuses_history_deletion_and_legacy_null_compatibil
 
         alembic_cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
         try:
-            with pytest.raises(RuntimeError, match="Refusing to downgrade"):
+            # The newest migration refuses first, so no table is touched.
+            with pytest.raises(RuntimeError, match="Refusing to downgrade: .* 'seo_check'"):
                 command.downgrade(alembic_cfg, "c3a1f8e2b910")
+            # The older guard for Auto Signup jobs still refuses as well.
+            guarded = ScriptDirectory.from_config(alembic_cfg).get_revision("d4e2a9c1f702").module
+            with engine.connect() as conn, Operations.context(MigrationContext.configure(conn)):
+                with pytest.raises(RuntimeError, match="Refusing to downgrade: .* Auto Signup"):
+                    guarded.downgrade()
         finally:
             command.upgrade(alembic_cfg, "head")
 

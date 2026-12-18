@@ -77,17 +77,16 @@ def list_bug_reports(
 def export_bug_reports(
     project_id: int,
     format: Literal["json", "markdown", "pdf", "xlsx"] = Query(default="pdf"),
+    module_type: Optional[Literal["frontend", "backend"]] = Query(default=None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Response:
     project = _get_project_or_404(project_id, db)
     verify_project_access(project, current_user)
-    reports = (
-        db.query(BugReport)
-        .filter(BugReport.project_id == project_id)
-        .order_by(BugReport.id.desc())
-        .all()
-    )
+    query = db.query(BugReport).filter(BugReport.project_id == project_id)
+    if module_type:
+        query = query.filter(BugReport.module_type == module_type)
+    reports = query.order_by(BugReport.id.desc()).all()
     service = ReportGeneratorService(db)
 
     if format == "pdf":
@@ -108,7 +107,7 @@ def export_bug_reports(
         lines = [f"# Bug Reports - {project.name}", ""]
         for r in reports:
             lines.append(f"## [{r.severity.upper()}] {r.title}")
-            lines.append(f"- **Module**: {r.module_type} | **Status**: {r.status}")
+            lines.append(f"- **Module**: {r.module_type} | **Status**: {r.status} | **Confirmed**: {r.confirmation or 'no, possible bug'}")
             lines.append(f"- **Target**: `{r.route_or_endpoint}`")
             lines.append(f"- **Expected**: {r.expected_result}")
             lines.append(f"- **Actual**: {r.actual_result}")

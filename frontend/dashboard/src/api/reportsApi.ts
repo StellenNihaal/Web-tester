@@ -1,4 +1,4 @@
-import { apiRequest, getStoredUserEmail } from './client';
+import { apiRequest } from './client';
 
 export interface BugReportRecord {
   id: number;
@@ -31,6 +31,8 @@ export interface BugReportRecord {
     ai_assisted_explanation?: string;
   };
   status: 'open' | 'acknowledged' | 'resolved';
+  /** Why it is a confirmed bug; null while it is only a possible one. */
+  confirmation?: string | null;
   created_at: string;
 }
 
@@ -68,12 +70,7 @@ export function explainReport(reportId: number): Promise<BugReportRecord> {
 
 export async function fetchAuthorizedBlob(apiPath: string): Promise<Blob> {
   const normalized = apiPath.startsWith('/api/api/') ? apiPath : `/api${apiPath}`;
-  const email = getStoredUserEmail();
-  const headers: Record<string, string> = {};
-  if (email) {
-    headers['X-User-Email'] = email;
-  }
-  const response = await fetch(normalized, { headers, credentials: 'include' });
+  const response = await fetch(normalized, { credentials: 'include' });
   if (!response.ok) {
     throw new Error(`Unable to fetch protected resource (${response.status})`);
   }
@@ -175,9 +172,14 @@ export interface ExecutionTestCaseResult {
   ended_at?: string | null;
   preconditions: string[];
   test_steps: Array<Record<string, unknown>>;
+  /** passed, failed, error or not_run for each of test_steps; empty when it was not recorded. */
+  step_outcomes?: string[];
+  /** What the tool decided by itself during each step; empty when nothing was decided. */
+  step_notes?: string[];
   expected_result: string;
   actual_result: string | null;
   error_message: string | null;
+  explanation?: string | null;
   execution_duration_ms: number | null;
   related_target: string;
   screenshot_references?: string[];
@@ -197,6 +199,7 @@ export interface ConfirmedBugSummary {
   expected_behavior: string;
   actual_behavior: string;
   failure_reason: string | null;
+  explanation?: string | null;
   related_target: string;
   status: string;
 }
@@ -209,6 +212,7 @@ export interface SuspectedFailureSummary {
   expected_behavior: string;
   actual_behavior: string | null;
   failure_reason: string | null;
+  explanation?: string | null;
   related_target: string;
   note: string;
 }

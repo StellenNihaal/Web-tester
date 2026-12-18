@@ -10,7 +10,8 @@ from app.automation.browser_engine import BrowserConfig, BrowserContextManager, 
 from app.automation.frontend_executor import FrontendExecutor
 from app.automation.playwright_services import NavigationService
 from app.models.auth_profile import AuthProfile
-from app.models.discovery import DiscoveredEndpoint, DiscoveredPage
+from app.models.discovery import DiscoveredEndpoint
+from app.services.crawl_batches import pages_of_batch
 from app.models.execution import TestResult, TestRun
 from app.models.project import Project
 from app.models.reporting import EvidenceArtifact
@@ -299,12 +300,7 @@ class SecurityTestingCapability:
         endpoints_raw: list[Any] = list(ctx.options.get("endpoints") or [])
 
         if not pages_raw and ctx.options.get("use_existing") and self.db is not None:
-            pages_raw = (
-                self.db.query(DiscoveredPage)
-                .filter(DiscoveredPage.project_id == ctx.project_id)
-                .order_by(DiscoveredPage.id.asc())
-                .all()
-            )
+            pages_raw = pages_of_batch(self.db, ctx.project_id)
         elif not pages_raw and ctx.options.get("page") is not None:
             pages_raw = [
                 self._analyze_fn(
@@ -613,16 +609,7 @@ class SecurityTestingCapability:
         test_case = ctx.options.get("test_case")
         if test_case is None:
             sdef = tc_model.to_structured_definition()
-            if is_backend:
-                first_be = next((s for s in tc_model.steps if s.scope == "backend"), tc_model.steps[0])
-                sdef["request"] = {
-                    "method": first_be.endpoint_method or "GET",
-                    "path": first_be.target or "/",
-                }
-                sdef["assertions"] = {
-                    "expected_status_codes": tc_model.expected_results[0].expected_status_codes or [200, 401, 403]
-                }
-            else:
+            if not is_backend:
                 sdef["start_url"] = ctx.target_url
             test_case = TestCase(
                 project_id=ctx.project_id,
@@ -765,7 +752,11 @@ class SecurityTestingCapability:
 
         findings: list[dict[str, Any]] = []
         if func_outcome != "PASSED":
-            has_evidence = bool(evidence_refs or getattr(result_row, "api_response_received", None))
+            has_evidence = bool(
+                evidence_refs
+                or getattr(result_row, "api_response_received", None)
+                or (is_backend and getattr(result_row, "http_status_code", None))
+            )
             finding_cls: Literal[
                 "confirmed_vulnerability",
                 "suspected_weakness",

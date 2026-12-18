@@ -1,10 +1,10 @@
 import logging
 import os
+import re
 import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urljoin
 
 from playwright.sync_api import BrowserContext, Page
 from sqlalchemy.orm import Session
@@ -14,6 +14,14 @@ from app.automation.browser_engine import (
     BrowserContextManager,
     BrowserManager,
     PageManager,
+)
+from app.automation.browser_scenario import (
+    ASSERT_PAGE_STATUS,
+    ASSERT_ROUTE,
+    BrowserScenario,
+    BrowserScenarioError,
+    compile_browser_scenario,
+    resolve_route,
 )
 from app.automation.evidence_collector import EvidenceCollector
 from app.automation.telemetry import (
@@ -31,6 +39,16 @@ from app.automation.playwright_services import (
     LocatorService,
     NavigationService,
 )
+from app.automation.setting_fields import remembered_fields
+from app.automation.step_review import (
+    SHORT_TIMEOUT_MS,
+    StepProblem,
+    can_carry_on,
+    click_note,
+    field_lost_text,
+    is_minor,
+    page_mark,
+)
 from app.config import settings
 from app.database.base import utc_now
 from app.models.auth_profile import AuthProfile
@@ -40,12 +58,14 @@ from app.models.test_case import TestCase
 from app.security.credential_vault import decrypt_credentials
 from app.security.execution_policy import ExecutionLimits, enforce_test_execution_policy
 from app.security.redaction import redact_sensitive_data, redact_url
+from app.services.job_lifecycle import complete_run
 from app.services.report_generator import ReportGeneratorService
+from app.services.result_review import ResultReviewer, page_facts, reviewed_outcome
 
 logger = logging.getLogger(__name__)
 
 _IMPORTANT_SCREENSHOT_ACTIONS = frozenset(
-    {"navigate", "click", "fill", "select", "check", "uncheck", "press", "check_responsive"}
+    {"navigate", "click", "fill", "select", "check", "uncheck", "toggle", "press", "check_responsive"}
 )
 _MAX_STEP_SCREENSHOTS = 12
 
@@ -210,6 +230,33 @@ def _is_sensitive_test_session(
     return False
 
 
+def _may_record_video(
+    definition: dict[str, Any],
+    secret_map: dict[str, str],
+    storage_state_path: str | None,
+) -> bool:
+    """Whether a video can only show test data: a made-up password in a masked field is fine, real credentials are not."""
+    without_test_passwords = [
+        step
+        for step in definition.get("steps") or []
+        if not (
+            isinstance(step, dict)
+            and "password" in str(step.get("selector") or "").lower()
+            and "{{AUTH_" not in str(step.get("value") or "")
+        )
+    ]
+    return not _is_sensitive_test_session({"steps": without_test_passwords}, secret_map, storage_state_path)
+
+
+_SEARCH_FIELD_RE = re.compile(r"search|filter|find|query", re.I)
+_PASSIVE_ACTIONS = frozenset(
+    {"fill", "type", "hover", "focus", "scroll", "screenshot", "wait_for_selector", "wait_for_text", "check_responsive"}
+    | {"assert_visible", "assert_hidden", "assert_text", "assert_url", "assert_title", "assert_enabled"}
+    | {"assert_disabled", "assert_checked", "assert_attribute", "assert_element_count", "assert_http_response"}
+    | {"assert_value"}
+)
+
+
 def _format_step_label(step: dict[str, Any]) -> str:
     """Build a concise, secret-free action label for overlays and screenshot names."""
     action = str(step.get("action") or "step")
@@ -274,8 +321,12 @@ def _show_visual_indicator(
                         border: '1px solid rgba(59,130,246,0.6)',
                     });
                     document.body && document.body.appendChild(badge);
+                    // The label is generated content, so a check of the page's text never finds it.
+                    const sheet = new CSSStyleSheet();
+                    sheet.replaceSync('#__wt_action_badge::after { content: attr(data-label); }');
+                    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
                 }
-                badge.textContent = text;
+                badge.dataset.label = text;
 
                 const oldRing = document.getElementById('__wt_click_ring');
                 if (oldRing) oldRing.remove();
@@ -325,6 +376,22 @@ def _show_visual_indicator(
         pass
 
 
+def _is_check(step: dict[str, Any] | None) -> bool:
+    return str((step or {}).get("action") or "").startswith(("assert_", "wait_for_"))
+
+
+def _hold(page: Page | None, ms: int) -> float:
+    """Stand still so that a person can follow the video. Returns the seconds used."""
+    if page is None or ms <= 0 or page.url == "about:blank":
+        return 0.0
+    started = time.monotonic()
+    try:
+        page.wait_for_timeout(ms)
+    except Exception:  # the page was closed or crashed; the next step reports that
+        pass
+    return time.monotonic() - started
+
+
 FRONTEND_ACTION_REGISTRY: dict[str, Callable[[Page, dict[str, Any], dict[str, Any]], None]] = {
     "navigate": ActionExecutor.navigate,
     "click": ActionExecutor.click,
@@ -336,6 +403,8 @@ FRONTEND_ACTION_REGISTRY: dict[str, Callable[[Page, dict[str, Any], dict[str, An
     "select_option": ActionExecutor.select,
     "check": ActionExecutor.check,
     "uncheck": ActionExecutor.uncheck,
+    "toggle": ActionExecutor.toggle,
+    "restore_value": ActionExecutor.restore_value,
     "hover": ActionExecutor.hover,
     "focus": ActionExecutor.focus,
     "press": ActionExecutor.press,
@@ -358,10 +427,13 @@ FRONTEND_ACTION_REGISTRY: dict[str, Callable[[Page, dict[str, Any], dict[str, An
     "assert_enabled": AssertionEngine.assert_enabled,
     "assert_disabled": AssertionEngine.assert_disabled,
     "assert_checked": AssertionEngine.assert_checked,
+    "assert_value": AssertionEngine.assert_value,
     "assert_attribute": AssertionEngine.assert_attribute,
     "assert_element_count": AssertionEngine.assert_element_count,
     "assert_http_response": AssertionEngine.assert_http_response,
     "check_responsive": ActionExecutor.check_responsive,
+    ASSERT_ROUTE: AssertionEngine.assert_route,
+    ASSERT_PAGE_STATUS: AssertionEngine.assert_page_status,
 }
 
 
@@ -372,6 +444,91 @@ class FrontendExecutor:
         self.db = db
         self.limits = limits or ExecutionLimits()
         self.evidence = EvidenceCollector(db)
+        self.reviewer = ResultReviewer()
+
+    @staticmethod
+    def _run_step(
+        page: Page, idx: int, step: dict[str, Any], handler: Callable[..., None],
+        ctx: dict[str, Any], retry_log: list[dict[str, Any]], max_retries: int,
+    ) -> None:
+        """Run one step and look whether it did what it should."""
+        action = step.get("action")
+        before = page_mark(page, ctx) if action in ("click", "double_click") else None
+        ExecutionRecoveryService.run_step_with_recovery(page, idx, step, handler, ctx, retry_log, max_retries)
+        note = None
+        if action in ("click", "double_click"):
+            note = click_note(page, before, ctx)
+        elif action in ("fill", "type"):
+            wanted = ActionExecutor.resolve_step_value(step.get("value"), ctx["secret_map"])
+            lost = field_lost_text(page, step, wanted, ctx)
+            if lost:  # the website emptied the field while it was still loading
+                handler(page, step, ctx)
+                lost = field_lost_text(page, step, wanted, ctx)
+                note = "The field was empty after typing." if lost else "The website emptied the field, so it was filled in again."
+            elif lost is None:
+                note = "The field shows something else than what was typed."
+        if note:
+            ctx.setdefault("notes", []).append(note)
+
+    @staticmethod
+    def _note_problem(
+        page: Page, exc: Exception, code: str, idx: int, step: dict[str, Any], state: dict[str, Any],
+        selector: Any, ctx: dict[str, Any], take_picture: bool, goes_on: bool,
+    ) -> StepProblem:
+        """Keep everything about a step that did not work, because the test goes on and the page will change."""
+        picture = None
+        if take_picture:
+            try:
+                _mask_sensitive_inputs(page)
+                picture = page.screenshot(full_page=True)
+                state["screenshot"] = "failure"
+            except Exception:
+                pass
+        minor = goes_on and is_minor(step, code)
+        state["minor"] = minor
+        notes = [*(ctx.pop("notes", None) or [])]
+        if goes_on:
+            notes.append("This step was not needed, so the test went on." if minor else "This step did not work. The test went on.")
+        state["status"] = "failed" if isinstance(exc, AssertionError) else "error"
+        state["error"] = redact_sensitive_data(str(exc))
+        state["notes"] = redact_sensitive_data(notes)
+        return StepProblem(
+            index=idx - 1, error=exc, action=str(step.get("action") or ""), selector=selector, page_url=page.url,
+            screenshot=picture, diagnostics=ctx.pop("element_diagnostics", None), minor=minor,
+        )
+
+    @staticmethod
+    def _undone(steps: list[dict[str, Any]], states: list[dict[str, Any]]) -> bool:
+        """Whether the test itself put the old settings back, or had none to put back."""
+        first = next((i for i, s in enumerate(steps) if s.get("action") == "restore_value"), None)
+        return first is None or all(s["status"] == "passed" for s in states[first:])
+
+    @staticmethod
+    def _put_settings_back(page: Page | None, steps: list[dict[str, Any]], ctx: dict[str, Any]) -> bool | None:
+        """A test that stops after Save must not leave the website changed: run its own steps that undo the change.
+
+        None when there is nothing to undo, otherwise whether it worked.
+        """
+        first = next((i for i, s in enumerate(steps) if s.get("action") == "restore_value"), None)
+        if page is None or first is None or not ctx.get("may_be_saved"):
+            return None
+        opened = next((s for s in reversed(steps[:first]) if s.get("action") == "navigate"), None)
+        undo = []
+        for step in steps[first:]:
+            if step.get("action") == "navigate":
+                break
+            undo.append(step)
+        try:
+            for step in [*([opened] if opened else []), *undo]:
+                FRONTEND_ACTION_REGISTRY[step["action"]](page, step, ctx)
+            for step in (s for s in undo if s["action"] == "restore_value"):
+                if opened:
+                    ActionExecutor.navigate(page, opened, ctx)
+                AssertionEngine.assert_value(page, step, ctx)
+            return True
+        except Exception as exc:
+            logger.warning("The settings changed by the test could not be put back: %s", type(exc).__name__)
+            return False
 
     def execute_run(
         self,
@@ -384,7 +541,9 @@ class FrontendExecutor:
         allow_local: bool = False,
         browser_config: BrowserConfig | None = None,
         finalize_run: bool = True,
+        should_continue: Callable[[], bool] | None = None,
     ) -> TestRun:
+        """Run the tests in order. should_continue is asked before each one, so a cancelled run stops."""
         enforce_test_execution_policy(
             project, test_cases, confirm_destructive=confirm_destructive
         )
@@ -400,7 +559,8 @@ class FrontendExecutor:
             if auth_profile.storage_state_path and Path(auth_profile.storage_state_path).exists():
                 storage_state_path = auth_profile.storage_state_path
 
-        test_run.status = "running"
+        if test_run.status not in ("cancelled", "failed"):
+            test_run.status = "running"
         test_run.started_at = test_run.started_at or utc_now()
         if finalize_run or not test_run.total_tests:
             test_run.total_tests = len(test_cases)
@@ -425,6 +585,8 @@ class FrontendExecutor:
 
         with browser_manager:
             for tc in test_cases:
+                if should_continue is not None and not should_continue():
+                    break
                 ExecutionRecoveryService.recover_browser_if_needed(browser_manager)
                 result_status = self._execute_single_test(
                     browser_manager=browser_manager,
@@ -444,14 +606,8 @@ class FrontendExecutor:
                     errors += 1
 
         if finalize_run:
-            test_run.passed_tests = passed
-            test_run.failed_tests = failed
-            test_run.error_tests = errors
-            test_run.status = "completed"
-            test_run.finished_at = utc_now()
-            self.db.commit()
-            self.db.refresh(test_run)
-            ReportGeneratorService(self.db).generate_for_run(test_run)
+            if complete_run(self.db, test_run, passed=passed, failed=failed, errors=errors):
+                ReportGeneratorService(self.db).generate_for_run(test_run)
         else:
             self.db.commit()
             self.db.refresh(test_run)
@@ -528,6 +684,33 @@ class FrontendExecutor:
         post_run_check_failed = False
 
         definition = test_case.structured_definition or {}
+        scenario: BrowserScenario | None = None
+        scenario_error: BrowserScenarioError | None = None
+        session = definition.get("session")
+        if session == "anonymous":
+            storage_state_path = None
+            if "{{AUTH_" not in str(definition.get("steps")):
+                secret_map = {}
+        try:
+            if session == "authenticated" and not storage_state_path:
+                raise BrowserScenarioError(
+                    "This test needs a signed-in browser, but the project has no login that works. "
+                    "Check the login under the project's authentication profiles."
+                )
+            scenario = compile_browser_scenario(
+                definition,
+                base_url=project.base_url,
+                available_secrets=secret_map,
+                authenticated=bool(secret_map or storage_state_path),
+            )
+        except BrowserScenarioError as exc:
+            scenario_error = exc
+        steps_list = [s.params for s in scenario.steps] if scenario else []
+        step_results: list[dict[str, Any]] = [
+            {"step": i, "source": s.source, "action": s.action, "target": s.target, "status": "not_run"}
+            for i, s in enumerate(scenario.steps if scenario else [], start=1)
+        ]
+        current_step: dict[str, Any] | None = None
         tc_viewport = definition.get("viewport") if isinstance(definition.get("viewport"), dict) else {}
         tmp_dir = Path(tempfile.mkdtemp(prefix="pw_run_"))
         rec_width = int(
@@ -550,9 +733,11 @@ class FrontendExecutor:
         max_step_retries = min(2, getattr(self.limits, "max_transient_step_retries", settings.MAX_TRANSIENT_STEP_RETRIES))
         test_timeout_s = getattr(self.limits, "test_timeout_s", settings.TEST_TIMEOUT_S)
 
-        is_sensitive_session = _is_sensitive_test_session(definition, secret_map, storage_state_path)
+        is_sensitive_session = _is_sensitive_test_session({"steps": steps_list}, secret_map, storage_state_path)
         want_video = base_config.record_video if base_config else True
-        if is_sensitive_session and settings.DISABLE_VIDEO_FOR_SENSITIVE_SESSIONS:
+        if settings.DISABLE_VIDEO_FOR_SENSITIVE_SESSIONS and not _may_record_video(
+            {"steps": steps_list}, secret_map, storage_state_path
+        ):
             want_video = False
         want_trace_snapshots = (
             False
@@ -590,6 +775,8 @@ class FrontendExecutor:
         context: BrowserContext | None = None
         page: Page | None = None
         video_obj = None
+        pause_ms = settings.VIDEO_STEP_PAUSE_MS if want_video else 0
+        paused_s = 0.0  # not counted as time that the test itself needed
         trace_tmp: Path | None = tmp_dir / "trace.zip"
 
         result_status = "passed"
@@ -600,6 +787,15 @@ class FrontendExecutor:
         current_action: str | None = "navigate"
         current_selector: str | None = None
         forensic_snapshot: dict[str, Any] | None = None
+        final_url: str | None = None
+        # Set before anything can fail: the error handlers and the saved result read them.
+        requests_log: list[dict[str, Any]] = []
+        responses_log: list[dict[str, Any]] = []
+        step_timings: list[dict[str, Any]] = []
+        navigation_ms = 0
+        exec_ctx: dict[str, Any] = {}
+        problems: list[StepProblem] = []  # steps that did not work although the test went on
+        facts: dict[str, Any] = {}
 
         def _on_page_crash() -> None:
             nonlocal page_crashed
@@ -607,6 +803,8 @@ class FrontendExecutor:
 
         try:
             try:
+                if scenario is None:
+                    raise scenario_error or BrowserScenarioError("The scenario could not be read.")
                 context = ctx_mgr.open_isolated_context(
                     effective_config,
                     video_dir=tmp_dir,
@@ -623,8 +821,6 @@ class FrontendExecutor:
                     on_crash=_on_page_crash,
                     telemetry=telemetry,
                 )
-                requests_log: list[dict[str, Any]] = []
-                responses_log: list[dict[str, Any]] = []
                 healing_log: list[dict[str, Any]] = []
                 downloads_log: list[dict[str, Any]] = []
                 dialogs_log: list[dict[str, Any]] = []
@@ -692,8 +888,8 @@ class FrontendExecutor:
                 page.on("response", _on_response)
                 video_obj = page.video
 
-                start_url = definition.get("start_url") or definition.get("target_route") or "/"
-                full_start = urljoin(project.base_url.rstrip("/") + "/", start_url.lstrip("/"))
+                start_url = scenario.start_url or steps_list[0]["url"]
+                full_start = resolve_route(project.base_url, start_url)
                 current_selector = full_start
 
                 exec_ctx = {
@@ -715,13 +911,13 @@ class FrontendExecutor:
                     "popups_log": popups_log,
                     "step_screenshots": step_screenshots,
                     "active_frame": None,
+                    "typed_only": [],  # texts typed since the last click, see AssertionEngine.assert_text
+                    "remember": remembered_fields(steps_list),
+                    "expected_statuses": scenario.expected_statuses,
+                    "expects_homepage": scenario.expects_homepage,
                 }
 
-                navigation_ms = 0
-                step_timings: list[dict[str, Any]] = []
-                steps_list = definition.get("steps", [])
-                first_step_navigates = bool(steps_list and steps_list[0].get("action") == "navigate")
-                if not first_step_navigates:
+                if scenario.start_url:
                     t_nav = time.monotonic()
                     NavigationService.navigate(
                         page,
@@ -732,6 +928,7 @@ class FrontendExecutor:
                         ready_check=definition.get("ready_check"),
                         retry_log=retry_log,
                     )
+                    ActionExecutor.verify_landing(page, full_start, exec_ctx)
                     navigation_ms = int((time.monotonic() - t_nav) * 1000)
                     if settings.ENABLE_VISUAL_INDICATORS:
                         _show_visual_indicator(page, f"Open: {start_url}")
@@ -741,8 +938,13 @@ class FrontendExecutor:
                         except Exception:
                             pass
 
+                paused_s += _hold(page, pause_ms)
                 for idx, step in enumerate(steps_list, start=1):
-                    if (time.monotonic() - t0) > test_timeout_s:
+                    current_step = step_results[idx - 1]
+                    if (time.monotonic() - t0 - paused_s) > test_timeout_s:
+                        if problems:  # the first problem is the reason, not the time that it took
+                            current_step = None
+                            break
                         raise BlockedTestError(
                             f"Overall test timeout ({test_timeout_s}s) exceeded before step {idx}."
                         )
@@ -768,17 +970,36 @@ class FrontendExecutor:
                             selector=step.get("selector"),
                             is_click=(action == "click"),
                         )
+                    # Never before a check: a short "Saved" message could be gone by then.
+                    if not _is_check(step):
+                        paused_s += _hold(page, pause_ms)
 
                     t_step = time.monotonic()
-                    ExecutionRecoveryService.run_step_with_recovery(
-                        page,
-                        idx,
-                        step,
-                        handler,
-                        exec_ctx,
-                        retry_log,
-                        max_step_retries,
-                    )
+                    try:
+                        self._run_step(page, idx, step, handler, exec_ctx, retry_log, max_step_retries)
+                    except Exception as exc:
+                        code = ErrorClassifier.classify(exc).code
+                        if page_crashed or not can_carry_on(
+                            page, code, str(exc), steps_list, idx - 1, len(problems), exec_ctx
+                        ):
+                            if not problems:
+                                raise
+                            goes_on = False
+                        else:
+                            goes_on = True
+                        problems.append(
+                            self._note_problem(page, exc, code, idx, step, current_step, current_selector, exec_ctx,
+                                               effective_config.record_screenshots and all(p.minor for p in problems), goes_on)
+                        )
+                        step_timings.append(
+                            {"step": idx, "action": action, "duration_ms": int((time.monotonic() - t_step) * 1000)}
+                        )
+                        for key in ("timeout_ms", "element_timeout_ms", "action_timeout_ms", "assertion_timeout_ms"):
+                            exec_ctx[key] = min(exec_ctx[key], SHORT_TIMEOUT_MS)
+                        current_step = None
+                        if not goes_on:
+                            break
+                        continue
                     step_timings.append(
                         {
                             "step": idx,
@@ -786,6 +1007,18 @@ class FrontendExecutor:
                             "duration_ms": int((time.monotonic() - t_step) * 1000),
                         }
                     )
+                    if action in ("fill", "type") and not _SEARCH_FIELD_RE.search(
+                        f"{step.get('selector')} {step.get('target_description')} {step.get('placeholder')}"
+                    ):
+                        exec_ctx["typed_only"].append(str(step.get("value") or ""))
+                    elif action not in _PASSIVE_ACTIONS:
+                        exec_ctx["typed_only"].clear()
+                    if exec_ctx.get("notes"):
+                        current_step["notes"] = redact_sensitive_data(exec_ctx.pop("notes"))
+                    if action == "click" and exec_ctx.get("page_messages"):
+                        current_step["page_messages"] = redact_sensitive_data(exec_ctx.pop("page_messages"))
+                    current_step["status"] = "passed"
+                    current_step = None
 
                     if (
                         effective_config.record_screenshots
@@ -798,9 +1031,23 @@ class FrontendExecutor:
                             step_screenshots.append(
                                 (f"step_{idx:02d}_{action}", page.screenshot(full_page=False))
                             )
+                            step_results[idx - 1]["screenshot"] = step_screenshots[-1][0]
                         except Exception:
                             pass
+                    if idx < len(steps_list) and not _is_check(steps_list[idx]):
+                        paused_s += _hold(page, pause_ms if _is_check(step) else pause_ms // 2)
 
+                serious = next((p for p in problems if not p.minor), None) or (
+                    problems[0] if any(s["status"] == "not_run" for s in step_results) else None
+                )
+                if serious is not None:
+                    current_action, current_selector = serious.action, serious.selector
+                    raise serious.error
+                if not scenario.verifies:
+                    raise BrowserScenarioError(
+                        "All steps ran, but the scenario has no executable assertion, so nothing shows that the "
+                        "expected result was reached."
+                    )
                 checks = definition.get("checks") or {}
                 steps_succeeded = True
                 strict_console = bool(checks.get("fail_on_console_error", True))
@@ -867,6 +1114,9 @@ class FrontendExecutor:
                         "popups": popups_log,
                         "captured_responses": responses_log,
                     }
+                if problems:
+                    forensic_snapshot = forensic_snapshot or {"page_url": page.url, "execution_state": "COMPLETED"}
+                    forensic_snapshot.update(functional_outcome="PASSED_WITH_WARNINGS", bug_classification="INCONCLUSIVE")
             except AssertionError as exc:
                 classified = ErrorClassifier.classify(exc)
                 result_status = "failed"
@@ -955,8 +1205,38 @@ class FrontendExecutor:
                     except Exception:
                         pass
 
+            _hold(page, pause_ms)  # the result stays visible at the end of the video
+            if not page_crashed and page is not None:
+                facts = page_facts(page, steps_list)
+            first = next((p for p in problems if not p.minor), problems[0] if problems else None)
+            if first is not None and result_status != "passed" and forensic_snapshot is not None:
+                # The report shows the moment when it went wrong, not the page where the test ended.
+                forensic_snapshot["page_url"] = first.page_url or forensic_snapshot.get("page_url")
+                screenshot_bytes = first.screenshot or screenshot_bytes
+                if first.diagnostics:
+                    forensic_snapshot["element_diagnostics"] = first.diagnostics
+            put_back = None
+            if current_step is not None or (problems and not self._undone(steps_list, step_results)):
+                put_back = self._put_settings_back(page, steps_list, exec_ctx)
+            elif problems and exec_ctx.get("may_be_saved") and any(s.get("action") == "restore_value" for s in steps_list):
+                put_back = True
+            if put_back is not None:
+                forensic_snapshot = forensic_snapshot or {}
+                forensic_snapshot["settings_put_back"] = put_back
+
             duration_ms = int((time.monotonic() - t0) * 1000)
         finally:
+            if current_step is not None and exec_ctx.get("notes"):
+                current_step["notes"] = redact_sensitive_data(exec_ctx.pop("notes"))
+            if current_step is not None:
+                current_step["status"] = "failed" if result_status == "failed" else "error"
+                current_step["error"] = error_desc
+                if screenshot_bytes is not None:
+                    current_step["screenshot"] = "failure"
+            try:
+                final_url = redact_url(page.url) if page is not None else None
+            except Exception:
+                final_url = None
             PageManager.close_page(page)
             trace_tmp = ctx_mgr.finalize_and_close(
                 context,
@@ -977,8 +1257,27 @@ class FrontendExecutor:
             cleaned_responses = [
                 {k: v for k, v in r.items() if k != "_ts"} for r in responses_log
             ]
-            if forensic_snapshot is None and (console_errors or network_errors or step_timings or navigation_ms):
+            if forensic_snapshot is None:
                 forensic_snapshot = {}
+            review = self.reviewer.review(
+                title=test_case.title, goal=test_case.expected_result or test_case.description or "",
+                steps=steps_list, states=step_results, facts=facts,
+            )
+            if review is not None:
+                forensic_snapshot["review"] = review
+                before_review = result_status
+                result_status, changes = reviewed_outcome(result_status, forensic_snapshot, steps_list, step_results, review)
+                forensic_snapshot.update(changes)
+                if result_status != before_review:
+                    forensic_snapshot["status_before_review"] = before_review
+            forensic_snapshot["step_results"] = step_results
+            forensic_snapshot["final_url"] = final_url
+            if scenario is not None and (scenario.preconditions or scenario.warnings):
+                # Stated by the scenario but not something the browser can check.
+                forensic_snapshot["scenario_notes"] = {
+                    "unverified_preconditions": scenario.preconditions,
+                    "warnings": scenario.warnings,
+                }
             if forensic_snapshot is not None:
                 if cleaned_responses and "captured_responses" not in forensic_snapshot:
                     forensic_snapshot["captured_responses"] = cleaned_responses
@@ -1078,7 +1377,7 @@ class FrontendExecutor:
                 len(retry_log),
                 (forensic_snapshot or {}).get("error_code") or "none",
                 os.getpid(),
-                (forensic_snapshot or {}).get("page_url") or start_url,
+                final_url,
             )
         finally:
             self.evidence.cleanup_temp_dir(tmp_dir)

@@ -23,13 +23,13 @@ describe('Authentication & Main Dashboard', () => {
 
     expect(screen.getByRole('heading', { name: 'Sign in to WebTester AI' })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: /Sign In/i }));
+    fireEvent.click(document.querySelector('button[type="submit"]')!);
     expect(screen.getByText('Email address is required.')).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText('Workspace Email'), {
       target: { value: 'invalid-email' },
     });
-    fireEvent.click(screen.getByRole('button', { name: /Sign In/i }));
+    fireEvent.click(document.querySelector('button[type="submit"]')!);
     expect(screen.getByText('Enter a valid email address.')).toBeTruthy();
   });
 
@@ -48,6 +48,14 @@ describe('Authentication & Main Dashboard', () => {
             database: 'connected',
             error: null,
           }),
+        } as Response;
+      }
+      if (url.endsWith('/auth/login')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({ user: { id: 1, email: 'tester@example.com', role: 'tester' } }),
         } as Response;
       }
       if (url.endsWith('/api/api/v1/projects')) {
@@ -123,7 +131,12 @@ describe('Authentication & Main Dashboard', () => {
           json: async () => [],
         } as Response;
       }
-      return { ok: true, status: 200, json: async () => [] } as Response;
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => [],
+      } as Response;
     });
 
     render(
@@ -135,7 +148,8 @@ describe('Authentication & Main Dashboard', () => {
     fireEvent.change(screen.getByLabelText('Workspace Email'), {
       target: { value: 'tester@example.com' },
     });
-    fireEvent.click(screen.getByRole('button', { name: /Sign In/i }));
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'CorrectPass123!' } });
+    fireEvent.click(document.querySelector('button[type="submit"]')!);
 
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'Dashboard' })).toBeTruthy();

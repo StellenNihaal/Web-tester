@@ -45,11 +45,7 @@ def persisted_functional_case_id(test_case: TestCase) -> str | None:
 
 def module_type_for(fc: FunctionalTestCase) -> Literal["frontend", "backend"]:
     """Map FunctionalTestCase execution scope to the existing MySQL testcase_module_enum."""
-    if fc.execution_scope == "backend":
-        return "backend"
-    if fc.execution_scope == "combined" and fc.steps and all(s.scope == "backend" for s in fc.steps):
-        return "backend"
-    return "frontend"
+    return "backend" if fc.runs_as_api else "frontend"
 
 
 def scenario_reference_id(raw: Mapping[str, Any]) -> str | None:

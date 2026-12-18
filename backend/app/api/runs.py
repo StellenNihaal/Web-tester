@@ -14,6 +14,9 @@ from app.schemas.execution import (
 )
 from app.security.access_control import get_current_user, verify_project_access
 from app.security.execution_policy import enforce_test_execution_policy
+from app.services.failure_explanation import result_responses
+from app.services.job_lifecycle import cancel_execution, publish
+from app.services.test_batches import add_batch_numbers
 from app.services.test_review import TestReviewService
 from app.workers.backend_worker import execute_backend_run_sync, run_backend_tests_task
 from app.workers.frontend_worker import execute_frontend_run_sync, run_frontend_tests_task
@@ -40,7 +43,7 @@ def get_test_run(
     project = db.query(Project).filter(Project.id == run.project_id).first()
     if project:
         verify_project_access(project, current_user)
-    return run
+    return add_batch_numbers(db, run.project_id, run.module_type, [run])[0]
 
 
 @router.get("/api/v1/runs/{run_id}/results", response_model=list[TestResultResponse])
@@ -48,20 +51,21 @@ def get_test_run_results(
     run_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-) -> list[TestResult]:
+) -> list[TestResultResponse]:
     run = db.query(TestRun).filter(TestRun.id == run_id).first()
     if run is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Test run not found")
     project = db.query(Project).filter(Project.id == run.project_id).first()
     if project:
         verify_project_access(project, current_user)
-    return (
+    results = (
         db.query(TestResult)
         .options(joinedload(TestResult.artifacts))
         .filter(TestResult.test_run_id == run_id)
         .order_by(TestResult.id.asc())
         .all()
     )
+    return result_responses(db, results)
 
 
 @router.post("/api/v1/runs/{run_id}/cancel", response_model=TestRunResponse)
@@ -77,7 +81,7 @@ def cancel_test_run(
     if project:
         verify_project_access(project, current_user)
     if run.status in ("queued", "running"):
-        run.status = "cancelled"
+        cancel_execution(db, run=run)
         db.commit()
         db.refresh(run)
     return run
@@ -129,14 +133,15 @@ def run_combined_tests(
         db.refresh(fe_run)
 
         if payload.async_mode:
-            task = run_frontend_tests_task.delay(
+            publish(
+                db,
+                run_frontend_tests_task,
                 fe_run.id,
                 payload.frontend_test_case_ids,
                 payload.confirm_destructive,
                 settings.ALLOW_LOCAL_TARGETS,
+                run=fe_run,
             )
-            fe_run.celery_task_id = task.id
-            db.commit()
             db.refresh(fe_run)
         else:
             execute_frontend_run_sync(
@@ -168,14 +173,15 @@ def run_combined_tests(
         db.refresh(be_run)
 
         if payload.async_mode:
-            task = run_backend_tests_task.delay(
+            publish(
+                db,
+                run_backend_tests_task,
                 be_run.id,
                 payload.backend_test_case_ids,
                 payload.confirm_destructive,
                 settings.ALLOW_LOCAL_TARGETS,
+                run=be_run,
             )
-            be_run.celery_task_id = task.id
-            db.commit()
             db.refresh(be_run)
         else:
             execute_backend_run_sync(

@@ -7,6 +7,20 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database.base import Base, DateTime6, UnsignedBigInt, utc_now
 
 
+class CrawlBatch(Base):
+    """One crawl that found pages. Its pages, and the tests generated from them, belong together."""
+
+    __tablename__ = "crawl_batches"
+
+    id: Mapped[int] = mapped_column(UnsignedBigInt, primary_key=True, autoincrement=True)
+    project_id: Mapped[int] = mapped_column(
+        UnsignedBigInt, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    start_url: Mapped[str] = mapped_column(String(1024), nullable=False)
+    page_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime6, default=utc_now, nullable=False)
+
+
 class DiscoveredPage(Base):
     """Route and DOM metadata discovered by the Frontend Discovery Engine."""
 
@@ -19,9 +33,13 @@ class DiscoveredPage(Base):
     project_id: Mapped[int] = mapped_column(
         UnsignedBigInt, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
     )
+    crawl_batch_id: Mapped[Optional[int]] = mapped_column(
+        UnsignedBigInt, ForeignKey("crawl_batches.id", ondelete="CASCADE"), nullable=True
+    )
     url: Mapped[str] = mapped_column(String(1024), nullable=False)
     route_path: Mapped[str] = mapped_column(String(512), nullable=False)
     title: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    category: Mapped[str] = mapped_column(String(40), default="other", server_default="other", nullable=False)
     requires_auth: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     http_status: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     interactive_elements: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)

@@ -2,10 +2,10 @@ import { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
-  Bug,
+  ArrowRight,
   Globe,
-  ListChecks,
   Pencil,
+  Search,
   Server,
   Trash2,
 } from 'lucide-react';
@@ -17,7 +17,10 @@ import {
   type Project,
   type ProjectCreatePayload,
 } from '../api/projects';
+import { formatDateTime } from '../components/dateTime';
 import { PageHeader } from '../components/layout/PageHeader';
+import { statusLabel } from '../components/testing/grouping';
+import { testingPath } from '../components/testing/testingPaths';
 import { ProjectFormModal } from '../components/projects/ProjectFormModal';
 import {
   Badge,
@@ -28,7 +31,7 @@ import {
   ConfirmDialog,
   EmptyState,
   LoadingState,
-  StatCard,
+  StatStrip,
   useToast,
 } from '../components/ui';
 
@@ -160,11 +163,6 @@ export function ProjectDetailPage() {
       <PageHeader
         title={project.name}
         description={project.base_url}
-        badge={
-          <Badge tone={project.target_verified ? 'green' : 'amber'}>
-            {project.target_verified ? 'Verified' : 'Pending Verification'}
-          </Badge>
-        }
         actions={
           <>
             <Button
@@ -184,7 +182,7 @@ export function ProjectDetailPage() {
               Edit
             </Button>
             <Button
-              variant="danger"
+              variant="danger-quiet"
               size="sm"
               icon={<Trash2 className="h-3.5 w-3.5" />}
               onClick={() => setDeleteOpen(true)}
@@ -195,46 +193,94 @@ export function ProjectDetailPage() {
         }
       />
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4 mb-6">
-        <StatCard label="Discovered Pages" value={counts.pages} icon={<Globe className="h-4 w-4" />} />
-        <StatCard label="API Endpoints" value={counts.endpoints} icon={<Server className="h-4 w-4" />} />
-        <StatCard label="Test Cases" value={counts.testCases} icon={<ListChecks className="h-4 w-4" />} />
-        <StatCard label="Bug Reports" value={counts.reports} icon={<Bug className="h-4 w-4" />} />
+      <div className="mb-5 grid grid-cols-1 gap-5 lg:grid-cols-3">
+        {[
+          {
+            path: testingPath('frontend', 'setup', { projectId: project.id }),
+            title: 'Frontend Testing',
+            text: 'Crawl the website and test its pages in a real browser.',
+            found: `${counts.pages} page(s) found`,
+            icon: <Globe className="h-5 w-5" />,
+          },
+          {
+            path: testingPath('backend', 'setup', { projectId: project.id }),
+            title: 'Backend Testing',
+            text: 'Import the API and test its answers.',
+            found: `${counts.endpoints} endpoint(s) found`,
+            icon: <Server className="h-5 w-5" />,
+          },
+          {
+            path: `/seo-testing?project=${project.id}`,
+            title: 'SEO Testing',
+            text: 'Check whether Google can find and show the pages.',
+            found: 'Uses the pages of a crawl',
+            icon: <Search className="h-5 w-5" />,
+          },
+        ].map((item) => (
+          <Card key={item.title}>
+            <CardBody className="flex flex-wrap items-center gap-4">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
+                {item.icon}
+              </span>
+              <div className="min-w-40 flex-1">
+                <h2 className="text-base font-semibold text-slate-900">{item.title}</h2>
+                <p className="text-xs text-slate-500">{item.text}</p>
+                <p className="mt-1 text-xs font-medium text-slate-700">{item.found}</p>
+              </div>
+              <Button
+                icon={<ArrowRight className="h-4 w-4" />}
+                aria-label={`Open ${item.title}`}
+                onClick={() => navigate(item.path)}
+              >
+                Open
+              </Button>
+            </CardBody>
+          </Card>
+        ))}
+      </div>
+
+      <div className="mb-5">
+        <StatStrip
+          items={[
+            { label: 'Test Cases', value: counts.testCases },
+            { label: 'Bug Reports', value: counts.reports },
+          ]}
+        />
       </div>
 
       <Card>
-        <CardHeader title="Configuration & Metadata" />
+        <CardHeader title="Project settings" description="Click Edit above to change them." />
         <CardBody>
           <dl className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">
             <div>
-              <dt className="text-xs font-medium uppercase tracking-wider text-slate-500">Website URL</dt>
-              <dd className="mt-1 font-mono text-slate-900">{project.base_url}</dd>
+              <dt className="text-xs font-medium text-slate-500">Website URL</dt>
+              <dd className="mt-0.5 break-all text-slate-900">{project.base_url}</dd>
             </div>
             <div>
-              <dt className="text-xs font-medium uppercase tracking-wider text-slate-500">Environment</dt>
+              <dt className="text-xs font-medium text-slate-500">Environment</dt>
               <dd className="mt-1">
                 <Badge tone={project.environment_type === 'production' ? 'red' : 'blue'}>
-                  {project.environment_type}
+                  {statusLabel(project.environment_type)}
                 </Badge>
               </dd>
             </div>
             <div>
-              <dt className="text-xs font-medium uppercase tracking-wider text-slate-500">API Base URL</dt>
-              <dd className="mt-1 font-mono text-slate-900">{project.api_base_url ?? '—'}</dd>
+              <dt className="text-xs font-medium text-slate-500">API Base URL</dt>
+              <dd className="mt-0.5 break-all text-slate-900">{project.api_base_url ?? '—'}</dd>
             </div>
             <div>
-              <dt className="text-xs font-medium uppercase tracking-wider text-slate-500">Swagger / OpenAPI URL</dt>
-              <dd className="mt-1 font-mono text-slate-900">{project.swagger_url ?? '—'}</dd>
+              <dt className="text-xs font-medium text-slate-500">Swagger / OpenAPI URL</dt>
+              <dd className="mt-0.5 break-all text-slate-900">{project.swagger_url ?? '—'}</dd>
             </div>
             <div>
-              <dt className="text-xs font-medium uppercase tracking-wider text-slate-500">Allowed Domains</dt>
+              <dt className="text-xs font-medium text-slate-500">Allowed Domains</dt>
               <dd className="mt-1 text-slate-900">{project.allowed_domains.join(', ')}</dd>
             </div>
             <div>
-              <dt className="text-xs font-medium uppercase tracking-wider text-slate-500">Created / Updated</dt>
+              <dt className="text-xs font-medium text-slate-500">Created / Updated</dt>
               <dd className="mt-1 text-slate-700">
-                {new Date(project.created_at).toLocaleString()} · Updated{' '}
-                {new Date(project.updated_at).toLocaleString()}
+                {formatDateTime(project.created_at)} · Updated{' '}
+                {formatDateTime(project.updated_at)}
               </dd>
             </div>
           </dl>

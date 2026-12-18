@@ -84,6 +84,11 @@ def _start_action_test_server():
                 <button class="dup-btn">Dup 1</button>
                 <button class="dup-btn">Dup 2</button>
 
+                <!-- 9b. Two dropdowns sharing one id, and a radio group sharing one name -->
+                <select id="dup-list"><option>Select Location</option><option>Housing Board</option><option>Both</option></select>
+                <select id="dup-list"><option>Select Language</option><option>English</option><option>Both</option></select>
+                <input type="radio" name="trigger" value="a"><input type="radio" name="trigger" value="b">
+
                 <!-- 10. Iframe -->
                 <iframe id="child-frame" src="/frame-child"></iframe>
 
@@ -230,6 +235,17 @@ def test_action_engine_scenarios() -> None:
             with pytest.raises(BlockedTestError, match="Ambiguous locator"):
                 _run_steps(page, base, [{"action": "click", "selector": ".dup-btn"}])
             _run_steps(page, base, [{"action": "assert_element_count", "selector": ".dup-btn", "expected_count": 2}])
+
+            # 9b. The dropdown that offers the choice is used; a group counts as visible; nothing else is guessed
+            _run_steps(page, base, [{"action": "select", "selector": "select#dup-list", "value": "English"}])
+            chosen = page.locator("select#dup-list").evaluate_all("els => els.map((e) => e.value)")
+            assert chosen == ["Select Location", "English"]
+            for wanted in ("Both", "Not offered"):
+                with pytest.raises(BlockedTestError, match="Ambiguous locator"):
+                    _run_steps(page, base, [{"action": "select", "selector": "select#dup-list", "value": wanted}])
+            _run_steps(page, base, [{"action": "assert_visible", "selector": 'input[name="trigger"]'}])
+            with pytest.raises(BlockedTestError, match="Ambiguous locator"):
+                _run_steps(page, base, [{"action": "click", "selector": 'input[name="trigger"]'}])
 
             # 10. Iframe switching
             _run_steps(

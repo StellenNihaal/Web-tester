@@ -13,7 +13,11 @@ from app.database.session import SessionLocal
 from app.models.execution import TestRun
 from app.models.job import BackgroundJob
 from app.models.project import Project
+from app.services.auth_preparation import AuthOutcome, AuthPreparationService
+from app.services.api_discovery import ApiDiscoveryService
+from app.services.job_lifecycle import fail_run, run_id_of
 from app.services.route_discovery import CrawlConfig, RouteDiscoveryService
+from app.services.seo_checker import SeoCheckService
 from app.services.test_generator import TestGeneratorService
 from app.workers.backend_worker import execute_backend_run_sync
 from app.workers.celery_app import celery_app
@@ -63,10 +67,9 @@ def reconcile_stale_jobs(
     stale_after_s: int | None = None,
     project_id: int | None = None,
 ) -> int:
-    """Mark jobs stuck in 'running' beyond stale_after_s (or undispatched 'queued' auto_signup jobs) as failed."""
+    """Mark jobs as failed that are 'running' without a heartbeat, or 'queued' but never published, for stale_after_s."""
     from sqlalchemy import and_, or_
     from sqlalchemy.orm.attributes import flag_modified
-    from app.models.execution import TestResult
 
     timeout_s = max(1, int(stale_after_s if stale_after_s is not None else settings.STALE_JOB_TIMEOUT_S))
     cutoff = utc_now() - timedelta(seconds=timeout_s)
@@ -74,7 +77,6 @@ def reconcile_stale_jobs(
         or_(
             and_(BackgroundJob.status == "running", BackgroundJob.updated_at < cutoff),
             and_(
-                BackgroundJob.job_type == "auto_signup",
                 BackgroundJob.status == "queued",
                 BackgroundJob.celery_task_id.is_(None),
                 BackgroundJob.updated_at < cutoff,
@@ -84,9 +86,11 @@ def reconcile_stale_jobs(
     if project_id is not None:
         query = query.filter(BackgroundJob.project_id == project_id)
 
-    stale_jobs = query.all()
-    if not stale_jobs:
+    stale_ids = [job.id for job in query]
+    if not stale_ids:
         return 0
+    # Checked again under a lock: a worker may have finished one of them in the meantime.
+    stale_jobs = query.filter(BackgroundJob.id.in_(stale_ids)).populate_existing().with_for_update().all()
 
     now = utc_now()
     for job in stale_jobs:
@@ -98,7 +102,7 @@ def reconcile_stale_jobs(
             else "Worker heartbeat lost (stale job recovered)"
         )
         job.error_details = (
-            f"Auto Signup job remained in 'queued' without Celery task_id for >{timeout_s}s."
+            f"{'Auto Signup job' if job.job_type == 'auto_signup' else 'Job'} remained in 'queued' without Celery task_id for >{timeout_s}s."
             if was_queued_undispatched
             else (
                 f"Job remained in 'running' state without worker heartbeat for >{timeout_s}s "
@@ -140,17 +144,7 @@ def reconcile_stale_jobs(
             updated_ref["batch_status"] = "PARTIALLY_COMPLETED" if has_completed else "FAILED"
             job.result_reference = updated_ref
             flag_modified(job, "result_reference")
-        run_id = ref.get("run_id") if isinstance(ref, dict) else None
-        if run_id:
-            run = db.query(TestRun).filter(TestRun.id == run_id).first()
-            if run is not None and run.status in ("queued", "running"):
-                persisted_rows = db.query(TestResult).filter(TestResult.test_run_id == run.id).all()
-                if persisted_rows:
-                    run.passed_tests = sum(1 for r in persisted_rows if r.status == "passed")
-                    run.failed_tests = sum(1 for r in persisted_rows if r.status == "failed")
-                    run.error_tests = sum(1 for r in persisted_rows if r.status == "error")
-                run.status = "failed"
-                run.finished_at = now
+        fail_run(db, run_id_of(job))
     db.commit()
     return len(stale_jobs)
 
@@ -176,6 +170,12 @@ def _is_job_cancelled(job_id: int) -> bool:
         return job is not None and job.status == "cancelled"
     finally:
         db.close()
+
+
+def _was_job_given_up(job_id: int) -> bool:
+    """True if the job was marked failed while this worker still had it, for example after the computer slept."""
+    with SessionLocal() as db:
+        return db.query(BackgroundJob.status).filter(BackgroundJob.id == job_id).scalar() == "failed"
 
 
 def _mark_job_started(db, job_id: int) -> BackgroundJob | None:
@@ -207,43 +207,69 @@ def _claim_queued_job(db, job_id: int) -> BackgroundJob | None:
 
 
 def _mark_job_completed(db, job: BackgroundJob, result_ref: dict[str, Any], step: str) -> None:
-    db.refresh(job)
-    if job.status == "cancelled":
-        job.completed_at = job.completed_at or utc_now()
-        db.commit()
-        return
-    job.status = "completed"
-    job.progress_percent = 100
-    job.current_step = step[:255]
-    job.result_reference = result_ref
-    job.completed_at = utc_now()
+    """Complete a running job. One that was cancelled or marked failed in the meantime stays that way."""
+    completed = (
+        db.query(BackgroundJob)
+        .filter(BackgroundJob.id == job.id, BackgroundJob.status == "running")
+        .update(
+            {
+                "status": "completed",
+                "progress_percent": 100,
+                "current_step": step[:255],
+                "result_reference": result_ref,
+                "completed_at": utc_now(),
+            },
+            synchronize_session=False,
+        )
+    )
     db.commit()
+    db.refresh(job)
+    if not completed:
+        logger.warning("Job %s was already %s when its work ended", job.id, job.status)
 
 
 def _mark_job_failed(db, job_id: int, exc: Exception) -> None:
     db.rollback()
     job = db.query(BackgroundJob).filter(BackgroundJob.id == job_id).first()
-    if job is None or job.status == "cancelled":
+    if job is None or job.status in ("completed", "failed", "cancelled"):
         return
-    now = utc_now()
     job.status = "failed"
     job.current_step = "Failed"
     job.error_details = str(exc)
-    job.completed_at = now
-    ref = job.result_reference or {}
-    run_id = ref.get("run_id") if isinstance(ref, dict) else None
-    if run_id:
-        run = db.query(TestRun).filter(TestRun.id == run_id).first()
-        if run is not None and run.status in ("queued", "running"):
-            run.status = "failed"
-            run.finished_at = now
+    job.completed_at = utc_now()
+    fail_run(db, run_id_of(job))
     db.commit()
+
+
+def _queue_after_crawl(db: Session, crawl_job: BackgroundJob, job_type: str, payload: dict[str, Any]) -> int:
+    """Continue with test generation or an SEO check. No test runs by this: each one still waits for approval."""
+    task = {"frontend_test_generation": generate_frontend_tests_job_task, "seo_check": seo_check_job_task}[job_type]
+    job = BackgroundJob(
+        project_id=crawl_job.project_id,
+        user_id=crawl_job.user_id,
+        job_type=job_type,
+        status="queued",
+        progress_percent=0,
+        current_step="Queued",
+        request_payload=payload,
+        idempotency_key=f"{job_type}-after-crawl-{crawl_job.id}",
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+    try:
+        job.celery_task_id = task.delay(job.id).id
+        db.commit()
+    except Exception as exc:  # the crawl itself succeeded, so only the follow-up is marked as failed
+        logger.warning("Could not queue %s after crawl job %s", job_type, crawl_job.id, exc_info=True)
+        _mark_job_failed(db, job.id, exc)
+    return job.id
 
 
 def execute_crawl_job_sync(job_id: int) -> dict[str, Any]:
     db = SessionLocal()
     try:
-        job = _mark_job_started(db, job_id)
+        job = _claim_queued_job(db, job_id)
         if job is None:
             return {"job_id": job_id, "skipped": True}
         project = db.query(Project).filter(Project.id == job.project_id).first()
@@ -251,25 +277,67 @@ def execute_crawl_job_sync(job_id: int) -> dict[str, Any]:
             raise ValueError(f"Project {job.project_id} not found.")
 
         req = job.request_payload or {}
-        cfg = CrawlConfig(
-            max_depth=int(req.get("max_depth", 2)),
-            max_pages=int(req.get("max_pages", 20)),
-            timeout_ms=int(req.get("timeout_ms", 15000)),
-            browser=str(req.get("browser", "chromium")),
-            viewport_width=int(req.get("viewport_width", 1280)),
-            viewport_height=int(req.get("viewport_height", 720)),
-            allow_local=settings.ALLOW_LOCAL_TARGETS,
-        )
+        options: dict[str, Any] = {
+            "browser": str(req.get("browser", "chromium")),
+            "viewport_width": int(req.get("viewport_width", 1280)),
+            "viewport_height": int(req.get("viewport_height", 720)),
+            "allow_local": settings.ALLOW_LOCAL_TARGETS,
+        }
+        if req.get("auto_limits"):
+            cfg = CrawlConfig.automatic(**options)
+        else:
+            max_pages = int(req.get("max_pages", 20))
+            cfg = CrawlConfig(
+                max_depth=int(req.get("max_depth", 2)),
+                max_pages=max_pages,
+                timeout_ms=int(req.get("timeout_ms", 15000)),
+                max_duration_s=max(180, min(max_pages * 8, 1200)),  # a signed-in page takes several seconds
+                **options,
+            )
+        auth: AuthOutcome | None = None
         with _JobHeartbeat(job_id):
-            pages = RouteDiscoveryService(db).discover_project_pages(
+            if req.get("auth_mode", "none") == "auto":
+                auth = AuthPreparationService(db, allow_local=cfg.allow_local, timeout_ms=cfg.timeout_ms).prepare(
+                    project,
+                    start_url=req.get("start_url"),
+                    auth_profile_id=req.get("auth_profile_id"),
+                    confirm_production_signup=bool(req.get("confirm_production_signup")),
+                    user_id=job.user_id,
+                    progress_cb=lambda pct, step: _update_job_progress(job_id, pct, step),
+                )
+                if auth.authenticated:
+                    cfg.auth_profile_id = auth.auth_profile_id
+                    cfg.signed_in_start_url = auth.landing_url or project.base_url
+            crawler = RouteDiscoveryService(db)
+            pages = crawler.discover_project_pages(
                 project=project,
                 start_url=req.get("start_url"),
                 config=cfg,
                 progress_cb=lambda pct, step: _update_job_progress(job_id, pct, step),
                 cancel_check=lambda: _is_job_cancelled(job_id),
             )
-        result_ref = {"pages_discovered": len(pages), "page_ids": [p.id for p in pages]}
-        _mark_job_completed(db, job, result_ref, f"Discovered {len(pages)} page(s)")
+        result_ref: dict[str, Any] = {"pages_discovered": len(pages), "page_ids": [p.id for p in pages]}
+        if pages:
+            result_ref["crawl_batch_id"] = pages[0].crawl_batch_id
+        result_ref["pages_left"] = crawler.pages_left
+        step = f"Discovered {len(pages)} page(s)"
+        if auth is not None:
+            signed_in_pages = sum((p.interactive_elements or {}).get("access") == "authenticated" for p in pages)
+            result_ref["authentication"] = {**auth.to_dict(), "signed_in_pages": signed_in_pages}
+            step += f", {signed_in_pages} of them signed in" if auth.authenticated else ", public pages only"
+        if crawler.pages_left:
+            step += ". The limit was reached, so the site has more pages"
+        if pages and not _is_job_cancelled(job_id):
+            batch = {"crawl_batch_id": pages[0].crawl_batch_id}
+            if req.get("generate_tests"):
+                result_ref["generation_job_id"] = _queue_after_crawl(
+                    db, job, "frontend_test_generation", {"cover_all_pages": True, **batch}
+                )
+            if req.get("check_seo"):
+                result_ref["seo_job_id"] = _queue_after_crawl(
+                    db, job, "seo_check", {**batch, "suggest_texts": bool(req.get("suggest_texts"))}
+                )
+        _mark_job_completed(db, job, result_ref, step)
         return {"job_id": job_id, **result_ref}
     except Exception as exc:
         logger.exception("Crawl job %s failed", job_id)
@@ -279,10 +347,70 @@ def execute_crawl_job_sync(job_id: int) -> dict[str, Any]:
         db.close()
 
 
+def execute_api_capture_job_sync(job_id: int) -> dict[str, Any]:
+    db = SessionLocal()
+    try:
+        job = _claim_queued_job(db, job_id)
+        if job is None:
+            return {"job_id": job_id, "skipped": True}
+        project = db.query(Project).filter(Project.id == job.project_id).first()
+        if project is None:
+            raise ValueError(f"Project {job.project_id} not found.")
+        with _JobHeartbeat(job_id):
+            endpoints = ApiDiscoveryService(db).capture_browser_network(
+                project,
+                **(job.request_payload or {}),
+                allow_local=settings.ALLOW_LOCAL_TARGETS,
+                progress_cb=lambda pct, step: _update_job_progress(job_id, pct, step),
+                cancel_check=lambda: _is_job_cancelled(job_id),
+            )
+        result_ref = {"module_type": "backend", "endpoints_discovered": len(endpoints)}
+        _mark_job_completed(db, job, result_ref, f"Found {len(endpoints)} API(s)")
+        return {"job_id": job_id, **result_ref}
+    except Exception as exc:
+        logger.exception("API capture job %s failed", job_id)
+        _mark_job_failed(db, job_id, exc)
+        return {"job_id": job_id, "status": "failed", "error": str(exc)}
+    finally:
+        db.close()
+
+
+def execute_seo_check_job_sync(job_id: int) -> dict[str, Any]:
+    db = SessionLocal()
+    try:
+        job = _claim_queued_job(db, job_id)
+        if job is None:
+            return {"job_id": job_id, "skipped": True}
+        project = db.query(Project).filter(Project.id == job.project_id).first()
+        if project is None:
+            raise ValueError(f"Project {job.project_id} not found.")
+        with _JobHeartbeat(job_id):
+            report = SeoCheckService(db).run(
+                project,
+                **(job.request_payload or {}),
+                progress_cb=lambda pct, step: _update_job_progress(job_id, pct, step),
+                cancel_check=lambda: _is_job_cancelled(job_id),
+            )
+        if report is None:
+            return {"job_id": job_id, "status": "cancelled"}
+        problems = report.high_count + report.medium_count + report.low_count
+        result_ref = {"module_type": "seo", "seo_report_id": report.id, "score": report.score}
+        _mark_job_completed(
+            db, job, result_ref, f"Score {report.score} of 100, {problems} kind(s) of problems on {report.pages_checked} page(s)"
+        )
+        return {"job_id": job_id, **result_ref}
+    except Exception as exc:
+        logger.exception("SEO check job %s failed", job_id)
+        _mark_job_failed(db, job_id, exc)
+        return {"job_id": job_id, "status": "failed", "error": str(exc)}
+    finally:
+        db.close()
+
+
 def execute_generate_frontend_job_sync(job_id: int) -> dict[str, Any]:
     db = SessionLocal()
     try:
-        job = _mark_job_started(db, job_id)
+        job = _claim_queued_job(db, job_id)
         if job is None:
             return {"job_id": job_id, "skipped": True}
         project = db.query(Project).filter(Project.id == job.project_id).first()
@@ -291,9 +419,12 @@ def execute_generate_frontend_job_sync(job_id: int) -> dict[str, Any]:
 
         req = job.request_payload or {}
         with _JobHeartbeat(job_id):
-            cases = TestGeneratorService(db).generate_frontend_tests(
+            generator = TestGeneratorService(db, job_id=job_id)
+            cases = generator.generate_frontend_tests(
                 project,
                 max_cases=int(req.get("max_cases", 10)),
+                cover_all_pages=bool(req.get("cover_all_pages")),
+                crawl_batch_id=req.get("crawl_batch_id"),
                 focus=req.get("focus"),
                 progress_cb=lambda pct, step: _update_job_progress(job_id, pct, step),
             )
@@ -302,7 +433,11 @@ def execute_generate_frontend_job_sync(job_id: int) -> dict[str, Any]:
             "generated_count": len(cases),
             "test_case_ids": [c.id for c in cases],
         }
-        _mark_job_completed(db, job, result_ref, f"Generated {len(cases)} frontend test case(s)")
+        step = f"Generated {len(cases)} frontend test case(s)"
+        if generator.generation_note:
+            result_ref["note"] = generator.generation_note
+            step += f". {generator.generation_note}"
+        _mark_job_completed(db, job, result_ref, step)
         return {"job_id": job_id, **result_ref}
     except Exception as exc:
         logger.exception("Frontend generation job %s failed", job_id)
@@ -315,7 +450,7 @@ def execute_generate_frontend_job_sync(job_id: int) -> dict[str, Any]:
 def execute_generate_backend_job_sync(job_id: int) -> dict[str, Any]:
     db = SessionLocal()
     try:
-        job = _mark_job_started(db, job_id)
+        job = _claim_queued_job(db, job_id)
         if job is None:
             return {"job_id": job_id, "skipped": True}
         project = db.query(Project).filter(Project.id == job.project_id).first()
@@ -324,7 +459,7 @@ def execute_generate_backend_job_sync(job_id: int) -> dict[str, Any]:
 
         req = job.request_payload or {}
         with _JobHeartbeat(job_id):
-            cases = TestGeneratorService(db).generate_backend_tests(
+            cases = TestGeneratorService(db, job_id=job_id).generate_backend_tests(
                 project,
                 max_cases=int(req.get("max_cases", 10)),
                 focus=req.get("focus"),
@@ -356,7 +491,7 @@ def execute_run_job_sync(
 ) -> dict[str, Any]:
     db = SessionLocal()
     try:
-        job = _mark_job_started(db, job_id)
+        job = _claim_queued_job(db, job_id)
         if job is None:
             return {"job_id": job_id, "skipped": True}
         _update_job_progress(job_id, 25, f"Executing {len(test_case_ids)} {module_type} test(s)")
@@ -382,6 +517,10 @@ def execute_run_job_sync(
 
 @celery_app.task(
     name="workers.crawl_website_job",
+    # Up to 8 minutes as a visitor, 35 signed in, and 8 for the check which pages need the login.
+    # Keep this below one hour: after that Redis hands an unfinished job out a second time.
+    soft_time_limit=3300,
+    time_limit=3480,
     autoretry_for=(OperationalError,),
     retry_backoff=True,
     max_retries=2,
@@ -391,7 +530,33 @@ def crawl_website_job_task(job_id: int) -> dict[str, Any]:
 
 
 @celery_app.task(
+    name="workers.api_capture_job",
+    autoretry_for=(OperationalError,),
+    retry_backoff=True,
+    max_retries=2,
+)
+def api_capture_job_task(job_id: int) -> dict[str, Any]:
+    return execute_api_capture_job_sync(job_id)
+
+
+@celery_app.task(
+    name="workers.seo_check_job",
+    # See PAGES_TIME_S and LINKS_TIME_S in seo_checker.py.
+    soft_time_limit=3300,
+    time_limit=3480,
+    autoretry_for=(OperationalError,),
+    retry_backoff=True,
+    max_retries=2,
+)
+def seo_check_job_task(job_id: int) -> dict[str, Any]:
+    return execute_seo_check_job_sync(job_id)
+
+
+@celery_app.task(
     name="workers.generate_frontend_tests_job",
+    # One AI request per group of pages, each taking up to some minutes.
+    soft_time_limit=3300,
+    time_limit=3480,
     autoretry_for=(OperationalError,),
     retry_backoff=True,
     max_retries=2,
@@ -412,6 +577,9 @@ def generate_backend_tests_job_task(job_id: int) -> dict[str, Any]:
 
 @celery_app.task(
     name="workers.run_frontend_tests_job",
+    # Many tests with videos, steps that are waited for, and one AI answer per test.
+    soft_time_limit=3300,
+    time_limit=3480,
     autoretry_for=(OperationalError,),
     retry_backoff=True,
     max_retries=1,
@@ -500,6 +668,7 @@ def _finalize_capability_test_run(
     *,
     cancelled: bool,
     case_errors: list[str],
+    given_up: bool = False,
 ) -> str | None:
     """Aggregate authoritative TestResult counts and finalize TestRun once."""
     from app.models.execution import TestResult
@@ -525,7 +694,7 @@ def _finalize_capability_test_run(
     test_run.finished_at = utc_now()
     if cancelled:
         test_run.status = "cancelled"
-    elif case_errors:
+    elif case_errors or given_up:
         test_run.status = "failed"
     else:
         test_run.status = "completed"
@@ -534,7 +703,7 @@ def _finalize_capability_test_run(
     db.refresh(test_run)
 
     report_warning: str | None = None
-    if not cancelled and total > 0:
+    if not cancelled and not given_up and total > 0:
         try:
             ReportGeneratorService(db).generate_for_run(test_run)
         except Exception as rep_exc:
@@ -627,6 +796,8 @@ def execute_capability_plan_job_sync(
                 if _is_job_cancelled(job_id):
                     was_cancelled = True
                     break
+                if _was_job_given_up(job_id):
+                    break
                 pct = 15 + int(((idx) / max(1, total)) * 80)
                 _update_job_progress(job_id, pct, f"Executing {cid} case {idx + 1}/{total}")
 
@@ -690,6 +861,7 @@ def execute_capability_plan_job_sync(
         if not was_cancelled and _is_job_cancelled(job_id):
             was_cancelled = True
 
+        given_up = _was_job_given_up(job_id)
         report_warning: str | None = None
         if test_run is not None:
             report_warning = _finalize_capability_test_run(
@@ -697,6 +869,7 @@ def execute_capability_plan_job_sync(
                 test_run,
                 cancelled=was_cancelled,
                 case_errors=case_errors,
+                given_up=given_up,
             )
 
         report_summary = cap.summarize_for_report(results)
@@ -719,7 +892,7 @@ def execute_capability_plan_job_sync(
             db.commit()
         elif case_errors:
             db.refresh(job)
-            if job.status != "cancelled":
+            if job.status == "running":
                 job.status = "failed"
                 job.current_step = f"Capability '{cid}' failed ({len(case_errors)} case error(s))"[:255]
                 job.error_details = "; ".join(case_errors)[:2000]

@@ -4,6 +4,7 @@ from app.models.auth_profile import AuthProfile
 from app.models.execution import TestRun
 from app.models.project import Project
 from app.models.test_case import TestCase
+from app.services.job_lifecycle import claim_queued_run, fail_run, is_run_active
 from app.workers.celery_app import celery_app
 
 
@@ -20,6 +21,8 @@ def execute_backend_run_sync(
         test_run = db.query(TestRun).filter(TestRun.id == run_id).first()
         if test_run is None:
             raise ValueError(f"TestRun {run_id} not found.")
+        if not claim_queued_run(db, test_run):
+            return {"run_id": run_id, "status": test_run.status, "skipped": True}
         project = db.query(Project).filter(Project.id == test_run.project_id).first()
         assert project is not None
 
@@ -47,8 +50,14 @@ def execute_backend_run_sync(
             auth_profile=auth_profile,
             confirm_destructive=confirm_destructive,
             allow_local=allow_local,
+            should_continue=lambda: is_run_active(run_id),
         )
         return {"run_id": completed.id, "status": completed.status}
+    except Exception:
+        db.rollback()
+        fail_run(db, run_id)
+        db.commit()
+        raise
     finally:
         db.close()
 

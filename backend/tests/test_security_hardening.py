@@ -19,11 +19,12 @@ def test_security_headers_present(client: TestClient) -> None:
 def test_project_level_access_control_and_audit_logs(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
+    signed_in_as,
 ) -> None:
     monkeypatch.setattr(settings, "ALLOW_LOCAL_TARGETS", True)
 
-    owner_headers = {"X-User-Email": "owner@example.com"}
-    other_headers = {"X-User-Email": "other@example.com"}
+    owner_headers = signed_in_as("owner@example.com")
+    other_headers = signed_in_as("other@example.com")
 
     create_resp = client.post(
         "/api/v1/projects",
@@ -67,9 +68,9 @@ def test_project_level_access_control_and_audit_logs(
         finally:
             db.close()
 
-        # Production mode requires authentication header
+        # Production mode requires a session too
         monkeypatch.setattr(settings, "APP_ENV", "production")
-        unauth = client.get(f"/api/v1/projects/{project_id}")
+        unauth = TestClient(client.app).get(f"/api/v1/projects/{project_id}")
         assert unauth.status_code == 401
     finally:
         monkeypatch.setattr(settings, "APP_ENV", "development")

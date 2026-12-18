@@ -98,9 +98,11 @@ Query parameters:
       "ended_at": "2026-12-08T13:07:12.520000",
       "preconditions": ["Browser open"],
       "test_steps": [{"action": "navigate", "url": "/login"}],
+      "step_outcomes": ["passed"],
       "expected_result": "Login form visible",
       "actual_result": "Login form visible",
       "error_message": null,
+      "explanation": null,
       "execution_duration_ms": 420,
       "related_target": "/login",
       "screenshot_references": [],
@@ -129,8 +131,8 @@ Query parameters:
 ### Failure Classification & Confirmed Bugs vs. Suspected Failures
 Each test case result is assigned a `failure_category`:
 - **`PASSED`**: All required assertions passed.
-- **`CONFIRMED_BUG`**: A `failed` test backed by a persisted `BugReport` record in `bug_reports`.
-- **`SUSPECTED_FAILURE`**: A `failed` test without a `BugReport` yet (pending triage).
+- **`CONFIRMED_BUG`**: A `failed` test with a `BugReport` that is proven. For frontend tests (`app/services/bug_evidence.py`) proof is a server error (5xx) or a script error of the website, a page that is too wide at phone size, a change that the website said it saved but did not keep, or a person who set the bug to `acknowledged` (shown as "confirmed"). `BugReportResponse.confirmation` gives the reason. Failed backend tests count as confirmed as before.
+- **`SUSPECTED_FAILURE`**: Any other `failed` test: a possible bug. A failed check alone can also be a mistake in the test. This is decided when a report is read, so it also applies to older runs.
 - **`BLOCKED`**: An `error` test blocked by navigation timeouts (e.g., `Page.goto: Timeout ...`), locator timeouts, authentication issues, or environment restrictions. Blocked tests never automatically create `BugReport`s.
 - **`INFRASTRUCTURE_ERROR`**: An `error` test caused by browser/context crashes, Playwright/worker failures, or network connection refusals.
 - **`SKIPPED`**: Skipped during execution.

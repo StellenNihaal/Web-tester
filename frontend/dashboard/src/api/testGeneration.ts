@@ -8,6 +8,10 @@ export interface GenerateTestsPayload {
 export interface TestCaseRecord {
   id: number;
   project_id: number;
+  /** The crawl this frontend test was generated from. */
+  crawl_batch_id?: number | null;
+  /** The test batch this test was written in. */
+  generation_job_id?: number | null;
   module_type: 'frontend' | 'backend';
   title: string;
   description: string;

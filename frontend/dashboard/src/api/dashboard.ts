@@ -21,6 +21,7 @@ export interface TestRunSummary {
   passed_tests: number;
   failed_tests: number;
   error_tests: number;
+  test_batch_numbers?: number[];
   created_at: string;
 }
 

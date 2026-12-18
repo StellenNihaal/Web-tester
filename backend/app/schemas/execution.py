@@ -49,7 +49,13 @@ class TestResultResponse(BaseModel):
     id: int
     test_run_id: int
     test_case_id: int
+    test_title: Optional[str] = None
     status: str
+    explanation: Optional[str] = None  # why a frontend test did not pass, or needs a look, in plain words
+    with_warnings: bool = False  # passed, but something on the way was not as it should be
+    step_outcomes: list[str] = []  # passed, failed, error or not_run for each step of the test
+    step_notes: list[str] = []
+    review: Optional[dict[str, Any]] = None  # the AI's answer: goal_reached (yes, no, unsure), reason, evidence
     duration_ms: Optional[int] = None
     actual_result: Optional[str] = None
     error_description: Optional[str] = None
@@ -79,11 +85,32 @@ class TestRunResponse(BaseModel):
     passed_tests: int
     failed_tests: int
     error_tests: int
+    test_batch_numbers: list[int] = []  # filled where runs are read: the test batches its tests came from
     started_at: Optional[datetime] = None
     finished_at: Optional[datetime] = None
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class BatchSummaryResponse(BaseModel):
+    number: int  # 0: tests that belong to no test batch
+    test_case_count: int
+    tested: int  # tests with a result; each counted once, by its newest result
+    passed: int
+    failed: int
+    blocked: int
+    with_warnings: int
+    last_run_at: Optional[datetime] = None
+    active_run_ids: list[int] = []  # runs of this batch that are waiting or running
+
+
+class BatchResultsResponse(BaseModel):
+    number: int
+    test_case_count: int
+    results: list[TestResultResponse]  # the newest result of each test that was run
+    runs: list[TestRunResponse]  # where those results come from, and the runs still going
+    active_run_ids: list[int] = []
 
 
 class CombinedRunResponse(BaseModel):

@@ -1,10 +1,12 @@
 import json
+import logging
 import re
 from typing import Any
 from urllib.parse import urlparse
 
 from pydantic import ValidationError
 
+from app.automation.browser_scenario import BrowserScenarioError, compile_browser_scenario
 from app.models.discovery import DiscoveredEndpoint, DiscoveredPage
 from app.schemas.test_generation import (
     BackendGeneratedCase,
@@ -12,6 +14,11 @@ from app.schemas.test_generation import (
     FrontendGeneratedCase,
     FrontendGenerationOutput,
 )
+from app.services.setting_tests import choose_required_lists, saves_data, strengthen, unclear_click
+from app.services.website_analyzer import password_form
+
+logger = logging.getLogger(__name__)
+
 
 class TestValidationError(ValueError):
     """Raised when AI-generated JSON fails schema, safety, or grounding validation."""
@@ -43,7 +50,7 @@ def _scan_for_code_injection(value: Any) -> None:
             _scan_for_code_injection(item)
 
 
-def _normalize_route(route_or_url: str) -> str:
+def normalize_route(route_or_url: str) -> str:
     parsed = urlparse(route_or_url.strip())
     path = parsed.path or "/"
     if path != "/" and path.endswith("/"):
@@ -139,11 +146,51 @@ def parse_json_output(raw_text: str) -> dict[str, Any]:
     return data
 
 
+def _why_not_runnable(case: FrontendGeneratedCase, base_url: str) -> str | None:
+    """The reason the executor would refuse this case as written, or None if it can run."""
+    definition = {
+        "start_url": case.target_route,
+        "steps": [s.model_dump(exclude_none=True) for s in case.steps],
+    }
+    try:
+        # Which credentials exist is only known when the case runs, so every placeholder is accepted here.
+        compile_browser_scenario(
+            definition,
+            base_url=base_url,
+            available_secrets=set(re.findall(r"\{\{[A-Z0-9_]+\}\}", json.dumps(definition))),
+            authenticated=True,
+        )
+    except BrowserScenarioError as exc:
+        return str(exc)
+    return None
+
+
+def _undiscovered_route(case: FrontendGeneratedCase, allowed_routes: set[str]) -> str | None:
+    if normalize_route(case.target_route) not in allowed_routes:
+        return f"it references undiscovered route '{case.target_route}'"
+    for step in case.steps:
+        if step.action == "navigate" and step.url and normalize_route(step.url) not in allowed_routes:
+            return f"it navigates to undiscovered route '{step.url}'"
+    return None
+
+
+def _only_opens_auth_page(case: FrontendGeneratedCase, auth_routes: set[str]) -> bool:
+    """Whether the case looks at a login or sign-up page without ever submitting its form."""
+    return normalize_route(case.target_route) in auth_routes and not any(
+        s.action in ("click", "double_click", "press") for s in case.steps
+    )
+
+
 def validate_frontend_generation(
     raw_output: str | dict[str, Any],
     discovered_pages: list[DiscoveredPage],
+    *,
+    environment: str = "production",
 ) -> list[FrontendGeneratedCase]:
-    """Validate AI-generated frontend tests against Pydantic schema, safety rules, and discovered routes."""
+    """Validate AI-generated frontend tests against Pydantic schema, safety rules, and discovered routes.
+
+    Outside production, a test that changes a setting is completed so that it saves, checks and puts it back.
+    """
     if not discovered_pages:
         raise TestValidationError("Cannot validate frontend tests without discovered pages.")
 
@@ -153,25 +200,40 @@ def validate_frontend_generation(
     except ValidationError as exc:
         raise TestValidationError(f"Frontend test schema validation failed: {exc}") from exc
 
-    allowed_routes = {_normalize_route(p.route_path) for p in discovered_pages} | {
-        _normalize_route(p.url) for p in discovered_pages
+    allowed_routes = {normalize_route(p.route_path) for p in discovered_pages} | {
+        normalize_route(p.url) for p in discovered_pages
     }
 
     for case in parsed.test_cases:
         _scan_for_code_injection(case.model_dump())
-        norm_target = _normalize_route(case.target_route)
-        if norm_target not in allowed_routes:
-            raise TestValidationError(
-                f"Test '{case.test_case_id}' references undiscovered route '{case.target_route}'."
-            )
-        for step in case.steps:
-            if step.action == "navigate" and step.url:
-                if _normalize_route(step.url) not in allowed_routes:
-                    raise TestValidationError(
-                        f"Test '{case.test_case_id}' navigates to undiscovered route '{step.url}'."
-                    )
 
-    return parsed.test_cases
+    auth_routes = {normalize_route(p.route_path) for p in discovered_pages if password_form(p) is not None}
+
+    pages_by_route = {normalize_route(p.route_path): p for p in discovered_pages}
+    may_change_data = environment != "production"
+
+    # One incomplete case must not cost the whole batch, but it must not reach approval either.
+    runnable: list[FrontendGeneratedCase] = []
+    problems: list[str] = []
+    for case in parsed.test_cases:
+        problem = _undiscovered_route(case, allowed_routes) or _why_not_runnable(case, discovered_pages[0].url)
+        if problem is None and _only_opens_auth_page(case, auth_routes):
+            problem = "it opens a login or sign-up page without submitting the form"
+        problem = problem or unclear_click(case, pages_by_route, normalize_route)
+        if problem is None:
+            case = choose_required_lists(case, pages_by_route, normalize_route)
+            case = strengthen(case, pages_by_route, normalize_route, may_change_data=may_change_data)
+            if not may_change_data and (case.is_destructive or saves_data(case.title, case.steps)):
+                problem = "it changes data, which is not allowed on a production website"
+        if problem is None:
+            runnable.append(case)
+        else:
+            problems.append(f"{case.test_case_id}: {problem}")
+    if problems:
+        logger.warning("Discarded %d unusable generated test(s): %s", len(problems), "; ".join(problems))
+    if not runnable:
+        raise TestValidationError(f"No generated frontend test is usable. {'; '.join(problems)}")
+    return runnable
 
 
 def validate_backend_generation(

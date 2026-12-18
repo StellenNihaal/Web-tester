@@ -6,29 +6,33 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session, joinedload
 
 from app.config import settings
-from app.database.base import utc_now
 from app.database.session import get_db
-from app.models.discovery import DiscoveredPage
 from app.models.execution import TestResult, TestRun
 from app.models.job import BackgroundJob
 from app.models.project import Project
 from app.models.test_case import TestCase
 from app.models.user import User
+from app.schemas.api_discovery import BrowserNetworkDiscoveryRequest
 from app.schemas.discovery import DiscoveredPageResponse, FrontendDiscoverRequest
-from app.schemas.execution import BackendRunCreate, FrontendRunCreate, TestResultResponse, TestRunResponse
+from app.schemas.execution import BackendRunCreate, FrontendRunCreate, TestRunResponse
 from app.schemas.job import BackgroundJobResponse, BackgroundJobResultResponse
+from app.schemas.seo import SeoCheckRequest
 from app.schemas.test_generation import GenerateTestsRequest, TestCaseResponse
 from app.security.access_control import get_current_user, record_audit_event, verify_project_access
 from app.security.execution_policy import enforce_test_execution_policy
+from app.services.crawl_batches import batch_belongs_to_project, pages_of_batch
+from app.services.failure_explanation import result_responses
+from app.services.job_lifecycle import cancel_execution, publish
 from app.services.test_review import TestReviewService
-from app.workers.celery_app import celery_app
 from app.workers.jobs_worker import (
+    api_capture_job_task,
     crawl_website_job_task,
     generate_backend_tests_job_task,
     generate_frontend_tests_job_task,
     reconcile_stale_jobs,
     run_backend_tests_job_task,
     run_frontend_tests_job_task,
+    seo_check_job_task,
 )
 
 router = APIRouter(tags=["background-jobs"])
@@ -60,7 +64,14 @@ def _compute_idempotency_key(job_type: str, project_id: int, payload_dict: dict[
 def _find_active_duplicate(
     db: Session, project_id: int, idempotency_key: str
 ) -> BackgroundJob | None:
+    """The unfinished job for the same request, if any.
+
+    Holds a lock on the project until the next commit, so that identical requests arriving at the same time
+    cannot both find nothing and queue the work twice.
+    """
     reconcile_stale_jobs(db, project_id=project_id)
+    db.commit()  # a new snapshot, which includes jobs committed while waiting for the lock
+    db.query(Project.id).filter(Project.id == project_id).with_for_update().one()
     return (
         db.query(BackgroundJob)
         .filter(
@@ -81,7 +92,12 @@ def _create_job_record(
     job_type: str,
     request_payload: dict[str, Any],
     idempotency_key: str,
+    run: TestRun | None = None,
 ) -> BackgroundJob:
+    """Store the job, with its run, before it is published: a worker can start it at once."""
+    if run is not None:
+        db.add(run)
+        db.flush()
     job = BackgroundJob(
         project_id=project.id,
         user_id=user.id,
@@ -91,6 +107,7 @@ def _create_job_record(
         current_step="Queued",
         idempotency_key=idempotency_key,
         request_payload=request_payload,
+        result_reference={"run_id": run.id} if run is not None else None,
     )
     db.add(job)
     db.commit()
@@ -125,8 +142,7 @@ def enqueue_website_crawl_job(
         request_payload=req_data,
         idempotency_key=idem_key,
     )
-    async_res = crawl_website_job_task.delay(job.id)
-    job.celery_task_id = async_res.id
+    publish(db, crawl_website_job_task, job.id, job=job)
     record_audit_event(
         db,
         user_id=current_user.id,
@@ -135,6 +151,82 @@ def enqueue_website_crawl_job(
         entity_type="background_job",
         entity_id=job.id,
         metadata={"job_type": "website_crawl"},
+    )
+    db.commit()
+    db.refresh(job)
+    return job
+
+
+@router.post(
+    "/api/v1/projects/{project_id}/jobs/capture-apis",
+    response_model=BackgroundJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def enqueue_api_capture_job(
+    project_id: int,
+    payload: BrowserNetworkDiscoveryRequest = BrowserNetworkDiscoveryRequest(),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> BackgroundJob:
+    project = _get_project_or_404(project_id, db)
+    verify_project_access(project, current_user)
+    req_data = payload.model_dump()
+    idem_key = _compute_idempotency_key("api_capture", project.id, req_data)
+    existing = _find_active_duplicate(db, project.id, idem_key)
+    if existing is not None:
+        return existing
+
+    job = _create_job_record(
+        db,
+        project=project,
+        user=current_user,
+        job_type="api_capture",
+        request_payload=req_data,
+        idempotency_key=idem_key,
+    )
+    publish(db, api_capture_job_task, job.id, job=job)
+    db.refresh(job)
+    return job
+
+
+@router.post(
+    "/api/v1/projects/{project_id}/jobs/seo-check",
+    response_model=BackgroundJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def enqueue_seo_check_job(
+    project_id: int,
+    payload: SeoCheckRequest = SeoCheckRequest(),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> BackgroundJob:
+    project = _get_project_or_404(project_id, db)
+    verify_project_access(project, current_user)
+    if payload.crawl_batch_id is not None and not batch_belongs_to_project(db, project.id, payload.crawl_batch_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Crawl batch not found in this project")
+    req_data = payload.model_dump()
+    idem_key = _compute_idempotency_key("seo_check", project.id, req_data)
+    existing = _find_active_duplicate(db, project.id, idem_key)
+    if existing is not None:
+        return existing
+
+    job = _create_job_record(
+        db,
+        project=project,
+        user=current_user,
+        job_type="seo_check",
+        request_payload=req_data,
+        idempotency_key=idem_key,
+    )
+    publish(db, seo_check_job_task, job.id, job=job)
+    record_audit_event(
+        db,
+        user_id=current_user.id,
+        project_id=project.id,
+        action="job.enqueued",
+        entity_type="background_job",
+        entity_id=job.id,
+        metadata={"job_type": "seo_check"},
     )
     db.commit()
     db.refresh(job)
@@ -154,6 +246,8 @@ def enqueue_frontend_generation_job(
 ) -> BackgroundJob:
     project = _get_project_or_404(project_id, db)
     verify_project_access(project, current_user)
+    if payload.crawl_batch_id is not None and not batch_belongs_to_project(db, project.id, payload.crawl_batch_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Crawl batch not found in this project")
     req_data = payload.model_dump()
     idem_key = _compute_idempotency_key("frontend_test_generation", project.id, req_data)
     existing = _find_active_duplicate(db, project.id, idem_key)
@@ -168,9 +262,7 @@ def enqueue_frontend_generation_job(
         request_payload=req_data,
         idempotency_key=idem_key,
     )
-    async_res = generate_frontend_tests_job_task.delay(job.id)
-    job.celery_task_id = async_res.id
-    db.commit()
+    publish(db, generate_frontend_tests_job_task, job.id, job=job)
     db.refresh(job)
     return job
 
@@ -202,9 +294,7 @@ def enqueue_backend_generation_job(
         request_payload=req_data,
         idempotency_key=idem_key,
     )
-    async_res = generate_backend_tests_job_task.delay(job.id)
-    job.celery_task_id = async_res.id
-    db.commit()
+    publish(db, generate_backend_tests_job_task, job.id, job=job)
     db.refresh(job)
     return job
 
@@ -244,10 +334,6 @@ def enqueue_frontend_execution_job(
         total_tests=len(cases),
         created_by=current_user.id,
     )
-    db.add(run)
-    db.commit()
-    db.refresh(run)
-
     job = _create_job_record(
         db,
         project=project,
@@ -255,18 +341,19 @@ def enqueue_frontend_execution_job(
         job_type="frontend_execution",
         request_payload=req_data,
         idempotency_key=idem_key,
+        run=run,
     )
-    job.result_reference = {"run_id": run.id}
-    async_res = run_frontend_tests_job_task.delay(
+    publish(
+        db,
+        run_frontend_tests_job_task,
         job.id,
         run.id,
         payload.test_case_ids,
         payload.confirm_destructive,
         settings.ALLOW_LOCAL_TARGETS,
+        job=job,
+        run=run,
     )
-    job.celery_task_id = async_res.id
-    run.celery_task_id = async_res.id
-    db.commit()
     db.refresh(job)
     return job
 
@@ -303,10 +390,6 @@ def enqueue_backend_execution_job(
         total_tests=len(cases),
         created_by=current_user.id,
     )
-    db.add(run)
-    db.commit()
-    db.refresh(run)
-
     job = _create_job_record(
         db,
         project=project,
@@ -314,18 +397,19 @@ def enqueue_backend_execution_job(
         job_type="backend_execution",
         request_payload=req_data,
         idempotency_key=idem_key,
+        run=run,
     )
-    job.result_reference = {"run_id": run.id}
-    async_res = run_backend_tests_job_task.delay(
+    publish(
+        db,
+        run_backend_tests_job_task,
         job.id,
         run.id,
         payload.test_case_ids,
         payload.confirm_destructive,
         settings.ALLOW_LOCAL_TARGETS,
+        job=job,
+        run=run,
     )
-    job.celery_task_id = async_res.id
-    run.celery_task_id = async_res.id
-    db.commit()
     db.refresh(job)
     return job
 
@@ -388,12 +472,7 @@ def get_job_result(
     ref = job.result_reference or {}
     data: Any = ref
     if job.job_type == "website_crawl":
-        pages = (
-            db.query(DiscoveredPage)
-            .filter(DiscoveredPage.project_id == job.project_id)
-            .order_by(DiscoveredPage.id.asc())
-            .all()
-        )
+        pages = pages_of_batch(db, job.project_id, ref.get("crawl_batch_id"))
         data = {
             "project_id": job.project_id,
             "pages_discovered": len(pages),
@@ -429,7 +508,7 @@ def get_job_result(
         )
         data = {
             "run": TestRunResponse.model_validate(run).model_dump(mode="json") if run else None,
-            "results": [TestResultResponse.model_validate(r).model_dump(mode="json") for r in results],
+            "results": [r.model_dump(mode="json") for r in result_responses(db, results)],
         }
 
     return BackgroundJobResultResponse(
@@ -448,14 +527,8 @@ def cancel_job(
     if job.status in ("completed", "failed", "cancelled"):
         return job
 
-    job.status = "cancelled"
-    job.current_step = "Cancelled by user"
-    job.completed_at = utc_now()
-    if job.celery_task_id:
-        try:
-            celery_app.control.revoke(job.celery_task_id, terminate=False)
-        except Exception:
-            pass
+    # No Celery revoke: the workers do not listen to remote control. They check this status before and during a job.
+    cancel_execution(db, job=job)
     record_audit_event(
         db,
         user_id=current_user.id,

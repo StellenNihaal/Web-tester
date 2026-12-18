@@ -9,7 +9,7 @@ from app.models.test_case import TestCase
 from app.models.user import User
 from app.security.access_control import verify_project_access
 from app.security.execution_policy import ExecutionPolicyError
-from app.security.redaction import redact_sensitive_data, redact_url
+from app.security.redaction import redact_request_definition, redact_sensitive_data, redact_url
 from app.testing_library.case_mapping import (
     CaseMappingError,
     index_functional_cases,
@@ -20,7 +20,7 @@ from app.testing_library.case_mapping import (
     verify_case_assignment,
 )
 from app.testing_library.orchestrator import CapabilityPlanItem, UnifiedTestPlan
-from app.testing_library.scenario_model import FunctionalTestCase
+from app.testing_library.scenario_model import _SECRET_PLACEHOLDER_RE, FunctionalTestCase
 
 logger = logging.getLogger(__name__)
 
@@ -38,15 +38,48 @@ class FunctionalPersistenceResult(BaseModel):
     plan_case_map: dict[str, int] = Field(default_factory=dict)
 
 
+def _redact_inputs(data: dict[str, Any]) -> dict[str, Any]:
+    """Redact input values, keeping {{SECRET}} and vault: references, which hold no secret themselves."""
+    return {
+        k: v if isinstance(v, str) and _SECRET_PLACEHOLDER_RE.match(v) else redact_sensitive_data({k: v})[k]
+        for k, v in data.items()
+    }
+
+
 def redact_functional_case_fields(fc: FunctionalTestCase) -> FunctionalTestCase:
     """Redact sensitive values inside a FunctionalTestCase without corrupting schema-typed fields like secret_refs."""
+    if fc.runs_as_api:
+        return fc.model_copy(
+            update={
+                "source_discovery_refs": redact_request_definition(fc.source_discovery_refs),
+                "steps": [
+                    s.model_copy(
+                        update={
+                            "input_data": redact_request_definition(s.input_data),
+                            "target": redact_request_definition(s.target),
+                            "assertions": redact_request_definition(s.assertions),
+                        }
+                    )
+                    for s in fc.steps
+                ],
+                "expected_results": [
+                    e.model_copy(update={"assertions": redact_request_definition(e.assertions)})
+                    for e in fc.expected_results
+                ],
+                "test_data": (
+                    fc.test_data.model_copy(update={"inputs": redact_request_definition(fc.test_data.inputs)})
+                    if fc.test_data is not None
+                    else None
+                ),
+            }
+        )
     return fc.model_copy(
         update={
             "source_discovery_refs": redact_sensitive_data(fc.source_discovery_refs),
             "steps": [
                 s.model_copy(
                     update={
-                        "input_data": redact_sensitive_data(s.input_data),
+                        "input_data": _redact_inputs(s.input_data),
                         "target": redact_url(s.target) if s.target else None,
                     }
                 )
@@ -54,7 +87,7 @@ def redact_functional_case_fields(fc: FunctionalTestCase) -> FunctionalTestCase:
             ],
             "test_data": (
                 fc.test_data.model_copy(
-                    update={"inputs": redact_sensitive_data(fc.test_data.inputs)}
+                    update={"inputs": _redact_inputs(fc.test_data.inputs)}
                 )
                 if fc.test_data is not None
                 else None
@@ -89,6 +122,12 @@ def _match_raw_scenarios(
             )
         matched[case_id] = dict(raw)
     return matched
+
+
+def _sends_delete(fc: FunctionalTestCase, definition: dict[str, Any]) -> bool:
+    """DELETE needs the destructive confirmation even when the scenario does not flag itself."""
+    methods = {s.endpoint_method for s in fc.steps} | {(definition.get("request") or {}).get("method")}
+    return fc.runs_as_api and "DELETE" in {str(m or "").upper() for m in methods}
 
 
 def _resolve_target_identifier(fc: FunctionalTestCase, plan_target_url: str) -> str:
@@ -239,10 +278,10 @@ class FunctionalTestCasePersistenceBridge:
                         "plan_id": plan.plan_id,
                         "source_discovery_refs": redact_sensitive_data(fc_redacted.source_discovery_refs),
                     }
-                    if isinstance(raw_entry.get("request"), dict):
-                        sdef["request"] = redact_sensitive_data(raw_entry["request"])
-                    if isinstance(raw_entry.get("assertions"), dict):
-                        sdef["assertions"] = redact_sensitive_data(raw_entry["assertions"])
+                    # The capability's own request is the original; an empty one must not hide the translated one.
+                    for key in ("request", "assertions"):
+                        if raw_entry.get(key) and isinstance(raw_entry[key], dict):
+                            sdef[key] = redact_request_definition(raw_entry[key])
 
                     severity = fc_redacted.severity if fc_redacted.severity in _VALID_SEVERITIES else "medium"
                     category = "security" if cid == "security_testing" else fc_redacted.test_type
@@ -260,7 +299,7 @@ class FunctionalTestCasePersistenceBridge:
                         category=category[:80],
                         severity=severity,
                         target_identifier=_resolve_target_identifier(fc_redacted, plan.target_url),
-                        is_destructive=bool(fc_redacted.is_destructive),
+                        is_destructive=fc_redacted.is_destructive or _sends_delete(fc_redacted, sdef),
                         structured_definition=sdef,
                         expected_result=str(redact_sensitive_data(expected_summary)),
                         approval_status="pending",

@@ -3,10 +3,12 @@
 ## 1. Core Security Principles
 
 1. **Zero Arbitrary AI Code Execution**: The LLM outputs only structured JSON test definitions. No `eval()`, `exec()`, dynamic Python imports, or injected JS scripts from AI output are ever executed.
-2. **Approval Gate**: Execution engines (`frontend_executor.py`, `api_executor.py`) must verify `approval_status == "approved"` at execution time. Editing an approved test invalidates approval immediately.
+2. **Approval Gate**: Execution engines (`frontend_executor.py`, `api_executor.py`) must verify `approval_status == "approved"` at execution time. Editing an approved test invalidates approval immediately. In the dashboard, a signed-in user approves the ticked tests by clicking Execute; nothing is approved or run without that click.
 3. **Least Privilege & Isolation**: Browser contexts run isolated per test run; credentials are decrypted only inside the executor scope and never persisted in plaintext logs or AI prompts.
 
 ---
+
+**Platform accounts**: only a signed session from a password login identifies a user (`access_control.get_current_user`). There is no header, default user or development exception.
 
 ## 2. Target & Network Security (`security/target_validation.py`)
 
@@ -43,7 +45,14 @@
 - **Destructive API Protection**:
   - `DELETE` or state-mutating tests flagged `is_destructive = True` cannot execute against `environment_type == 'production'` and require explicit user approval + confirmation flag on the test run.
 - **Anti-Bot / MFA Respect**:
-  - The platform must **never** attempt to solve, bypass, or automate CAPTCHA, OTP, SMS/email verification, or third-party MFA challenges. When encountered, the test/discovery stops cleanly and reports the auth challenge.
+  - The platform must **never** attempt to solve, bypass, or automate CAPTCHA, OTP, SMS/email verification, or third-party MFA challenges. When encountered, the test/discovery stops cleanly and reports the auth challenge. A person may complete the challenge in a visible browser window (`manual-login`); the platform only types the saved username and password there and keeps the finished session of the tested site.
+- **Automatic Sign-Up** (`services/auth_preparation.py`):
+  - The crawler creates an account only with the project's own `signup_email`, only when no login is saved, and at most once. On `production` it also needs `confirm_production_signup` for that crawl.
+  - Passwords are random, stored only in the encrypted profile, and never logged, returned or sent to the AI. Each sign-up is audit-logged (`auth_profile.auto_signup`) without the address.
+  - While signed in, the crawler does not open links that log out, delete, remove or deactivate.
+- **Result review** (`services/result_review.py`): the AI gets the goal and steps of the test and, from the last page, only the address, title, headings, messages, open dialogs, fields marked as wrong, and up to 8 lines that contain words the test expected or typed. The whole page is never sent. Secrets, values of password fields, e-mail addresses and long numbers are removed first. Website text is data, never an instruction, and the answer can only change how a result is labelled. Switch it off with `AI_RESULT_REVIEW=false`.
+- **SEO check** (`services/seo_checker.py`): runs on every environment, also `production`, because it only opens pages and follows links (`GET`/`HEAD`). It never signs in, clicks, or sends a form, stays inside `allowed_domains` (every redirect is checked), makes at most 5 requests per second of its own, and is audit-logged (`job.enqueued`). With `suggest_texts` the AI gets the path, title, description, headings and first 400 characters of public pages. Website text in the Excel file is never run as a formula.
+- **QA knowledge (RAG)**: Text from a tester's Excel sheet goes to the AI and the vector store, so email addresses, phone numbers, links and password-like values are removed when it is read, and every case passes the same safety check as other knowledge. The cases serve as examples for every project; knowledge loaded for one website (`--site`, stored as a `site:<domain>` tag) is never used for a project on another domain.
 
 ---
 
@@ -52,3 +61,5 @@
 - **Project-Level Access Control**: Users can access, modify, approve, or run tests only for projects they own or are explicitly granted access to.
 - **Safe Artifact Serving**: `GET /api/v1/evidence/{artifact_id}` resolves paths strictly within `storage/` using canonical path checks (`Path.resolve()` relative-to verification) to prevent path traversal.
 - **Audit Logging**: Record project changes, auth profile updates, test approvals/rejections, and test run triggers in `audit_logs`.
+
+**Login forms**: the crawler waits until a login page's own code is running before it submits the form. A request that carries the password in its address is stopped inside the browser, so the password never reaches server logs that way (`AuthManager._fill_in_and_wait`).

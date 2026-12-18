@@ -8,7 +8,7 @@ export interface CardProps {
 export function Card({ children, className = '' }: CardProps) {
   return (
     <div
-      className={`rounded-xl border border-slate-200 bg-white shadow-xs ${className}`}
+      className={`rounded-xl border border-slate-200 bg-white shadow-sm shadow-slate-200/50 ${className}`}
     >
       {children}
     </div>
@@ -31,7 +31,7 @@ export function CardHeader({ title, description, action, className = '' }: CardH
         <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
         {description && <p className="mt-0.5 text-xs text-slate-500">{description}</p>}
       </div>
-      {action && <div className="shrink-0">{action}</div>}
+      {action && <div className="max-w-full shrink-0">{action}</div>}
     </div>
   );
 }
@@ -49,11 +49,11 @@ export interface StatCardProps {
 
 export function StatCard({ label, value, hint, icon }: StatCardProps) {
   return (
-    <Card className="p-5">
+    <Card className="p-4">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <p className="text-xs font-medium uppercase tracking-wider text-slate-500">{label}</p>
-          <p className="mt-2 text-2xl font-semibold text-slate-900">{value}</p>
+          <p className="text-xs font-medium text-slate-500">{label}</p>
+          <p className="mt-1 text-2xl font-semibold tabular-nums text-slate-900">{value}</p>
           {hint && <p className="mt-1 text-xs text-slate-500">{hint}</p>}
         </div>
         {icon && (

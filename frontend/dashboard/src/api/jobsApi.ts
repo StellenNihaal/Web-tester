@@ -5,7 +5,9 @@ export type BackgroundJobType =
   | 'frontend_test_generation'
   | 'backend_test_generation'
   | 'frontend_execution'
-  | 'backend_execution';
+  | 'backend_execution'
+  | 'api_capture'
+  | 'seo_check';
 
 export type BackgroundJobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
 
@@ -26,6 +28,20 @@ export interface BackgroundJob {
   updated_at: string;
 }
 
+/** What the crawler reports about signing in, in a crawl job's result_reference. */
+export interface CrawlAuthentication {
+  status:
+    | 'signed_in'
+    | 'signed_up'
+    | 'verification_required'
+    | 'login_failed'
+    | 'signup_failed'
+    | 'skipped'
+    | 'not_available';
+  message: string;
+  signed_in_pages: number;
+}
+
 export interface BackgroundJobResult<T = unknown> {
   job: BackgroundJob;
   data: T;
@@ -35,12 +51,21 @@ export function enqueueCrawlJob(
   projectId: number,
   payload: {
     start_url?: string;
-    max_depth: number;
-    max_pages: number;
-    timeout_ms: number;
+    /** The crawler stops by itself; the three limits are then not needed. */
+    auto_limits: boolean;
+    max_depth?: number;
+    max_pages?: number;
+    timeout_ms?: number;
     browser: 'chromium';
     viewport_width: number;
     viewport_height: number;
+    auth_mode?: 'none' | 'auto';
+    auth_profile_id?: number | null;
+    confirm_production_signup?: boolean;
+    generate_tests?: boolean;
+    /** Continue with an SEO check of the found pages. */
+    check_seo?: boolean;
+    suggest_texts?: boolean;
   },
 ): Promise<BackgroundJob> {
   return apiRequest<BackgroundJob>(`/api/v1/projects/${projectId}/jobs/discover`, {
@@ -49,9 +74,19 @@ export function enqueueCrawlJob(
   });
 }
 
+export function enqueueApiCaptureJob(
+  projectId: number,
+  payload: { start_url?: string; max_depth: number; max_pages: number; timeout_ms: number },
+): Promise<BackgroundJob> {
+  return apiRequest<BackgroundJob>(`/api/v1/projects/${projectId}/jobs/capture-apis`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export function enqueueFrontendGenJob(
   projectId: number,
-  payload: { max_cases: number; focus?: string | null },
+  payload: { max_cases: number; focus?: string | null; crawl_batch_id?: number },
 ): Promise<BackgroundJob> {
   return apiRequest<BackgroundJob>(`/api/v1/projects/${projectId}/jobs/generate-frontend`, {
     method: 'POST',

@@ -1,14 +1,16 @@
 import logging
+import re
 import threading
 import time
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlparse
 
+from playwright.sync_api import Error as PlaywrightError
 from sqlalchemy.orm import Session
 
 from app.automation.browser_engine import BrowserConfig, BrowserManager, PageManager
@@ -16,14 +18,45 @@ from app.automation.playwright_services import ErrorClassifier, ExecutionRecover
 from app.config import settings
 from app.database.base import utc_now
 from app.models.auth_profile import AuthProfile
-from app.models.discovery import DiscoveredPage
+from app.models.discovery import CrawlBatch, DiscoveredPage
 from app.models.project import Project
 from app.security.credential_vault import decrypt_credentials
 from app.security.execution_policy import DomainRateLimiter
 from app.security.target_validation import TargetValidationError, is_domain_allowed, validate_target_url
+from app.services.page_classifier import classify_page
 from app.services.website_analyzer import AnalyzedPage, analyze_page, normalize_link
 
 logger = logging.getLogger(__name__)
+
+# Opening one of these while signed in would end the session or could delete something.
+_UNSAFE_WHEN_SIGNED_IN_RE = re.compile(
+    r"[/=](log[-_]?out|sign[-_]?out|sign[-_]?off|delete|destroy|remove|deactivate|unsubscribe)\b", re.IGNORECASE
+)
+
+
+_FORM_PAGE_RE = re.compile(r"[/_-](create|add|new|edit|register|settings?)\b|/(create|add|new|edit)[-_]", re.IGNORECASE)
+_RECORD_ID_RE = re.compile(r"/(\d+|[0-9a-f]{8}-[0-9a-f-]{27}|[0-9a-f]{24})(?=/|$)", re.IGNORECASE)
+
+
+def _kind_of_page(url: str) -> str | None:
+    """One value for all pages that show different records: /staff/view/404 and /staff/view/405. Else None."""
+    path = urlparse(url).path
+    kind = _RECORD_ID_RE.sub("/{id}", path)
+    return kind if kind != path else None
+
+
+def _folder_of(url: str) -> str | None:
+    """https://a.com/blog/my-post -> https://a.com/blog. None for top-level pages."""
+    parsed = urlparse(url)
+    folder = parsed.path.rstrip("/").rpartition("/")[0]
+    return f"{parsed.netloc}{folder}" if folder else None
+
+
+def _area_of(url: str) -> str | None:
+    """The part of a site a page belongs to: https://a.com/dashboard/billing -> https://a.com/dashboard/"""
+    parsed = urlparse(url)
+    section = parsed.path.strip("/").split("/")[0]
+    return f"{parsed.scheme}://{parsed.netloc}/{section}/" if section else None
 
 
 @dataclass
@@ -46,6 +79,32 @@ class CrawlConfig:
     capture_screenshots: bool = False
     auth_profile_id: int | None = None
     custom_headers: dict[str, str] | None = None
+    # Crawl without the login first, then with it from this page on (see AuthPreparationService).
+    signed_in_start_url: str | None = None
+    # Only a few examples of pages that repeat (records, blog posts), so a crawl ends by itself.
+    skip_repeated_pages: bool = False
+    max_visitor_pages: int | None = None  # the part of max_pages for the crawl without the login
+    max_visitor_duration_s: int | None = None  # for that crawl, and again for checking which pages need the login
+
+    @classmethod
+    def automatic(cls, **options: Any) -> "CrawlConfig":
+        """Follow every link until no new kind of page is left. The limits only stop endless sites.
+
+        All parts together stay below the time limit of the crawl job (see crawl_website_job_task).
+        """
+        return cls(
+            max_depth=10,
+            max_pages=300,
+            max_visitor_pages=30,
+            max_duration_s=2100,
+            max_visitor_duration_s=480,
+            timeout_ms=30000,
+            skip_repeated_pages=True,
+            **options,
+        )
+
+
+_MAX_PAGES_PER_FOLDER = 8  # with skip_repeated_pages, outside the signed-in area
 
 
 @dataclass
@@ -68,6 +127,7 @@ class RouteDiscoveryService:
 
     def __init__(self, db: Session) -> None:
         self.db = db
+        self.pages_left = False  # whether the last crawl stopped at a limit with links still to visit
 
     @staticmethod
     def _inspect_redirect_chain(
@@ -382,24 +442,162 @@ class RouteDiscoveryService:
     ) -> list[DiscoveredPage]:
         """Crawl authorized routes starting at start_url (or project.base_url) and persist to MySQL."""
         cfg = config or CrawlConfig()
-        raw_seed = validate_target_url(
-            start_url or project.base_url,
-            allowed_domains=project.allowed_domains,
-            allow_local=cfg.allow_local,
-        )
-        seed_url = normalize_link(raw_seed, raw_seed) or raw_seed
-
+        seed = start_url or project.base_url
         entries: list[_CrawlEntry] = []
+        pages: list[DiscoveredPage] = []
+        self.pages_left = False
+        try:
+            if cfg.auth_profile_id is None or cfg.signed_in_start_url is None:
+                self._crawl(project, [seed], cfg, entries, progress_cb, cancel_check)
+            else:
+                self._crawl_signed_out_and_in(project, seed, cfg, entries, progress_cb, cancel_check)
+        finally:
+            if entries:
+                pages = self._save_pages(project, seed, entries)
+        return pages
+
+    def _crawl_signed_out_and_in(
+        self,
+        project: Project,
+        seed: str,
+        cfg: CrawlConfig,
+        entries: list[_CrawlEntry],
+        progress_cb: Callable[[int, str], None] | None,
+        cancel_check: Callable[[], bool] | None,
+    ) -> None:
+        """Crawl as a visitor, then as the signed-in user: a signed-in site often hides its login and sign-up pages."""
+        assert cfg.signed_in_start_url is not None
+        public: list[_CrawlEntry] = []
+        signed_in: list[_CrawlEntry] = []
+        open_to_all: set[str] = set()
+        try:
+            visitor_pages = cfg.max_visitor_pages or (cfg.max_pages + 1) // 2
+            visitor_cfg = replace(
+                cfg,
+                auth_profile_id=None,
+                max_pages=visitor_pages,
+                max_duration_s=cfg.max_visitor_duration_s or cfg.max_duration_s,
+            )
+            self._crawl(project, [seed], visitor_cfg, public, progress_cb, cancel_check)
+            by_url = {e.final_url: e for e in public}
+            landing = normalize_link(cfg.signed_in_start_url, cfg.signed_in_start_url)
+
+            def is_new(entry: _CrawlEntry) -> bool:
+                if entry.discovery_status == "failed":
+                    return entry.final_url not in by_url
+                seen = by_url.get(entry.final_url)
+                # The same address can show a login form to visitors and the real page to the user.
+                return seen is None or (
+                    not entry.requires_auth and (seen.requires_auth or entry.final_url == landing)
+                )
+
+            remaining = cfg.max_pages - len(public)
+            if remaining > 0 and not (cancel_check and cancel_check()):
+                self._crawl(
+                    project,
+                    [cfg.signed_in_start_url, seed],
+                    replace(cfg, max_pages=remaining),
+                    signed_in,
+                    progress_cb,
+                    cancel_check,
+                    keep=is_new,
+                    first=_area_of(cfg.signed_in_start_url),
+                )
+                if progress_cb:
+                    progress_cb(88, "Checking which pages really need the login")
+                unseen = [e for e in signed_in if e.final_url not in by_url and e.discovery_status == "discovered"]
+                open_to_all = self._opens_without_login(project, unseen, visitor_cfg, cancel_check)
+        finally:
+            for entry in public:
+                entry.interactive_elements["access"] = "public"
+            for entry in signed_in:
+                if entry.final_url in open_to_all:
+                    entry.interactive_elements["access"] = "public"
+                    continue
+                entry.interactive_elements["access"] = "authenticated"
+                entry.requires_auth = True
+            entries.extend(public + signed_in)
+
+    @staticmethod
+    def _opens_without_login(
+        project: Project,
+        pages: list[_CrawlEntry],
+        cfg: CrawlConfig,
+        cancel_check: Callable[[], bool] | None,
+    ) -> set[str]:
+        """The addresses that show a visitor the same page; the others lead to a login or refuse.
+
+        Pages that are not checked in time stay marked as needing the login.
+        """
+        found: set[str] = set()
+        if not pages:
+            return found
+        limiter = DomainRateLimiter(max_rps=cfg.requests_per_second)
+        with BrowserManager(browser_type=cfg.browser, headless=True, navigation_timeout_ms=cfg.timeout_ms) as engine:
+            page = engine.new_page(engine.new_context())
+            started = time.monotonic()
+            for entry in pages:
+                if (cancel_check and cancel_check()) or time.monotonic() - started > cfg.max_duration_s:
+                    break
+                limiter.wait((urlparse(entry.final_url).hostname or "").lower())
+                try:
+                    response = page.goto(entry.final_url, wait_until="domcontentloaded", timeout=cfg.timeout_ms)
+                    if response is not None and response.status >= 400:
+                        continue
+                    # Single-page apps send visitors to the login a moment after loading.
+                    for _ in range(10):
+                        same = normalize_link(page.url, page.url) == entry.final_url
+                        if not same or page.locator('input[type="password"]:visible').count() > 0:
+                            break
+                        page.wait_for_timeout(250)
+                    else:
+                        if page.title().strip() == (entry.title or "").strip():
+                            found.add(entry.final_url)
+                except PlaywrightError:
+                    continue  # not shown to be public, so it stays marked as needing the login
+        return found
+
+    def _crawl(
+        self,
+        project: Project,
+        seeds: list[str],
+        cfg: CrawlConfig,
+        entries: list[_CrawlEntry],
+        progress_cb: Callable[[int, str], None] | None,
+        cancel_check: Callable[[], bool] | None,
+        *,
+        keep: Callable[[_CrawlEntry], bool] | None = None,
+        first: str | None = None,
+    ) -> None:
+        """Walk the site breadth-first from `seeds` and add the pages that `keep` accepts to `entries`.
+
+        Pages whose address starts with `first` are visited before all others.
+        """
+        seed_urls: list[str] = []
+        for seed in seeds:
+            validated = validate_target_url(
+                seed,
+                allowed_domains=project.allowed_domains,
+                allow_local=cfg.allow_local,
+            )
+            normalized = normalize_link(validated, validated) or validated
+            if normalized not in seed_urls:
+                seed_urls.append(normalized)
+        seed_url = seed_urls[0]
+
         visited: set[str] = set()
         recorded_final_urls: set[str] = set()
-        queued: set[str] = {seed_url}
-        queue: deque[tuple[str, int, str | None]] = deque([(seed_url, 0, None)])
+        queued: set[str] = set(seed_urls)
+        queue: deque[tuple[str, int, str | None]] = deque((url, 0, None) for url in seed_urls)
         pagination_counts: dict[str, int] = {}
+        kinds_queued: set[str] = set()
+        folder_counts: dict[str, int] = {}
         rate_limiter = DomainRateLimiter(max_rps=cfg.requests_per_second)
         crawl_started = time.monotonic()
         state_lock = threading.Lock()
         work_cond = threading.Condition(state_lock)
         in_flight = 0
+        signed_in = cfg.auth_profile_id is not None
 
         storage_state_path, extra_headers = self._build_auth_context_options(project.id, cfg)
 
@@ -422,6 +620,24 @@ class RouteDiscoveryService:
         if cfg.capture_screenshots:
             screenshot_dir.mkdir(parents=True, exist_ok=True)
 
+        def _outside(url: str) -> bool:
+            return first is not None and not f"{url}/".startswith(first)
+
+        def _is_repeated(link: str) -> bool:
+            """Whether enough pages like this one are queued already. If not, counts it."""
+            kind = _kind_of_page(link)
+            if kind is not None:
+                if kind in kinds_queued:
+                    return True
+                kinds_queued.add(kind)
+            folder = _folder_of(link)
+            # Inside an application every page of a folder is a different screen.
+            if folder is not None and (not signed_in or _outside(link)):
+                if folder_counts.get(folder, 0) >= _MAX_PAGES_PER_FOLDER:
+                    return True
+                folder_counts[folder] = folder_counts.get(folder, 0) + 1
+            return False
+
         def _enqueue_links(links: list[str], next_depth: int, parent_final: str) -> None:
             if next_depth > cfg.max_depth:
                 return
@@ -431,14 +647,29 @@ class RouteDiscoveryService:
                 host = (urlparse(link).hostname or "").lower()
                 if not is_domain_allowed(host, project.allowed_domains):
                     continue
+                if cfg.auth_profile_id is not None and _UNSAFE_WHEN_SIGNED_IN_RE.search(link):
+                    continue
                 pag_key = self._pagination_key(link)
                 if pag_key is not None:
                     seen_pag = pagination_counts.get(pag_key, 0)
                     if seen_pag >= cfg.max_pagination_per_path:
                         continue
                     pagination_counts[pag_key] = seen_pag + 1
+                if cfg.skip_repeated_pages and _is_repeated(link):
+                    continue
                 queued.add(link)
                 queue.append((link, next_depth, parent_final))
+            # With a page limit, one record of each kind and the pages with forms tell more than the 20th record.
+            kinds_seen = {_kind_of_page(url) for url in visited}
+            ordered = []
+            for item in queue:
+                kind = _kind_of_page(item[0])
+                repeated = kind is not None and kind in kinds_seen
+                kinds_seen.add(kind)
+                ordered.append(((_outside(item[0]), repeated, signed_in and not _FORM_PAGE_RE.search(item[0])), item))
+            ordered.sort(key=lambda entry: entry[0])
+            queue.clear()
+            queue.extend(item for _, item in ordered)
 
         def _record_entry(entry: _CrawlEntry, links: list[str], depth: int) -> None:
             nonlocal in_flight
@@ -446,7 +677,8 @@ class RouteDiscoveryService:
                 visited.add(entry.final_url)
                 if entry.final_url not in recorded_final_urls and len(entries) < cfg.max_pages:
                     recorded_final_urls.add(entry.final_url)
-                    entries.append(entry)
+                    if keep is None or keep(entry):
+                        entries.append(entry)
                     _enqueue_links(links, depth + 1, entry.final_url)
                 in_flight -= 1
                 work_cond.notify_all()
@@ -462,12 +694,14 @@ class RouteDiscoveryService:
             with work_cond:
                 while True:
                     if (time.monotonic() - crawl_started) > cfg.max_duration_s:
+                        self.pages_left = self.pages_left or bool(queue)
                         work_cond.notify_all()
                         return None
                     if cancel_check and cancel_check():
                         work_cond.notify_all()
                         return None
                     if len(entries) >= cfg.max_pages:
+                        self.pages_left = self.pages_left or bool(queue)
                         work_cond.notify_all()
                         return None
                     while queue:
@@ -509,7 +743,8 @@ class RouteDiscoveryService:
                         with state_lock:
                             pct = min(85, 10 + int((len(entries) / max(cfg.max_pages, 1)) * 75))
                             cnt = len(entries) + 1
-                        progress_cb(pct, f"Crawling ({cnt}/{cfg.max_pages}): {norm_current[:100]}")
+                        count = f"page {cnt}" if cfg.skip_repeated_pages else f"({cnt}/{cfg.max_pages})"
+                        progress_cb(pct, f"Crawling {count}: {norm_current[:100]}")
 
                     try:
                         validate_target_url(
@@ -540,45 +775,36 @@ class RouteDiscoveryService:
                     )
                     _record_entry(entry, links, depth)
 
-        try:
-            if concurrency <= 1:
-                _worker_loop()
-            else:
-                # Seed initial wave up to concurrency after first page or run parallel workers
-                with ThreadPoolExecutor(max_workers=concurrency) as pool:
-                    futures = [pool.submit(_worker_loop) for _ in range(concurrency)]
-                    for fut in futures:
-                        fut.result()
-        finally:
-            if entries:
-                self.db.query(DiscoveredPage).filter(
-                    DiscoveredPage.project_id == project.id
-                ).delete(synchronize_session=False)
+        if concurrency <= 1:
+            _worker_loop()
+        else:
+            # Seed initial wave up to concurrency after first page or run parallel workers
+            with ThreadPoolExecutor(max_workers=concurrency) as pool:
+                futures = [pool.submit(_worker_loop) for _ in range(concurrency)]
+                for fut in futures:
+                    fut.result()
 
-                records: list[DiscoveredPage] = []
-                for item in entries:
-                    record = DiscoveredPage(
-                        project_id=project.id,
-                        url=item.final_url,
-                        route_path=item.route_path,
-                        title=item.title[:255] if item.title else None,
-                        requires_auth=item.requires_auth,
-                        http_status=item.http_status,
-                        interactive_elements=item.interactive_elements,
-                        navigation_links=item.navigation_links,
-                    )
-                    self.db.add(record)
-                    records.append(record)
-
-                self.db.commit()
-                for rec in records:
-                    self.db.refresh(rec)
-
-        return (
-            self.db.query(DiscoveredPage)
-            .filter(DiscoveredPage.project_id == project.id)
-            .order_by(DiscoveredPage.id.asc())
-            .all()
-            if entries
-            else []
-        )
+    def _save_pages(self, project: Project, start_url: str, entries: list[_CrawlEntry]) -> list[DiscoveredPage]:
+        """Save this crawl as a new batch. Earlier batches keep their own pages."""
+        batch = CrawlBatch(project_id=project.id, start_url=start_url[:1024], page_count=len(entries))
+        self.db.add(batch)
+        self.db.flush()
+        pages = [
+            DiscoveredPage(
+                project_id=project.id,
+                crawl_batch_id=batch.id,
+                url=item.final_url,
+                route_path=item.route_path,
+                title=item.title[:255] if item.title else None,
+                requires_auth=item.requires_auth,
+                http_status=item.http_status,
+                interactive_elements=item.interactive_elements,
+                navigation_links=item.navigation_links,
+            )
+            for item in entries
+        ]
+        for page in pages:
+            page.category = classify_page(page)
+        self.db.add_all(pages)
+        self.db.commit()
+        return pages

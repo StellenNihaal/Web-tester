@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
@@ -7,7 +7,7 @@ from app.database.session import get_db
 from app.models.project import Project
 from app.models.test_case import TestCase
 from app.models.user import User
-from app.schemas.test_generation import TestCaseResponse
+from app.schemas.test_generation import TestBatchResponse, TestCaseResponse
 from app.schemas.test_review import (
     ApproveTestCaseRequest,
     BatchApproveRequest,
@@ -16,6 +16,7 @@ from app.schemas.test_review import (
     TestCaseUpdate,
 )
 from app.security.access_control import get_current_user, verify_project_access
+from app.services.test_batches import list_test_batches
 from app.services.test_review import TestReviewService
 
 router = APIRouter(tags=["test-cases"])
@@ -52,6 +53,19 @@ def list_project_test_cases(
         approval_status=approval_status,
         severity=severity,
     )
+
+
+@router.get("/api/v1/projects/{project_id}/test-batches", response_model=list[TestBatchResponse])
+def list_project_test_batches(
+    project_id: int,
+    module_type: Literal["frontend", "backend"] = Query(),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """Every generation run that saved tests, newest first."""
+    project = _get_project_or_404(project_id, db)
+    verify_project_access(project, current_user)
+    return list_test_batches(db, project_id, module_type)
 
 
 @router.get("/api/v1/test-cases/{test_case_id}", response_model=TestCaseResponse)

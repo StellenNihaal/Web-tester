@@ -23,6 +23,7 @@ erDiagram
     PROJECTS ||--o{ TEST_RUNS : executes
     PROJECTS ||--o{ BUG_REPORTS : tracks
     PROJECTS ||--o{ AUDIT_LOGS : records
+    PROJECTS ||--o{ SEO_REPORTS : has
 
     AUTH_PROFILES ||--o{ TEST_RUNS : used_in
     TEST_RUNS ||--o{ TEST_RESULTS : produces
@@ -56,6 +57,7 @@ Represents a target website/application under test.
 - `swagger_url` (`VARCHAR(512)`, NULL)
 - `allowed_domains` (`JSON`, NOT NULL) — list of authorized hostnames
 - `environment_type` (`ENUM('staging', 'qa', 'sandbox', 'production')`, DEFAULT `'staging'`)
+- `signup_email` (`VARCHAR(254)`, NULLABLE): test inbox for automatic sign-up; NULL means never sign up
 - `target_verified` (`BOOLEAN`, DEFAULT `FALSE`)
 - `verification_token` (`VARCHAR(128)`, NULL)
 - `created_at` (`DATETIME(6)`, NOT NULL)
@@ -76,10 +78,19 @@ Separates frontend and backend authentication configurations; stores encrypted s
 - `created_at` (`DATETIME(6)`, NOT NULL)
 - `updated_at` (`DATETIME(6)`, NOT NULL)
 
-### 3.4 `discovered_pages`
-Stores routes and DOM structures discovered by the Frontend Discovery Engine.
+### 3.4 `crawl_batches` and `discovered_pages`
+`crawl_batches` has one row per website crawl:
+- `id` (PK, AI)
+- `project_id` (FK → `projects.id`, ON DELETE CASCADE)
+- `start_url`
+- `page_count` (`INT`)
+- `created_at`
+
+`discovered_pages` stores routes and DOM structures discovered by the Frontend Discovery Engine. Pages of earlier batches are kept.
 - `id` (`BIGINT UNSIGNED`, PK, AI)
 - `project_id` (`BIGINT UNSIGNED`, FK → `projects.id`, ON DELETE CASCADE)
+- `crawl_batch_id` (FK → `crawl_batches.id`, ON DELETE CASCADE, NULL)
+- `category` (`VARCHAR(40)`, DEFAULT `'other'`, NOT NULL): set by `services/page_classifier.py`
 - `url` (`VARCHAR(1024)`, NOT NULL)
 - `route_path` (`VARCHAR(512)`, NOT NULL)
 - `title` (`VARCHAR(255)`, NULL)
@@ -109,6 +120,8 @@ Stores API endpoints from OpenAPI, browser network capture, Postman, or manual i
 
 ### 3.6 `test_cases`
 Stores AI-generated and user-edited test cases with strict approval tracking.
+- `crawl_batch_id` (FK → `crawl_batches.id`, ON DELETE SET NULL, NULL): the crawl a frontend test was generated from
+- `generation_job_id` (FK → `background_jobs.id`, ON DELETE SET NULL, NULL): the generation job (test batch) that wrote the test
 - `id` (`BIGINT UNSIGNED`, PK, AI)
 - `project_id` (`BIGINT UNSIGNED`, FK → `projects.id`, ON DELETE CASCADE)
 - `module_type` (`ENUM('frontend', 'backend')`, NOT NULL)
@@ -203,4 +216,14 @@ Security and compliance trail (without secrets).
 - `entity_type` (`VARCHAR(80)`, NOT NULL)
 - `entity_id` (`BIGINT UNSIGNED`, NULL)
 - `metadata_json` (`JSON`, NULL)
+- `created_at` (`DATETIME(6)`, NOT NULL)
+
+### 3.12 `seo_reports`
+One row per finished SEO check (migration `e4b7d920a6c1`, which also adds `seo_check` to `background_jobs.job_type`).
+- `id` (`BIGINT UNSIGNED`, PK, AI)
+- `project_id` (FK → `projects.id`, ON DELETE CASCADE, NOT NULL)
+- `crawl_batch_id` (FK → `crawl_batches.id`, ON DELETE CASCADE, NULL): the crawl whose pages were checked; NULL for pages saved before batches existed
+- `score` (`INT`, 0 to 100), `pages_checked` (`INT`)
+- `high_count`, `medium_count`, `low_count` (`INT`): kinds of problems, not pages
+- `results` (`JSON`): `problems`, `pages`, `notes` and `suggestions` as in `schemas/seo.py`. Sensitive values in addresses are removed before saving.
 - `created_at` (`DATETIME(6)`, NOT NULL)

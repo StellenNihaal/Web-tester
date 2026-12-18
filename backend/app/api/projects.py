@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
+from app.automation.auth_manager import AuthManager
 from app.config import settings
 from app.database.session import get_db
 from app.models.project import Project
@@ -106,6 +107,7 @@ def create_project(
         swagger_url=payload.swagger_url,
         allowed_domains=allowed_domains,
         environment_type=payload.environment_type,
+        signup_email=payload.signup_email,
         target_verified=False,
     )
     db.add(project)
@@ -165,6 +167,8 @@ def update_project(
         project.swagger_url = payload.swagger_url
     if payload.environment_type is not None:
         project.environment_type = payload.environment_type
+    if "signup_email" in payload.model_fields_set:  # an explicit null clears it
+        project.signup_email = payload.signup_email
 
     db.commit()
     db.refresh(project)
@@ -181,5 +185,7 @@ def delete_project(
     if project is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
     verify_project_access(project, current_user)
+    for profile in project.auth_profiles:
+        AuthManager(db).release_profile(profile)
     db.delete(project)
     db.commit()

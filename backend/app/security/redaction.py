@@ -14,6 +14,10 @@ _SENSITIVE_KV_STRING_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+SECRET_REFERENCE_PATTERN = re.compile(
+    r"(?:(?:Bearer|Basic)\s+)?(?:\{\{[A-Z0-9_]+\}\}|vault:[A-Za-z0-9_.:-]+)"
+)
+
 _URL_PATTERN = re.compile(r"(https?://[^\s\"'<>()]+?)(:\d+:\d+)?(?=[)\s\"'<>]|$)", re.IGNORECASE)
 
 
@@ -120,3 +124,63 @@ def redact_sensitive_data(value: Any) -> Any:
     if isinstance(value, str):
         return _redact_string(value)
     return value
+
+
+# JSON-schema keywords that hold values; everything else in a schema is structure.
+_SCHEMA_VALUE_KEYWORDS = {"const", "enum", "default", "example", "examples"}
+
+
+def redact_request_definition(value: Any, *, _sensitive: bool = False) -> Any:
+    """Redact a saved request or assertion so that it can still be executed.
+
+    Unlike redact_sensitive_data, this keeps what holds no secret: {{NAME}} and vault: references, empty
+    values, and the structure of a JSON schema that describes a sensitive field.
+    """
+    if isinstance(value, dict):
+        return {
+            k: _redact_schema(v)
+            if k == "json_schema"
+            else redact_request_definition(v, _sensitive=_sensitive or bool(SENSITIVE_KEY_PATTERN.search(str(k))))
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [redact_request_definition(v, _sensitive=_sensitive) for v in value]
+    if value is None or isinstance(value, bool) or value in ("", "*"):
+        return value
+    if isinstance(value, str) and SECRET_REFERENCE_PATTERN.fullmatch(value.strip()):
+        return value
+    if _sensitive:
+        return "[REDACTED]"
+    return _redact_request_text(value) if isinstance(value, str) else value
+
+
+def _redact_schema(node: Any, sensitive: bool = False) -> Any:
+    if isinstance(node, dict):
+        return {
+            k: "[REDACTED]"
+            if sensitive and k in _SCHEMA_VALUE_KEYWORDS
+            else _redact_schema(v, sensitive or bool(SENSITIVE_KEY_PATTERN.search(str(k))))
+            for k, v in node.items()
+        }
+    return [_redact_schema(v, sensitive) for v in node] if isinstance(node, list) else node
+
+
+def _redact_request_text(text: str) -> str:
+    """Redact free text, a JSON or form body, or a path with a query, leaving `name=<reference>` intact."""
+    if text.lstrip().startswith(("{", "[")):
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, (dict, list)):
+            cleaned = redact_request_definition(parsed)
+            return text if cleaned == parsed else json.dumps(cleaned, ensure_ascii=False)
+    head, mark, query = text.rpartition("?")
+    if " " in text or "=" not in query or not (text.startswith("/") or SECRET_REFERENCE_PATTERN.search(text)):
+        return _redact_string(text)
+    parts = []
+    for pair in query.split("&"):
+        name, _, given = pair.partition("=")
+        secret = SENSITIVE_KEY_PATTERN.search(name) and given and not SECRET_REFERENCE_PATTERN.fullmatch(given)
+        parts.append(f"{name}=[REDACTED]" if secret else pair)
+    return f"{head}{mark}{'&'.join(parts)}"

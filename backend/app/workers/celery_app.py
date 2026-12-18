@@ -1,6 +1,7 @@
 import time
 import redis
-from celery import Celery
+from celery import Celery, Task
+from kombu.exceptions import OperationalError as BrokerUnavailableError
 from kombu.transport.redis import Channel as _KombuRedisChannel
 from kombu.transport.redis import QoS as _KombuRedisQoS
 from redis.exceptions import ResponseError as _RedisResponseError
@@ -106,8 +107,30 @@ _KombuRedisQoS.restore_visible = _compat_restore_visible
 _KombuRedisChannel._refresh_binding = property(_compat_refresh_binding)
 _KombuRedisChannel._sweep_bindings = property(_compat_sweep_bindings)
 
+
+class PipelineTask(Task):
+    """Checks that Redis answers before publishing.
+
+    Otherwise Celery retries its result store for about a minute, and the API request hangs that long.
+    """
+
+    abstract = True
+
+    def apply_async(self, *args, **kwargs):
+        if not self.app.conf.task_always_eager:
+            try:
+                with redis.Redis.from_url(
+                    settings.REDIS_URL, socket_connect_timeout=2, socket_timeout=2, retry=None
+                ) as client:
+                    client.ping()
+            except redis.RedisError as exc:
+                raise BrokerUnavailableError("The job queue (Redis) does not answer.") from exc
+        return super().apply_async(*args, **kwargs)
+
+
 celery_app = Celery(
     "web_tester",
+    task_cls=PipelineTask,
     broker=settings.REDIS_URL,
     backend=settings.REDIS_URL,
     include=[

@@ -2,13 +2,13 @@ from typing import Any, Optional
 
 from pydantic import BaseModel, Field
 
-from app.schemas.test_generation import PriorityLevel, SeverityLevel
+from app.schemas.test_generation import PriorityLevel, SeverityLevel, TestCategory
 
 
 class TestCaseUpdate(BaseModel):
     title: Optional[str] = Field(default=None, min_length=3, max_length=255)
     description: Optional[str] = Field(default=None, min_length=5)
-    category: Optional[str] = Field(default=None, min_length=2, max_length=80)
+    category: Optional[TestCategory] = Field(default=None, min_length=2, max_length=80)
     severity: Optional[SeverityLevel] = None
     priority: Optional[PriorityLevel] = None
     expected_result: Optional[str] = Field(default=None, min_length=3)

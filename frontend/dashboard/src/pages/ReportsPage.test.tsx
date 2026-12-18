@@ -134,8 +134,8 @@ describe('Reports & Bug Management Module', () => {
 
     await waitFor(
       () => {
-        expect(screen.getByRole('heading', { name: 'Reports & Bug Management' })).toBeTruthy();
-        expect(screen.getByText('[console_error] Broken checkout')).toBeTruthy();
+        expect(screen.getByRole('heading', { name: 'Bug Reports' })).toBeTruthy();
+        expect(screen.getByText('Broken checkout')).toBeTruthy();
       },
       { timeout: 4000 },
     );
@@ -151,7 +151,7 @@ describe('Reports & Bug Management Module', () => {
     // Inspect Bug Detail page
     fireEvent.click(screen.getByRole('button', { name: 'Inspect' }));
     await waitFor(() => {
-      expect(screen.getByRole('heading', { name: '[console_error] Broken checkout' })).toBeTruthy();
+      expect(screen.getByRole('heading', { name: 'Broken checkout' })).toBeTruthy();
       expect(screen.getByAltText('Failure screenshot for bug 701')).toBeTruthy();
       expect(screen.getByRole('button', { name: 'Download Trace (.zip)' })).toBeTruthy();
     });

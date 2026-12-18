@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, CheckCircle2, Pencil, Save, ShieldAlert, XCircle } from 'lucide-react';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
+import { ArrowLeft, CheckCircle2, Pencil, Save, XCircle } from 'lucide-react';
 import {
   approveTestCaseById,
   getTestCaseById,
@@ -8,7 +8,11 @@ import {
   updateTestCaseById,
 } from '../api/approvals';
 import type { TestCaseRecord } from '../api/testGeneration';
+import { formatDateTime } from '../components/dateTime';
 import { PageHeader } from '../components/layout/PageHeader';
+import { PlainSteps } from '../components/testing/PlainSteps';
+import { plainTitle, testStatus } from '../components/testing/grouping';
+import { moduleFromPath, testingPath } from '../components/testing/testingPaths';
 import {
   Badge,
   Button,
@@ -19,6 +23,8 @@ import {
   EmptyState,
   Input,
   LoadingState,
+  MoreOptions,
+  Notice,
   Select,
   Textarea,
   useToast,
@@ -27,6 +33,7 @@ import {
 export function TestCaseDetailPage() {
   const { testCaseId } = useParams<{ testCaseId: string }>();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const { showToast } = useToast();
 
   const [testCase, setTestCase] = useState<TestCaseRecord | null>(null);
@@ -42,12 +49,14 @@ export function TestCaseDetailPage() {
   const [severity, setSeverity] = useState('medium');
   const [expectedResult, setExpectedResult] = useState('');
   const [structuredJson, setStructuredJson] = useState('');
+  const [destructive, setDestructive] = useState('no');
 
   const syncForm = (tc: TestCaseRecord) => {
     setTitle(tc.title);
     setDescription(tc.description);
     setPriority(String(tc.structured_definition?.priority ?? 'P2'));
     setSeverity(tc.severity);
+    setDestructive(tc.is_destructive ? 'yes' : 'no');
     setExpectedResult(tc.expected_result);
     setStructuredJson(JSON.stringify(tc.structured_definition, null, 2));
   };
@@ -96,6 +105,7 @@ export function TestCaseDetailPage() {
         description: description.trim(),
         priority,
         severity,
+        is_destructive: destructive === 'yes',
         expected_result: expectedResult.trim(),
         structured_definition: parsedDef,
       });
@@ -106,9 +116,9 @@ export function TestCaseDetailPage() {
         title: `Saved v${updated.version}`,
         message:
           updated.approval_status === 'invalidated'
-            ? 'Previous approval was invalidated and requires re-approval.'
+            ? 'The new version runs the next time you click Execute.'
             : 'Test case updated.',
-        variant: updated.approval_status === 'invalidated' ? 'warning' : 'success',
+        variant: 'success',
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update test case.');
@@ -125,8 +135,8 @@ export function TestCaseDetailPage() {
       const updated = await approveTestCaseById(testCase.id, confirmDestructive);
       setTestCase(updated);
       showToast({
-        title: 'Approved',
-        message: `Version v${updated.version} is now eligible for execution.`,
+        title: 'Test can be used again',
+        message: 'You can execute it under Test Cases.',
         variant: 'success',
       });
     } catch (err) {
@@ -165,9 +175,9 @@ export function TestCaseDetailPage() {
               variant="secondary"
               size="sm"
               icon={<ArrowLeft className="h-3.5 w-3.5" />}
-              onClick={() => navigate('/approvals')}
+              onClick={() => navigate(testingPath(moduleFromPath(pathname), 'test-cases'))}
             >
-              Back to Approvals
+              Back to Test Cases
             </Button>
           }
         />
@@ -176,28 +186,21 @@ export function TestCaseDetailPage() {
     );
   }
 
-  const isExecutable = testCase.approval_status === 'approved';
+  const isRejected = testCase.approval_status === 'rejected';
 
   return (
     <>
       <PageHeader
-        title={testCase.title}
+        title={plainTitle(testCase.title)}
         description={testCase.target_identifier}
         badge={
           <div className="flex items-center gap-2">
             <Badge tone="neutral">v{testCase.version}</Badge>
-            <Badge
-              tone={
-                testCase.approval_status === 'approved'
-                  ? 'green'
-                  : testCase.approval_status === 'pending'
-                    ? 'amber'
-                    : testCase.approval_status === 'invalidated'
-                      ? 'blue'
-                      : 'red'
-              }
-            >
-              {testCase.approval_status}
+            <Badge tone={testCase.is_destructive ? 'red' : 'green'}>
+              {testCase.is_destructive ? 'Destructive' : 'Not destructive'}
+            </Badge>
+            <Badge tone={testStatus(testCase.approval_status).tone}>
+              {testStatus(testCase.approval_status).label}
             </Badge>
           </div>
         }
@@ -207,7 +210,9 @@ export function TestCaseDetailPage() {
               variant="secondary"
               size="sm"
               icon={<ArrowLeft className="h-3.5 w-3.5" />}
-              onClick={() => navigate('/approvals')}
+              onClick={() =>
+                navigate(testingPath(testCase.module_type, 'test-cases', { projectId: testCase.project_id }))
+              }
             >
               Back
             </Button>
@@ -219,70 +224,60 @@ export function TestCaseDetailPage() {
             >
               {editing ? 'Cancel Edit' : 'Edit'}
             </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              loading={busy}
-              disabled={isExecutable}
-              icon={<CheckCircle2 className="h-3.5 w-3.5" />}
-              onClick={() => void handleApprove()}
-            >
-              Approve v{testCase.version}
-            </Button>
-            <Button
-              variant="danger"
-              size="sm"
-              loading={busy}
-              icon={<XCircle className="h-3.5 w-3.5" />}
-              onClick={() => void handleReject()}
-            >
-              Reject
-            </Button>
+            {isRejected ? (
+              <Button
+                variant="primary"
+                size="sm"
+                loading={busy}
+                icon={<CheckCircle2 className="h-3.5 w-3.5" />}
+                onClick={() => void handleApprove()}
+              >
+                Use this test again
+              </Button>
+            ) : (
+              <Button
+                variant="danger-quiet"
+                size="sm"
+                loading={busy}
+                icon={<XCircle className="h-3.5 w-3.5" />}
+                onClick={() => void handleReject()}
+              >
+                Reject
+              </Button>
+            )}
           </>
         }
       />
 
       {error && (
-        <div
-          role="alert"
-          className="mb-6 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
-        >
+        <Notice tone="error" className="mb-5">
           {error}
-        </div>
+        </Notice>
       )}
 
-      <div
-        className={`mb-6 flex items-center justify-between rounded-xl border px-4 py-3 text-xs ${
-          isExecutable
-            ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-            : 'border-amber-200 bg-amber-50 text-amber-800'
-        }`}
-      >
-        <div className="flex items-center gap-2">
-          <ShieldAlert className="h-4 w-4 shrink-0" />
+      <Notice tone={isRejected ? 'warning' : 'info'} className="mb-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <span>
-            {isExecutable
-              ? `Version v${testCase.version} is approved and eligible for Playwright execution.`
-              : `Execution blocked: status is "${testCase.approval_status}". Only approved versions can be executed.`}
+            {isRejected
+              ? 'This test is rejected and cannot be executed.'
+              : 'This test runs when you tick it under Test Cases and click Execute.'}
           </span>
+          {isRejected && testCase.is_destructive && (
+            <Checkbox
+              label="It may change data on the website"
+              checked={confirmDestructive}
+              onChange={(e) => setConfirmDestructive(e.target.checked)}
+            />
+          )}
         </div>
-        {testCase.is_destructive && (
-          <Checkbox
-            label="Confirm destructive"
-            checked={confirmDestructive}
-            onChange={(e) => setConfirmDestructive(e.target.checked)}
-          />
-        )}
-      </div>
+      </Notice>
 
       {editing ? (
         <Card>
           <CardHeader
             title="Edit Test Case"
             description={
-              isExecutable
-                ? 'Warning: Saving changes to an approved test case will increment the version and invalidate the previous approval.'
-                : 'Modify fields and structured JSON definition.'
+              'Saving makes a new version. It runs the next time you click Execute.'
             }
           />
           <CardBody>
@@ -294,7 +289,16 @@ export function TestCaseDetailPage() {
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
               />
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <Select
+                  label="Destructive"
+                  value={destructive}
+                  onChange={(e) => setDestructive(e.target.value)}
+                  options={[
+                    { value: 'no', label: 'No, it changes nothing' },
+                    { value: 'yes', label: 'Yes, it changes data' },
+                  ]}
+                />
                 <Select
                   label="Priority"
                   value={priority}
@@ -324,13 +328,15 @@ export function TestCaseDetailPage() {
                 value={expectedResult}
                 onChange={(e) => setExpectedResult(e.target.value)}
               />
-              <Textarea
-                label="Structured Definition (JSON)"
-                rows={10}
-                value={structuredJson}
-                onChange={(e) => setStructuredJson(e.target.value)}
-                className="font-mono text-xs"
-              />
+              <MoreOptions label="Steps of the test, for technical users">
+                <Textarea
+                  label="Structured Definition (JSON)"
+                  rows={10}
+                  value={structuredJson}
+                  onChange={(e) => setStructuredJson(e.target.value)}
+                  className="font-mono text-xs"
+                />
+              </MoreOptions>
               <div className="flex justify-end gap-2">
                 <Button variant="secondary" onClick={() => setEditing(false)}>
                   Cancel
@@ -345,50 +351,46 @@ export function TestCaseDetailPage() {
       ) : (
         <div className="space-y-6">
           <Card>
-            <CardHeader title="Test Case Metadata & Reviewer Info" />
+            <CardHeader title="The test in plain words" />
+            <CardBody className="space-y-4 text-sm">
+              <div>
+                <h4 className="text-xs font-semibold text-slate-500">What should happen</h4>
+                <p className="mt-1 text-slate-800">{testCase.expected_result}</p>
+              </div>
+              <div>
+                <h4 className="mb-1 text-xs font-semibold text-slate-500">What this test does</h4>
+                <PlainSteps testCase={testCase} />
+              </div>
+            </CardBody>
+          </Card>
+
+          <Card>
+            <CardHeader title="About this test" />
             <CardBody>
               <dl className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-3">
                 <div>
-                  <dt className="text-xs uppercase text-slate-500">Test Case ID</dt>
+                  <dt className="text-xs text-slate-500">Test Case ID</dt>
                   <dd className="mt-1 font-mono font-semibold">
                     {testCase.structured_definition?.test_case_id ?? `#${testCase.id}`}
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-xs uppercase text-slate-500">Priority / Severity</dt>
+                  <dt className="text-xs text-slate-500">Priority / Severity</dt>
                   <dd className="mt-1">
                     {testCase.structured_definition?.priority ?? 'P2'} · {testCase.severity}
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-xs uppercase text-slate-500">Reviewer Info</dt>
+                  <dt className="text-xs text-slate-500">Last approval</dt>
                   <dd className="mt-1 text-slate-700">
                     {testCase.approved_at
-                      ? `Approved by User #${testCase.approved_by ?? '—'} on ${new Date(testCase.approved_at).toLocaleString()}`
+                      ? `Approved by User #${testCase.approved_by ?? '—'} on ${formatDateTime(testCase.approved_at)}`
                       : testCase.rejection_reason
                         ? `Rejected: ${testCase.rejection_reason}`
-                        : 'Pending review'}
+                        : 'Not executed yet'}
                   </dd>
                 </div>
               </dl>
-            </CardBody>
-          </Card>
-
-          <Card>
-            <CardHeader title="Expected Result & Test Steps" />
-            <CardBody className="space-y-4 text-sm">
-              <div>
-                <h4 className="text-xs font-semibold uppercase text-slate-500">Expected Result</h4>
-                <p className="mt-1 text-slate-800">{testCase.expected_result}</p>
-              </div>
-              <div>
-                <h4 className="text-xs font-semibold uppercase text-slate-500 mb-1">
-                  Structured Steps / Request Definition
-                </h4>
-                <pre className="max-h-96 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-4 font-mono text-xs text-slate-800">
-                  {JSON.stringify(testCase.structured_definition, null, 2)}
-                </pre>
-              </div>
             </CardBody>
           </Card>
         </div>

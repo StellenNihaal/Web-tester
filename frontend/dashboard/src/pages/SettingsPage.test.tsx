@@ -16,6 +16,7 @@ describe('Settings Module', () => {
 
   it('switches across User Profile, Authentication Profiles, Environment Config, and Project Settings', async () => {
     const authProfiles: unknown[] = [];
+    const patches: unknown[] = [];
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
@@ -89,6 +90,7 @@ describe('Settings Module', () => {
       }
       if (url.endsWith('/api/api/v1/projects/1') && method === 'PATCH') {
         const body = JSON.parse(String(init?.body));
+        patches.push(body);
         return {
           ok: true,
           status: 200,
@@ -96,6 +98,12 @@ describe('Settings Module', () => {
           json: async () => ({
             id: 1,
             owner_id: 1,
+            name: 'Settings Project',
+            base_url: 'https://app.example.com',
+            api_base_url: null,
+            swagger_url: null,
+            allowed_domains: ['app.example.com'],
+            environment_type: 'staging',
             ...body,
             target_verified: true,
             created_at: '2026-12-08T10:00:00Z',
@@ -119,14 +127,24 @@ describe('Settings Module', () => {
 
     // Authentication Profiles tab
     fireEvent.click(screen.getByRole('button', { name: 'Authentication Profiles' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Backend API Profile' }));
+    fireEvent.click(screen.getByRole('button', { name: 'API Login' }));
     fireEvent.change(screen.getByLabelText('Profile Name'), { target: { value: 'Bearer QA' } });
     fireEvent.change(screen.getByLabelText('Bearer Token'), { target: { value: 'secret-123' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save Backend Profile' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save API Login' }));
 
     await waitFor(() => {
       expect(screen.getByText('Bearer QA')).toBeTruthy();
     });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Automatic Test Account' }));
+    fireEvent.change(screen.getByLabelText('Test Inbox'), { target: { value: 'not an email' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Test Inbox' }));
+    expect(screen.getByRole('alert').textContent).toContain('valid email');
+    expect(patches).toEqual([]);
+    fireEvent.change(screen.getByLabelText('Test Inbox'), { target: { value: 'qa@example.com' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Test Inbox' }));
+    await waitFor(() => expect(patches).toEqual([{ signup_email: 'qa@example.com' }]));
+    await waitFor(() => expect(screen.getByText('Test inbox saved')).toBeTruthy());
 
     // Environment Configuration tab
     fireEvent.click(screen.getByRole('button', { name: 'Environment Configuration' }));

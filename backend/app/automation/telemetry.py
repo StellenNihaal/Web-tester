@@ -32,6 +32,13 @@ _THIRD_PARTY_CONSOLE_NOISE = (
     "grecaptcha",
     "third-party cookie",
 )
+# Notes the browser writes about a page's own security settings. Nothing was blocked and nothing broke.
+_BROWSER_NOTICES = (
+    "is ignored when delivered in a report-only policy",
+    "is ignored when delivered via a <meta> element",
+    "was delivered in report-only mode, but does not specify",
+    "[report only]",
+)
 
 
 def _utc_iso() -> str:
@@ -120,6 +127,8 @@ def classify_console_error(
         relevance = "network_resource_duplicate"
     elif is_third_party_noise or attribution == "THIRD_PARTY":
         relevance = "third_party_noise"
+    elif not is_pageerror and any(p in low for p in _BROWSER_NOTICES):
+        relevance = "browser_notice"
     else:
         relevance = "blocking_app_error"
 
@@ -609,14 +618,17 @@ def evaluate_js_error_impact(
         if isinstance(ne, dict)
         and ne.get("attribution", "FIRST_PARTY" if ne.get("source") == "first_party" else "UNKNOWN") == "FIRST_PARTY"
         and ne.get("relevance") == "relevant_http_error"
+        # Cancelled because the browser went to another page; the website did nothing wrong.
+        and "err_aborted" not in str(ne.get("failure") or "").lower()
     ]
     has_failed_api = bool(correlated_failed_apis or first_party_http_errors)
     has_impact = bool(has_functional_failure or not steps_succeeded or has_failed_api)
 
     if not first_party_js:
         return {
-            "classification": "CONFIRMED_BUG" if has_impact else "INCONCLUSIVE",
-            "confidence": "high" if has_impact else "low",
+            # A failed check alone can just as well be a mistake in the test.
+            "classification": "CONFIRMED_BUG" if has_failed_api else "POTENTIAL_BUG" if has_impact else "INCONCLUSIVE",
+            "confidence": "high" if has_failed_api else "low",
             "reproduction_count": 0,
             "has_functional_impact": has_impact,
             "has_failed_api_correlation": has_failed_api,

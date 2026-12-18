@@ -43,6 +43,10 @@ class FakeQdrantClient:
         for pt in points:
             self.points[str(pt.id)] = {"vector": pt.vector, "payload": pt.payload}
 
+    def set_payload(self, collection_name: str, payload: dict, points: list[str]):
+        for pid in points:
+            self.points[pid]["payload"].update(payload)
+
     def delete(self, collection_name: str, points_selector, wait: bool = True):
         ids = getattr(points_selector, "points", None)
         if ids is not None:
@@ -190,6 +194,20 @@ def test_ingestion_idempotency_versioning_failures_bm25_deletion_and_recovery(tm
         assert res_dup["status"] == "duplicate_skipped"
         assert res_dup["document_id"] == res1["document_id"]
         assert len(fake_qdrant_client.points) == pts_after_first
+
+        # The same text with other tags keeps its embeddings
+        calls = embedder.calls
+        retagged = svc.ingest_document(
+            title="Unit Test BVA Guide",
+            category="istqb",
+            source_name="UnitTest Source",
+            source_ref="UT-BVA-1",
+            version="1.0",
+            content="# Boundary Testing\nTest min-1, min, max, and max+1 for numeric fields.",
+            tags=["examples"],
+        )
+        assert retagged["status"] == "tags_updated" and embedder.calls == calls
+        assert all(p["payload"]["tags"] == ["examples"] for p in fake_qdrant_client.points.values())
 
         # 5. Version update supersedes v1.0 and prunes old Qdrant points
         res_v2 = svc.ingest_document(

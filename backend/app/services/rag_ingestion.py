@@ -77,8 +77,9 @@ class RAGIngestionService:
                 existing_same.is_active = True
                 self.db.commit()
                 self.bm25_manager.rebuild_from_db(self.db)
+            retagged = self._replace_tags(existing_same, doc_data.tags)
             return {
-                "status": "duplicate_skipped",
+                "status": "tags_updated" if retagged else "duplicate_skipped",
                 "document_id": existing_same.id,
                 "version": existing_same.version,
                 "chunks_count": len(existing_same.chunks),
@@ -192,6 +193,18 @@ class RAGIngestionService:
             "chunks_count": len(drafts),
             "superseded_document_ids": [d.id for d in prior_docs],
         }
+
+    def _replace_tags(self, document: RAGDocument, tags: list[str]) -> bool:
+        """Give a stored document other tags. Its text is the same, so it needs no new embeddings."""
+        changed = [c for c in document.chunks if (c.metadata_json or {}).get("tags", []) != tags]
+        if not changed:
+            return False
+        self.qdrant_store.set_tags([c.qdrant_point_id for c in changed], tags)
+        for chunk in changed:
+            chunk.metadata_json = {**(chunk.metadata_json or {}), "tags": tags}
+        self.db.commit()
+        self.bm25_manager.rebuild_from_db(self.db)
+        return True
 
     def delete_document(self, document_id: int) -> bool:
         """Delete a RAGDocument and its chunks from both Qdrant and MySQL, then rebuild BM25."""

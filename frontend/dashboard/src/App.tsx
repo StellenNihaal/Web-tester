@@ -1,27 +1,22 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes } from 'react-router-dom';
 import { fetchHealthStatus } from './api/health';
 import { AuthProvider, useAuth } from './auth/AuthContext';
 import { ProtectedRoute } from './components/auth/ProtectedRoute';
 import { AppLayout } from './components/layout/AppLayout';
 import { ToastProvider } from './components/ui';
 import { BackgroundJobsProvider } from './context/BackgroundJobsContext';
-import { ApprovalsPage } from './pages/ApprovalsPage';
-import { BackendTestingPage } from './pages/BackendTestingPage';
 import { BugDetailPage } from './pages/BugDetailPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { ExecutionDetailPage } from './pages/ExecutionDetailPage';
 import { ExecutionReportDetailPage } from './pages/ExecutionReportDetailPage';
-import { ExecutionReportsPage } from './pages/ExecutionReportsPage';
-import { ExecutionsPage } from './pages/ExecutionsPage';
-import { FrontendTestingPage } from './pages/FrontendTestingPage';
 import { LoginPage } from './pages/LoginPage';
 import { ProjectDetailPage } from './pages/ProjectDetailPage';
 import { ProjectsPage } from './pages/ProjectsPage';
-import { ReportsPage } from './pages/ReportsPage';
+import { SeoTestingPage } from './pages/SeoTestingPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { TestCaseDetailPage } from './pages/TestCaseDetailPage';
-import { TestCasesPage } from './pages/TestCasesPage';
+import { TestingModulePage } from './pages/TestingModulePage';
 
 function AuthenticatedShell() {
   const { isAuthenticated } = useAuth();
@@ -53,16 +48,24 @@ function AuthenticatedShell() {
             />
             <Route path="/projects" element={<ProjectsPage />} />
             <Route path="/projects/:projectId" element={<ProjectDetailPage />} />
-            <Route path="/frontend-testing" element={<FrontendTestingPage />} />
-            <Route path="/backend-testing" element={<BackendTestingPage />} />
-            <Route path="/test-cases" element={<TestCasesPage />} />
+            <Route
+              path="/frontend-testing/*"
+              element={<TestingModulePage key="frontend" module="frontend" />}
+            />
+            <Route
+              path="/backend-testing/*"
+              element={<TestingModulePage key="backend" module="backend" />}
+            />
+            <Route path="/seo-testing" element={<SeoTestingPage />} />
+            {/* Addresses from before the steps moved into the two testing modules. */}
+            <Route path="/test-cases" element={<Navigate to="/frontend-testing/test-cases" replace />} />
+            <Route path="/approvals" element={<Navigate to="/frontend-testing/test-cases" replace />} />
+            <Route path="/executions" element={<Navigate to="/frontend-testing/execution" replace />} />
+            <Route path="/execution-reports" element={<Navigate to="/frontend-testing/reports" replace />} />
+            <Route path="/reports" element={<Navigate to="/frontend-testing/bugs" replace />} />
             <Route path="/test-cases/:testCaseId" element={<TestCaseDetailPage />} />
-            <Route path="/approvals" element={<ApprovalsPage />} />
-            <Route path="/executions" element={<ExecutionsPage />} />
             <Route path="/executions/:runId" element={<ExecutionDetailPage />} />
-            <Route path="/execution-reports" element={<ExecutionReportsPage />} />
             <Route path="/execution-reports/:runId" element={<ExecutionReportDetailPage />} />
-            <Route path="/reports" element={<ReportsPage />} />
             <Route path="/reports/:reportId" element={<BugDetailPage />} />
             <Route path="/settings" element={<SettingsPage />} />
           </Routes>

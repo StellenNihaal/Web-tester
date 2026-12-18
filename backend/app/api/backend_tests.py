@@ -27,6 +27,8 @@ from app.security.access_control import get_current_user, verify_project_access
 from app.security.execution_policy import enforce_test_execution_policy
 from app.services.api_discovery import ApiDiscoveryService
 from app.services.test_generator import GeminiAPIError
+from app.services.job_lifecycle import publish
+from app.services.test_batches import add_batch_numbers
 from app.services.test_review import TestReviewService
 from app.workers.backend_worker import execute_backend_run_sync, run_backend_tests_task
 
@@ -95,23 +97,22 @@ def discover_from_postman(
     )
 
 
-@router.post("/discover/browser-network", response_model=ApiDiscoveryResponse)
+@router.post("/discover/browser-network", response_model=ApiDiscoveryResponse, deprecated=True)
 def discover_from_browser_network(
     project_id: int,
     payload: BrowserNetworkDiscoveryRequest = BrowserNetworkDiscoveryRequest(),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ApiDiscoveryResponse:
+    """Waits for the whole capture. `jobs/capture-apis` does the same in the background."""
     project = _get_project_or_404(project_id, db, current_user)
     service = ApiDiscoveryService(db)
-    endpoints = service.capture_browser_network(
-        project,
-        start_url=payload.start_url,
-        max_depth=payload.max_depth,
-        max_pages=payload.max_pages,
-        timeout_ms=payload.timeout_ms,
-        allow_local=settings.ALLOW_LOCAL_TARGETS,
-    )
+    try:
+        endpoints = service.capture_browser_network(
+            project, **payload.model_dump(), allow_local=settings.ALLOW_LOCAL_TARGETS
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return ApiDiscoveryResponse(
         project_id=project.id,
         source="browser_network",
@@ -209,14 +210,15 @@ def start_backend_run(
     db.refresh(run)
 
     if payload.async_mode:
-        task = run_backend_tests_task.delay(
+        publish(
+            db,
+            run_backend_tests_task,
             run.id,
             payload.test_case_ids,
             payload.confirm_destructive,
             settings.ALLOW_LOCAL_TARGETS,
+            run=run,
         )
-        run.celery_task_id = task.id
-        db.commit()
         db.refresh(run)
     else:
         execute_backend_run_sync(
@@ -238,9 +240,10 @@ def list_backend_runs(
     db: Session = Depends(get_db),
 ) -> list[TestRun]:
     _get_project_or_404(project_id, db, current_user)
-    return (
+    runs = (
         db.query(TestRun)
         .filter(TestRun.project_id == project_id, TestRun.module_type == "backend")
         .order_by(TestRun.id.desc())
         .all()
     )
+    return add_batch_numbers(db, project_id, "backend", runs)

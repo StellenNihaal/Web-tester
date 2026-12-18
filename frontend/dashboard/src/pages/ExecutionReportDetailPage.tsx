@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   Activity,
   AlertTriangle,
@@ -7,16 +7,13 @@ import {
   Bug,
   ChevronDown,
   ChevronRight,
-  Clock,
   Download,
   ExternalLink,
   Eye,
   FileSpreadsheet,
   FileText,
   Film,
-  Globe,
   Image as ImageIcon,
-  Layers,
   RefreshCw,
   ServerCrash,
   ShieldAlert,
@@ -32,13 +29,19 @@ import {
   type RedactedEvidenceItem,
 } from '../api/reportsApi';
 import { getRunById, type TestRunRecord } from '../api/executions';
+import { formatDateTime } from '../components/dateTime';
 import { PageHeader } from '../components/layout/PageHeader';
+import { describeStep } from '../components/testing/describeTest';
+import { FailureText } from '../components/testing/FailureText';
+import { plainTitle, runBatchLabel, statusLabel } from '../components/testing/grouping';
+import { moduleFromPath, testingPath } from '../components/testing/testingPaths';
 import {
   Badge,
   Button,
   Card,
   CardBody,
   CardHeader,
+  CollapsibleCard,
   EmptyState,
   Input,
   LoadingState,
@@ -131,6 +134,13 @@ function bugClassificationTone(cls?: string | null): BadgeTone {
   }
 }
 
+/** "POTENTIAL_BUG" -> "Possible bug" */
+function bugLabel(classification: string): string {
+  return classification === 'POTENTIAL_BUG' || classification === 'SUSPECTED_FAILURE'
+    ? 'Possible bug'
+    : statusLabel(classification);
+}
+
 function resultStatusTone(status: string): BadgeTone {
   switch (status.toLowerCase()) {
     case 'passed':
@@ -173,13 +183,6 @@ function formatDuration(ms: number | null | undefined): string {
   return `${mins}m ${secs}s`;
 }
 
-function formatDateTime(iso: string | null | undefined): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString();
-}
-
 interface DonutSegment {
   label: string;
   value: number;
@@ -201,8 +204,8 @@ function TestDistributionDonut({
   let cumulative = 0;
 
   return (
-    <div className="flex flex-col items-center gap-6 sm:flex-row">
-      <div className="relative h-44 w-44 shrink-0">
+    <div className="flex flex-col items-center gap-x-8 gap-y-5 sm:flex-row">
+      <div className="relative h-40 w-40 shrink-0">
         <svg viewBox="0 0 180 180" className="h-full w-full -rotate-90" role="img" aria-label="Test distribution donut chart">
           <circle
             cx="90"
@@ -236,34 +239,30 @@ function TestDistributionDonut({
         </svg>
         <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
           <span className="text-2xl font-bold text-slate-900">{passPercentage}%</span>
-          <span className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
-            Pass Rate
+          <span className="text-xs text-slate-500">
+            passed
           </span>
         </div>
       </div>
 
-      <div className="grid flex-1 grid-cols-2 gap-2.5 text-xs">
-        {segments.map((seg) => {
-          const pct = total > 0 ? ((seg.value / total) * 100).toFixed(1) : '0.0';
-          return (
-            <div
-              key={seg.label}
-              className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2"
-            >
-              <div className="flex items-center gap-2">
-                <span
-                  className="inline-block h-2.5 w-2.5 rounded-full"
-                  style={{ backgroundColor: seg.color }}
-                />
-                <span className="font-medium text-slate-700">{seg.label}</span>
-              </div>
-              <span className="font-mono font-semibold text-slate-900">
-                {seg.value} <span className="text-slate-400">({pct}%)</span>
-              </span>
-            </div>
-          );
-        })}
-      </div>
+      <ul className="w-full flex-1 divide-y divide-slate-100 text-sm">
+        {segments.map((seg) => (
+          <li
+            key={seg.label}
+            className={`flex items-center gap-2.5 py-1.5 ${seg.value > 0 ? 'text-slate-800' : 'text-slate-400'}`}
+          >
+            <span
+              className="h-2.5 w-2.5 shrink-0 rounded-full"
+              style={{ backgroundColor: seg.value > 0 ? seg.color : '#e2e8f0' }}
+            />
+            <span className="flex-1">{seg.label}</span>
+            <span className="font-semibold tabular-nums">{seg.value}</span>
+            <span className="w-14 text-right text-xs tabular-nums text-slate-500">
+              {total > 0 ? ((seg.value / total) * 100).toFixed(1) : '0.0'}%
+            </span>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
@@ -272,12 +271,12 @@ interface ActionTimelineItem {
   stepNumber: number;
   label: string;
   detail: string;
-  status: 'passed' | 'failed' | 'blocked' | 'info';
+  status: 'passed' | 'failed' | 'blocked' | 'not run' | 'info';
   timestamp?: string | null;
   error?: string | null;
 }
 
-function buildRecordedActionTimeline(tc: ExecutionTestCaseResult): ActionTimelineItem[] {
+export function buildRecordedActionTimeline(tc: ExecutionTestCaseResult): ActionTimelineItem[] {
   const items: ActionTimelineItem[] = [];
   let idx = 1;
 
@@ -294,8 +293,11 @@ function buildRecordedActionTimeline(tc: ExecutionTestCaseResult): ActionTimelin
   const steps = Array.isArray(tc.test_steps) ? tc.test_steps : [];
   const isBlockedOrFailed = tc.execution_status === 'failed' || tc.execution_status === 'blocked';
   const relevantLower = (tc.relevant_action ?? '').toLowerCase();
+  const outcomes = tc.step_outcomes?.length === steps.length ? tc.step_outcomes : [];
+  const stoppedAs = tc.execution_status === 'blocked' ? 'blocked' : 'failed';
 
   if (steps.length > 0) {
+    const firstProblem = outcomes.findIndex((o) => o === 'failed' || o === 'error');
     steps.forEach((step, sIdx) => {
       const action = typeof step.action === 'string' ? step.action : `Step ${sIdx + 1}`;
       const target =
@@ -313,18 +315,26 @@ function buildRecordedActionTimeline(tc: ExecutionTestCaseResult): ActionTimelin
           (action.toLowerCase() === 'navigate' && relevantLower.includes('goto')));
 
       let stepStatus: ActionTimelineItem['status'] = 'info';
-      if (tc.execution_status === 'passed') {
+      if (outcomes.length > 0) {
+        const outcome = outcomes[sIdx];
+        stepStatus = outcome === 'passed' ? 'passed' : outcome === 'not_run' ? 'not run' : outcome === 'error' ? 'blocked' : stoppedAs;
+      } else if (tc.execution_status === 'passed') {
         stepStatus = 'passed';
-      } else if (isBlockedOrFailed && (matchesRelevant || (sIdx === 0 && !relevantLower))) {
-        stepStatus = tc.execution_status === 'blocked' ? 'blocked' : 'failed';
+      } else if (isBlockedOrFailed && matchesRelevant) {
+        stepStatus = stoppedAs;
       }
 
       items.push({
         stepNumber: idx++,
-        label: action,
-        detail: target ? `${target}${val}` : JSON.stringify(step),
+        label: typeof step.action === 'string' ? describeStep(step) : action,
+        // The label of a browser step says it all; its selector only means something to a developer.
+        detail: target && tc.test_type !== 'frontend' ? `${target}${val}` : (tc.step_notes?.[sIdx] ?? ''),
         status: stepStatus,
-        error: stepStatus === 'failed' || stepStatus === 'blocked' ? tc.error_message : null,
+        // The reason belongs to the first step that went wrong; the test may have gone on after it.
+        error:
+          (stepStatus === 'failed' || stepStatus === 'blocked') && (firstProblem < 0 || firstProblem === sIdx)
+            ? (tc.explanation ?? tc.error_message)
+            : null,
       });
     });
   } else if (tc.relevant_action) {
@@ -333,27 +343,27 @@ function buildRecordedActionTimeline(tc: ExecutionTestCaseResult): ActionTimelin
       label: tc.relevant_action,
       detail: tc.related_target || 'Recorded action',
       status: tc.execution_status === 'passed' ? 'passed' : tc.execution_status === 'blocked' ? 'blocked' : 'failed',
-      error: tc.error_message,
+      error: tc.explanation ?? tc.error_message,
     });
   }
 
   if (
     tc.error_message &&
-    !items.some((item) => item.error === tc.error_message)
+    !items.some((item) => item.error === (tc.explanation ?? tc.error_message))
   ) {
     items.push({
       stepNumber: idx++,
-      label: tc.relevant_action ? `Error during ${tc.relevant_action}` : 'Execution outcome recorded',
-      detail: tc.actual_result || 'Execution halted',
+      label: outcomes.length > 0 ? 'All steps worked, but a check afterwards failed' : tc.relevant_action ? `Error during ${tc.relevant_action}` : 'Execution outcome recorded',
+      detail: tc.explanation || tc.actual_result || 'Execution halted',
       status: tc.execution_status === 'blocked' ? 'blocked' : 'failed',
       timestamp: tc.ended_at,
-      error: tc.error_message,
+      error: tc.explanation ?? tc.error_message,
     });
   } else if (tc.ended_at || tc.actual_result) {
     items.push({
       stepNumber: idx++,
-      label: `Completed with status: ${tc.execution_status.toUpperCase()}`,
-      detail: tc.actual_result || 'Recorded final result',
+      label: tc.execution_status === 'passed' ? 'Test finished: passed' : `Test finished: ${tc.execution_status}`,
+      detail: tc.execution_status === 'passed' ? tc.actual_result || '' : '',
       status: tc.execution_status === 'passed' ? 'passed' : tc.execution_status === 'blocked' ? 'blocked' : 'failed',
       timestamp: tc.ended_at,
     });
@@ -365,6 +375,7 @@ function buildRecordedActionTimeline(tc: ExecutionTestCaseResult): ActionTimelin
 export function ExecutionReportDetailPage() {
   const { runId } = useParams<{ runId: string }>();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const { showToast } = useToast();
 
   const [report, setReport] = useState<ExecutionReportResponse | null>(null);
@@ -375,6 +386,7 @@ export function ExecutionReportDetailPage() {
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const [timingOpen, setTimingOpen] = useState(false);
   const [resultSearch, setResultSearch] = useState('');
   const [resultStatusFilter, setResultStatusFilter] = useState<StatusFilter>('');
   const [expandedRowId, setExpandedRowId] = useState<number | null>(null);
@@ -632,7 +644,7 @@ export function ExecutionReportDetailPage() {
               variant="secondary"
               size="sm"
               icon={<ArrowLeft className="h-3.5 w-3.5" />}
-              onClick={() => navigate('/execution-reports')}
+              onClick={() => navigate(testingPath(moduleFromPath(pathname), 'reports'))}
             >
               Back to Reports
             </Button>
@@ -688,12 +700,19 @@ export function ExecutionReportDetailPage() {
   const overheadMs = Math.max(0, timing?.browser_and_overhead_ms ?? 0);
   const durationBarTotal = Math.max(1, queueMs + testSumMs + overheadMs);
 
+  const problemCount =
+    confirmedBugsCount +
+    suspectedFailuresCount +
+    blockedResults.length +
+    infraResults.length +
+    inconclusiveResults.length;
+
   const tabs: Array<{ id: ReportTab; label: string }> = [
-    { id: 'overview', label: 'Overview & Timeline' },
+    { id: 'overview', label: 'Overview' },
     { id: 'results', label: `Test Cases (${report.test_case_results.length})` },
     {
       id: 'failures',
-      label: `Failure Analysis (${confirmedBugsCount + suspectedFailuresCount + blockedResults.length + infraResults.length + inconclusiveResults.length})`,
+      label: `Failure Analysis (${problemCount})`,
     },
     { id: 'evidence', label: `Evidence (${totalArtifactsCount})` },
   ];
@@ -711,15 +730,16 @@ export function ExecutionReportDetailPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title={`Execution Report #${summary.execution_id} — ${summary.project_name}`}
-        description="Structured test execution intelligence, failure classification, and forensic evidence."
+        title={`Execution Report #${summary.execution_id}`}
+        description={[
+          runMeta ? runBatchLabel(runMeta) : summary.project_name,
+          formatDateTime(summary.start_time ?? summary.queued_at),
+          `took ${formatDuration(summary.total_duration_ms)}`,
+        ].join(' · ')}
         badge={
           <div className="flex items-center gap-2">
-            <Badge tone={summary.execution_type === 'frontend' ? 'blue' : 'neutral'}>
-              {summary.execution_type}
-            </Badge>
             <Badge tone={overallStatusTone(summary.overall_status)}>
-              {summary.overall_status}
+              {statusLabel(summary.overall_status)}
             </Badge>
           </div>
         }
@@ -729,7 +749,9 @@ export function ExecutionReportDetailPage() {
               variant="secondary"
               size="sm"
               icon={<ArrowLeft className="h-3.5 w-3.5" />}
-              onClick={() => navigate('/execution-reports')}
+              onClick={() =>
+                navigate(testingPath(summary.execution_type, 'reports', { projectId: summary.project_id }))
+              }
             >
               Back
             </Button>
@@ -737,9 +759,16 @@ export function ExecutionReportDetailPage() {
               variant="secondary"
               size="sm"
               icon={<ExternalLink className="h-3.5 w-3.5" />}
-              onClick={() => navigate(`/executions/${summary.execution_id}`)}
+              onClick={() =>
+                navigate(
+                  testingPath(summary.execution_type, 'execution', {
+                    projectId: summary.project_id,
+                    id: summary.execution_id,
+                  }),
+                )
+              }
             >
-              Execution History
+              Open Run
             </Button>
             <Button
               variant="secondary"
@@ -772,73 +801,6 @@ export function ExecutionReportDetailPage() {
         }
       />
 
-      {/* 1. Report Overview Header Strip */}
-      <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-2 lg:grid-cols-4">
-        <div className="flex items-start gap-3">
-          <div className="rounded-lg bg-slate-100 p-2 text-slate-600">
-            <Layers className="h-4 w-4" />
-          </div>
-          <div className="min-w-0">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-              Report & Project
-            </div>
-            <div className="truncate text-sm font-semibold text-slate-900">
-              #{summary.execution_id} · {summary.project_name}
-            </div>
-            <div className="text-xs text-slate-500">Env: {summary.environment}</div>
-          </div>
-        </div>
-
-        <div className="flex items-start gap-3">
-          <div className="rounded-lg bg-blue-50 p-2 text-blue-600">
-            <Globe className="h-4 w-4" />
-          </div>
-          <div className="min-w-0">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-              Website URL
-            </div>
-            <div className="truncate font-mono text-xs font-medium text-slate-800">
-              {summary.website_url}
-            </div>
-            <div className="text-xs text-slate-500">Type: {summary.execution_type}</div>
-          </div>
-        </div>
-
-        <div className="flex items-start gap-3">
-          <div className="rounded-lg bg-emerald-50 p-2 text-emerald-600">
-            <Clock className="h-4 w-4" />
-          </div>
-          <div className="min-w-0">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-              Execution Date
-            </div>
-            <div className="text-xs font-medium text-slate-900">
-              {formatDateTime(summary.start_time ?? summary.queued_at)}
-            </div>
-            <div className="text-[11px] text-slate-500">
-              End: {formatDateTime(summary.end_time)}
-            </div>
-          </div>
-        </div>
-
-        <div className="flex items-start gap-3">
-          <div className="rounded-lg bg-amber-50 p-2 text-amber-600">
-            <Timer className="h-4 w-4" />
-          </div>
-          <div className="min-w-0">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-              Total Duration
-            </div>
-            <div className="font-mono text-sm font-bold text-slate-900">
-              {formatDuration(summary.total_duration_ms)}
-            </div>
-            <div className="text-[11px] text-slate-500">
-              Status: {summary.overall_status}
-            </div>
-          </div>
-        </div>
-      </div>
-
       {/* Navigation Tabs */}
       <div className="border-b border-slate-200">
         <nav aria-label="Report Sections" className="flex flex-wrap gap-2">
@@ -861,107 +823,85 @@ export function ExecutionReportDetailPage() {
       {/* TAB 1: OVERVIEW & TIMELINE */}
       {activeTab === 'overview' && (
         <div className="space-y-6">
-          {/* 2. Visual Statistics Dashboard Cards */}
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-9">
-            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-              <div className="text-xs font-medium text-slate-500">Total Tests</div>
-              <div className="mt-1 font-mono text-2xl font-bold text-slate-900">
-                {statistics.total_test_cases}
-              </div>
-            </div>
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 shadow-sm">
-              <div className="text-xs font-medium text-emerald-700">Passed</div>
-              <div className="mt-1 font-mono text-2xl font-bold text-emerald-700">
-                {statistics.passed_tests}
-              </div>
-            </div>
-            <div className="rounded-xl border border-yellow-300 bg-yellow-50/70 p-4 shadow-sm">
-              <div className="text-xs font-medium text-yellow-800">Passed w/ Warnings</div>
-              <div className="mt-1 font-mono text-2xl font-bold text-yellow-800">
-                {passedWithWarningsCount}
-              </div>
-            </div>
-            <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-4 shadow-sm">
-              <div className="text-xs font-medium text-rose-700">Failed</div>
-              <div className="mt-1 font-mono text-2xl font-bold text-rose-700">
-                {statistics.failed_tests}
-              </div>
-            </div>
-            <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-4 shadow-sm">
-              <div className="text-xs font-medium text-amber-700">Blocked</div>
-              <div className="mt-1 font-mono text-2xl font-bold text-amber-700">
-                {statistics.blocked_tests}
-              </div>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 shadow-sm">
-              <div className="text-xs font-medium text-slate-600">Skipped</div>
-              <div className="mt-1 font-mono text-2xl font-bold text-slate-700">
-                {statistics.skipped_tests}
-              </div>
-            </div>
-            <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-4 shadow-sm">
-              <div className="text-xs font-medium text-blue-700">Inconclusive</div>
-              <div className="mt-1 font-mono text-2xl font-bold text-blue-700">
-                {statistics.inconclusive_tests}
-              </div>
-            </div>
-            <div className="rounded-xl border border-red-200 bg-red-50/60 p-4 shadow-sm">
-              <div className="text-xs font-medium text-red-800">Confirmed Bugs</div>
-              <div className="mt-1 font-mono text-2xl font-bold text-red-800">
-                {confirmedBugsCount}
-              </div>
-            </div>
-            <div className="rounded-xl border border-orange-200 bg-orange-50/50 p-4 shadow-sm">
-              <div className="text-xs font-medium text-orange-800">Suspected Failures</div>
-              <div className="mt-1 font-mono text-2xl font-bold text-orange-800">
-                {suspectedFailuresCount}
-              </div>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-            {/* Donut Chart & Rates */}
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
             <Card>
               <CardHeader
-                title="Test Result Distribution"
+                title={`Results of ${statistics.total_test_cases} test(s)`}
                 description={`Pass Rate: ${statistics.pass_percentage}% · Warning Rate: ${warningPercentage}% · Failure Rate: ${statistics.failure_percentage}%`}
               />
-              <CardBody className="space-y-4">
+              <CardBody>
                 <TestDistributionDonut
                   segments={donutSegments}
                   total={statistics.total_test_cases}
                   passPercentage={statistics.pass_percentage}
                 />
-                <div className="grid grid-cols-3 gap-3 border-t border-slate-100 pt-3 text-xs">
-                  <div className="rounded-lg bg-emerald-50 px-3 py-2">
-                    <span className="text-emerald-700">Pass Percentage</span>
-                    <div className="font-mono text-base font-bold text-emerald-800">
-                      {statistics.pass_percentage}%
-                    </div>
-                  </div>
-                  <div className="rounded-lg bg-yellow-50 px-3 py-2">
-                    <span className="text-yellow-800">Warning Percentage</span>
-                    <div className="font-mono text-base font-bold text-yellow-900">
-                      {warningPercentage}%
-                    </div>
-                  </div>
-                  <div className="rounded-lg bg-rose-50 px-3 py-2">
-                    <span className="text-rose-700">Failure Percentage</span>
-                    <div className="font-mono text-base font-bold text-rose-800">
-                      {statistics.failure_percentage}%
-                    </div>
-                  </div>
-                </div>
               </CardBody>
             </Card>
 
-            {/* Execution Duration Visualization */}
             <Card>
               <CardHeader
-                title="Execution Duration Breakdown"
-                description="Separate timing components from backend execution records (no adjusted values)."
+                title="What to look at"
+                description="Open Failure Analysis for the reason of each one."
+                action={
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={problemCount === 0}
+                    onClick={() => setActiveTab('failures')}
+                  >
+                    Show reasons
+                  </Button>
+                }
               />
-              <CardBody className="space-y-4">
+              <CardBody className="py-2">
+                <ul className="divide-y divide-slate-100 text-sm">
+                  {[
+                    {
+                      label: 'Confirmed Bugs',
+                      text: 'The website itself made an error, or you confirmed it.',
+                      value: confirmedBugsCount,
+                      color: 'text-red-700',
+                    },
+                    {
+                      label: 'Possible Bugs',
+                      text: 'A check failed. Watch the video to see if it is real.',
+                      value: suspectedFailuresCount,
+                      color: 'text-amber-700',
+                    },
+                    {
+                      label: 'Blocked or unclear',
+                      text: 'The test could not be finished, so it is not counted as a bug.',
+                      value: blockedResults.length + infraResults.length + inconclusiveResults.length,
+                      color: 'text-slate-700',
+                    },
+                  ].map((row) => (
+                    <li key={row.label} className="flex items-center justify-between gap-4 py-3">
+                      <span>
+                        <span className="block font-medium text-slate-900">{row.label}</span>
+                        <span className="text-xs text-slate-500">{row.text}</span>
+                      </span>
+                      <span
+                        className={`text-2xl font-semibold tabular-nums ${row.value > 0 ? row.color : 'text-slate-300'}`}
+                      >
+                        {row.value}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </CardBody>
+            </Card>
+          </div>
+
+          <CollapsibleCard
+            title="How this run went"
+            icon={<Timer className="h-4 w-4" />}
+            summary={`${summary.website_url} · ${summary.environment} · ended ${formatDateTime(summary.end_time)}`}
+            open={timingOpen}
+            onToggle={setTimingOpen}
+          >
+            <div className="space-y-6">
+              <section className="space-y-4">
+                <h4 className="text-sm font-semibold text-slate-900">Where the time went</h4>
                 <div
                   role="img"
                   aria-label="Execution duration visualization"
@@ -990,11 +930,11 @@ export function ExecutionReportDetailPage() {
                   )}
                 </div>
 
-                <div className="grid grid-cols-2 gap-3 text-xs">
+                <div className="grid grid-cols-2 gap-3 text-xs lg:grid-cols-4">
                   <div className="rounded-lg border border-slate-200 p-3">
                     <div className="flex items-center gap-1.5 text-slate-500">
                       <span className="h-2.5 w-2.5 rounded-full bg-slate-400" />
-                      Queue Wait Time
+                      Waiting in the queue
                     </div>
                     <div className="mt-1 font-mono text-sm font-bold text-slate-900">
                       {formatDuration(timing?.queue_wait_ms)}
@@ -1003,7 +943,7 @@ export function ExecutionReportDetailPage() {
                   <div className="rounded-lg border border-slate-200 p-3">
                     <div className="flex items-center gap-1.5 text-slate-500">
                       <span className="h-2.5 w-2.5 rounded-full bg-blue-600" />
-                      Sum of Test Durations
+                      Running the tests
                     </div>
                     <div className="mt-1 font-mono text-sm font-bold text-slate-900">
                       {formatDuration(timing?.sum_test_durations_ms)}
@@ -1012,37 +952,30 @@ export function ExecutionReportDetailPage() {
                   <div className="rounded-lg border border-slate-200 p-3">
                     <div className="flex items-center gap-1.5 text-slate-500">
                       <span className="h-2.5 w-2.5 rounded-full bg-amber-500" />
-                      Browser Init & Overhead
+                      Opening and closing the browser
                     </div>
                     <div className="mt-1 font-mono text-sm font-bold text-slate-900">
                       {formatDuration(timing?.browser_and_overhead_ms)}
                     </div>
                   </div>
                   <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-                    <div className="text-slate-600">Overall Execution Duration</div>
+                    <div className="text-slate-600">Altogether</div>
                     <div className="mt-1 font-mono text-sm font-bold text-slate-900">
                       {formatDuration(timing?.overall_execution_duration_ms ?? summary.total_duration_ms)}
                     </div>
                   </div>
                 </div>
-              </CardBody>
-            </Card>
-          </div>
+              </section>
 
-          {/* 7. Execution Timeline */}
-          <Card>
-            <CardHeader
-              title="Execution Lifecycle Timeline"
-              description="Actual timestamps and milestones recorded during this execution."
-            />
-            <CardBody>
+              <section>
+                <h4 className="mb-3 text-sm font-semibold text-slate-900">Step by step</h4>
               <ol className="relative space-y-4 border-l-2 border-slate-200 pl-6">
                 <li>
                   <span className="absolute -left-[9px] flex h-4 w-4 items-center justify-center rounded-full bg-slate-700 text-[9px] text-white">
                     1
                   </span>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-sm font-semibold text-slate-900">Job Queued</span>
+                    <span className="text-sm font-semibold text-slate-900">Added to the queue</span>
                     <span className="font-mono text-xs text-slate-500">
                       {formatDateTime(summary.queued_at)}
                     </span>
@@ -1061,13 +994,13 @@ export function ExecutionReportDetailPage() {
                     2
                   </span>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-sm font-semibold text-slate-900">Execution Started</span>
+                    <span className="text-sm font-semibold text-slate-900">Started</span>
                     <span className="font-mono text-xs text-slate-500">
                       {formatDateTime(summary.start_time)}
                     </span>
                   </div>
                   <p className="text-xs text-slate-600">
-                    Worker picked up {statistics.total_test_cases} test case(s).
+                    The run started with {statistics.total_test_cases} test case(s).
                   </p>
                 </li>
 
@@ -1078,15 +1011,15 @@ export function ExecutionReportDetailPage() {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-sm font-semibold text-slate-900">
                       {summary.execution_type === 'frontend'
-                        ? 'Browser Initialized'
-                        : 'API Client Initialized'}
+                        ? 'Browser opened'
+                        : 'API tests prepared'}
                     </span>
                     <span className="font-mono text-xs text-slate-500">
                       {runMeta?.browser ? `${runMeta.browser} (${runMeta.viewport_width ?? 1280}×${runMeta.viewport_height ?? 720})` : summary.execution_type}
                     </span>
                   </div>
                   <p className="text-xs text-slate-600">
-                    Browser / worker initialization and teardown overhead:{' '}
+                    Opening and closing it took{' '}
                     {formatDuration(timing?.browser_and_overhead_ms)}.
                   </p>
                 </li>
@@ -1096,13 +1029,13 @@ export function ExecutionReportDetailPage() {
                     4
                   </span>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-sm font-semibold text-slate-900">Tests Executed</span>
+                    <span className="text-sm font-semibold text-slate-900">Tests executed</span>
                     <span className="font-mono text-xs text-slate-500">
                       {statistics.executed_test_cases} / {statistics.total_test_cases} executed
                     </span>
                   </div>
                   <p className="text-xs text-slate-600">
-                    Combined test execution time: {formatDuration(timing?.sum_test_durations_ms)}.
+                    The tests themselves took {formatDuration(timing?.sum_test_durations_ms)}.
                   </p>
                 </li>
 
@@ -1111,7 +1044,7 @@ export function ExecutionReportDetailPage() {
                     5
                   </span>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-sm font-semibold text-slate-900">Evidence Captured</span>
+                    <span className="text-sm font-semibold text-slate-900">Pictures and videos saved</span>
                     <span className="font-mono text-xs text-slate-500">
                       {allArtifactTimestamps.length > 0
                         ? formatDateTime(allArtifactTimestamps[allArtifactTimestamps.length - 1])
@@ -1119,7 +1052,7 @@ export function ExecutionReportDetailPage() {
                     </span>
                   </div>
                   <p className="text-xs text-slate-600">
-                    {totalArtifactsCount} artifact(s) persisted (screenshots, videos, traces).
+                    {totalArtifactsCount} file(s) saved (pictures, videos, traces).
                   </p>
                 </li>
 
@@ -1132,19 +1065,20 @@ export function ExecutionReportDetailPage() {
                   </span>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-sm font-semibold text-slate-900">
-                      Execution Completed ({summary.overall_status})
+                      Finished ({statusLabel(summary.overall_status).toLowerCase()})
                     </span>
                     <span className="font-mono text-xs text-slate-500">
                       {formatDateTime(summary.end_time)}
                     </span>
                   </div>
                   <p className="text-xs text-slate-600">
-                    Total wall-clock duration: {formatDuration(summary.total_duration_ms)}.
+                    It took {formatDuration(summary.total_duration_ms)}.
                   </p>
                 </li>
               </ol>
-            </CardBody>
-          </Card>
+              </section>
+            </div>
+          </CollapsibleCard>
         </div>
       )}
 
@@ -1153,7 +1087,7 @@ export function ExecutionReportDetailPage() {
         <Card>
           <CardHeader
             title="Test Cases"
-            description="Filter by status or click any test row to expand its chronological steps, timestamps, and error details."
+            description="Click a test to see its steps and, if it did not pass, the reason."
           />
           <CardBody className="space-y-4">
             <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
@@ -1174,7 +1108,7 @@ export function ExecutionReportDetailPage() {
               </div>
               <div className="w-full lg:w-72">
                 <Input
-                  placeholder="Search test ID, title, target, category..."
+                  placeholder="Search test, page or result..."
                   value={resultSearch}
                   onChange={(e) => setResultSearch(e.target.value)}
                 />
@@ -1189,16 +1123,14 @@ export function ExecutionReportDetailPage() {
             ) : (
               <div className="overflow-x-auto rounded-lg border border-slate-200">
                 <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
-                  <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                  <thead className="bg-slate-50 text-xs font-semibold text-slate-500">
                     <tr>
-                      <th className="px-4 py-3">Test ID</th>
-                      <th className="px-4 py-3">Test Name</th>
-                      <th className="px-4 py-3">Priority</th>
-                      <th className="px-4 py-3">Target URL</th>
-                      <th className="px-4 py-3">Status</th>
-                      <th className="px-4 py-3">Duration</th>
-                      <th className="px-4 py-3">Failure Category</th>
-                      <th className="px-4 py-3 text-right">Action</th>
+                      <th className="px-4 py-2.5">Test</th>
+                      <th className="px-4 py-2.5">Priority</th>
+                      <th className="px-4 py-2.5">Result</th>
+                      <th className="px-4 py-2.5">Time</th>
+                      <th className="px-4 py-2.5">What it is</th>
+                      <th className="px-4 py-2.5" />
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 bg-white">
@@ -1213,33 +1145,39 @@ export function ExecutionReportDetailPage() {
                             }
                             className="cursor-pointer transition-colors hover:bg-slate-50"
                           >
-                            <td className="whitespace-nowrap px-4 py-3 font-mono text-xs font-semibold text-slate-900">
-                              <span className="inline-flex items-center gap-1.5">
+                            <td className="min-w-64 px-4 py-3">
+                              <span className="flex items-start gap-2">
                                 {isExpanded ? (
-                                  <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                                  <ChevronDown className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
                                 ) : (
-                                  <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                                  <ChevronRight className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
                                 )}
-                                {tc.test_code ?? `#${tc.test_case_id}`}
+                                <span>
+                                  <span className="block font-medium text-slate-900">
+                                    {plainTitle(tc.test_title)}
+                                  </span>
+                                  <span className="text-xs text-slate-500">
+                                    <span className="font-mono font-semibold text-slate-600">
+                                      {tc.test_code ?? `#${tc.test_case_id}`}
+                                    </span>{' '}
+                                    {tc.related_target}
+                                  </span>
+                                </span>
                               </span>
-                            </td>
-                            <td className="px-4 py-3 font-medium text-slate-900">
-                              {tc.test_title}
                             </td>
                             <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-slate-700">
                               {tc.priority ?? '—'}
                             </td>
-                            <td className="max-w-[220px] truncate px-4 py-3 font-mono text-xs text-slate-600">
-                              {tc.related_target || '—'}
-                            </td>
                             <td className="whitespace-nowrap px-4 py-3">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <Badge tone={functionalOutcomeTone(resolveFunctionalOutcome(tc))}>
-                                  {resolveFunctionalOutcome(tc)}
+                                  {statusLabel(resolveFunctionalOutcome(tc))}
                                 </Badge>
-                                <Badge tone={executionStateTone(resolveExecutionState(tc, summary.overall_status))}>
-                                  {resolveExecutionState(tc, summary.overall_status)}
-                                </Badge>
+                                {resolveExecutionState(tc, summary.overall_status) !== 'COMPLETED' && (
+                                  <Badge tone={executionStateTone(resolveExecutionState(tc, summary.overall_status))}>
+                                    {statusLabel(resolveExecutionState(tc, summary.overall_status))}
+                                  </Badge>
+                                )}
                               </div>
                             </td>
                             <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-slate-600">
@@ -1249,7 +1187,7 @@ export function ExecutionReportDetailPage() {
                               {(() => {
                                 const cls = resolveBugClassification(tc);
                                 return cls ? (
-                                  <Badge tone={bugClassificationTone(cls)}>{cls}</Badge>
+                                  <Badge tone={bugClassificationTone(cls)}>{bugLabel(cls)}</Badge>
                                 ) : (
                                   <span className="text-xs text-slate-400">—</span>
                                 );
@@ -1272,7 +1210,7 @@ export function ExecutionReportDetailPage() {
 
                           {isExpanded && (
                             <tr className="bg-slate-50/70">
-                              <td colSpan={8} className="px-6 py-5">
+                              <td colSpan={6} className="px-6 py-5">
                                 <div className="space-y-4">
                                   <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
                                     <div className="rounded-lg border border-slate-200 bg-white p-3">
@@ -1301,7 +1239,7 @@ export function ExecutionReportDetailPage() {
                                       </p>
                                       <p className="mt-1 text-xs text-slate-800">
                                         <span className="font-semibold">Actual:</span>{' '}
-                                        {tc.actual_result || '—'}
+                                        {tc.explanation ? 'Not as expected, see the reason below.' : tc.actual_result || '—'}
                                       </p>
                                     </div>
 
@@ -1333,11 +1271,9 @@ export function ExecutionReportDetailPage() {
                                   {tc.error_message && (
                                     <div className="rounded-lg border border-rose-200 bg-rose-50 p-3">
                                       <div className="text-[11px] font-semibold uppercase text-rose-700">
-                                        Complete Error Message
+                                        Why it did not pass
                                       </div>
-                                      <pre className="mt-1 whitespace-pre-wrap break-all font-mono text-xs text-rose-900">
-                                        {tc.error_message}
-                                      </pre>
+                                      <FailureText explanation={tc.explanation} details={tc.error_message} />
                                     </div>
                                   )}
 
@@ -1410,17 +1346,22 @@ export function ExecutionReportDetailPage() {
       {/* TAB 3: FAILURE ANALYSIS */}
       {activeTab === 'failures' && (
         <div className="space-y-6">
+          {problemCount === 0 && (
+            <EmptyState
+              title="Nothing to explain"
+              description="No test of this run failed, was blocked or stayed unclear."
+            />
+          )}
+
           {/* Confirmed Bugs */}
+          {bugs_and_failures.confirmed_bugs.length > 0 && (
           <Card>
             <CardHeader
               title={`Confirmed Bugs (${bugs_and_failures.confirmed_bugs.length})`}
-              description="Reproducible application defects verified and persisted as confirmed bug reports."
+              description="Proven by an error of the website itself, or confirmed by you."
             />
             <CardBody className="space-y-3">
-              {bugs_and_failures.confirmed_bugs.length === 0 ? (
-                <p className="text-sm text-slate-500">No confirmed bugs recorded for this run.</p>
-              ) : (
-                bugs_and_failures.confirmed_bugs.map((bug) => (
+              {bugs_and_failures.confirmed_bugs.map((bug) => (
                   <div
                     key={bug.bug_id}
                     className="rounded-lg border border-rose-200 bg-rose-50/40 p-4"
@@ -1428,7 +1369,7 @@ export function ExecutionReportDetailPage() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <Bug className="h-4 w-4 text-rose-600" />
-                        <span className="font-semibold text-slate-900">{bug.title}</span>
+                        <span className="font-semibold text-slate-900">{plainTitle(bug.title)}</span>
                         <Badge tone="red">{bug.severity}</Badge>
                         <Badge tone="neutral">{bug.status}</Badge>
                       </div>
@@ -1450,31 +1391,27 @@ export function ExecutionReportDetailPage() {
                       </div>
                       <div>
                         <span className="font-semibold text-slate-700">Actual: </span>
-                        {bug.actual_behavior}
+                        {bug.explanation ? 'Not as expected, see the reason below.' : bug.actual_behavior}
                       </div>
                     </div>
                     {bug.failure_reason && (
-                      <pre className="mt-2 whitespace-pre-wrap break-all rounded bg-white p-2 font-mono text-xs text-rose-800">
-                        {bug.failure_reason}
-                      </pre>
+                      <div className="mt-2 rounded bg-white p-2"><FailureText explanation={bug.explanation} details={bug.failure_reason} /></div>
                     )}
                   </div>
-                ))
-              )}
+                ))}
             </CardBody>
           </Card>
+          )}
 
           {/* Suspected Failures */}
+          {bugs_and_failures.suspected_failures.length > 0 && (
           <Card>
             <CardHeader
-              title={`Suspected Failures (${bugs_and_failures.suspected_failures.length})`}
-              description="Test assertion failures awaiting triage before being confirmed as application bugs."
+              title={`Possible Bugs (${bugs_and_failures.suspected_failures.length})`}
+              description="A check failed, but the test itself may be wrong. Look at the video, then confirm it in the bug list if it is real."
             />
             <CardBody className="space-y-3">
-              {bugs_and_failures.suspected_failures.length === 0 ? (
-                <p className="text-sm text-slate-500">No unconfirmed suspected failures.</p>
-              ) : (
-                bugs_and_failures.suspected_failures.map((sf) => (
+              {bugs_and_failures.suspected_failures.map((sf) => (
                   <div
                     key={sf.test_result_id}
                     className="rounded-lg border border-amber-200 bg-amber-50/40 p-4"
@@ -1482,7 +1419,7 @@ export function ExecutionReportDetailPage() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <AlertTriangle className="h-4 w-4 text-amber-600" />
-                        <span className="font-semibold text-slate-900">{sf.test_title}</span>
+                        <span className="font-semibold text-slate-900">{plainTitle(sf.test_title)}</span>
                         <Badge tone={resultStatusTone(sf.execution_status)}>
                           {sf.execution_status}
                         </Badge>
@@ -1506,31 +1443,27 @@ export function ExecutionReportDetailPage() {
                       </div>
                       <div>
                         <span className="font-semibold">Actual: </span>
-                        {sf.actual_behavior ?? '—'}
+                        {sf.explanation ? 'Not as expected, see the reason below.' : sf.actual_behavior ?? '—'}
                       </div>
                     </div>
                     {sf.failure_reason && (
-                      <pre className="mt-2 whitespace-pre-wrap break-all rounded bg-white p-2 font-mono text-xs text-rose-800">
-                        {sf.failure_reason}
-                      </pre>
+                      <div className="mt-2 rounded bg-white p-2"><FailureText explanation={sf.explanation} details={sf.failure_reason} /></div>
                     )}
                   </div>
-                ))
-              )}
+                ))}
             </CardBody>
           </Card>
+          )}
 
           {/* Blocked Tests */}
+          {blockedResults.length > 0 && (
           <Card>
             <CardHeader
               title={`Blocked Tests (${blockedResults.length})`}
-              description="Tests blocked by navigation timeouts, missing locators, authentication, or environment constraints (not classified as confirmed bugs)."
+              description="These could not be finished, for example because a page did not open or a button was not found. They are not counted as bugs."
             />
             <CardBody className="space-y-3">
-              {blockedResults.length === 0 ? (
-                <p className="text-sm text-slate-500">No blocked tests in this execution.</p>
-              ) : (
-                blockedResults.map((tc) => (
+              {blockedResults.map((tc) => (
                   <div
                     key={tc.test_result_id}
                     className="rounded-lg border border-amber-200 bg-white p-4"
@@ -1539,9 +1472,12 @@ export function ExecutionReportDetailPage() {
                       <div className="flex items-center gap-2">
                         <ShieldAlert className="h-4 w-4 text-amber-600" />
                         <span className="font-semibold text-slate-900">
-                          [{tc.test_code ?? `#${tc.test_case_id}`}] {tc.test_title}
+                          {plainTitle(tc.test_title)}{' '}
+                          <span className="font-mono text-xs text-slate-500">
+                            {tc.test_code ?? `#${tc.test_case_id}`}
+                          </span>
                         </span>
-                        <Badge tone="amber">BLOCKED</Badge>
+                        <Badge tone="amber">Blocked</Badge>
                         {tc.priority && <Badge tone="neutral">{tc.priority}</Badge>}
                       </div>
                       <Button
@@ -1563,31 +1499,27 @@ export function ExecutionReportDetailPage() {
                       </div>
                       <div>
                         <span className="font-semibold text-slate-700">Actual: </span>
-                        {tc.actual_result || '—'}
+                        {tc.explanation ? 'Not as expected, see the reason below.' : tc.actual_result || '—'}
                       </div>
                     </div>
                     {tc.error_message && (
-                      <pre className="mt-2 whitespace-pre-wrap break-all rounded bg-amber-50 p-2 font-mono text-xs text-amber-950">
-                        {tc.error_message}
-                      </pre>
+                      <FailureText explanation={tc.explanation} details={tc.error_message} />
                     )}
                   </div>
-                ))
-              )}
+                ))}
             </CardBody>
           </Card>
+          )}
 
           {/* Infrastructure Errors */}
+          {infraResults.length > 0 && (
           <Card>
             <CardHeader
               title={`Infrastructure Errors (${infraResults.length})`}
-              description="Browser, worker, Playwright runtime, or network infrastructure failures."
+              description="The browser or the network stopped the test, not the website."
             />
             <CardBody className="space-y-3">
-              {infraResults.length === 0 ? (
-                <p className="text-sm text-slate-500">No infrastructure errors recorded.</p>
-              ) : (
-                infraResults.map((tc) => (
+              {infraResults.map((tc) => (
                   <div
                     key={tc.test_result_id}
                     className="rounded-lg border border-purple-200 bg-purple-50/40 p-4"
@@ -1596,9 +1528,12 @@ export function ExecutionReportDetailPage() {
                       <div className="flex items-center gap-2">
                         <ServerCrash className="h-4 w-4 text-purple-700" />
                         <span className="font-semibold text-slate-900">
-                          [{tc.test_code ?? `#${tc.test_case_id}`}] {tc.test_title}
+                          {plainTitle(tc.test_title)}{' '}
+                          <span className="font-mono text-xs text-slate-500">
+                            {tc.test_code ?? `#${tc.test_case_id}`}
+                          </span>
                         </span>
-                        <Badge tone="red">INFRASTRUCTURE_ERROR</Badge>
+                        <Badge tone="red">Infrastructure error</Badge>
                       </div>
                       <Button
                         variant="secondary"
@@ -1612,27 +1547,23 @@ export function ExecutionReportDetailPage() {
                       Target: {tc.related_target}
                     </div>
                     {tc.error_message && (
-                      <pre className="mt-2 whitespace-pre-wrap break-all rounded bg-white p-2 font-mono text-xs text-purple-950">
-                        {tc.error_message}
-                      </pre>
+                      <FailureText explanation={tc.explanation} details={tc.error_message} />
                     )}
                   </div>
-                ))
-              )}
+                ))}
             </CardBody>
           </Card>
+          )}
 
           {/* Inconclusive Results (Uncorroborated Warnings / Unestablished Impact) */}
+          {inconclusiveResults.length > 0 && (
           <Card>
             <CardHeader
               title={`Inconclusive Results (${inconclusiveResults.length})`}
-              description="Tests with uncorroborated JavaScript warnings or unestablished impact (not counted as confirmed bugs)."
+              description="The website showed a warning, but it is not clear whether anything is broken. Not counted as bugs."
             />
             <CardBody className="space-y-3">
-              {inconclusiveResults.length === 0 ? (
-                <p className="text-sm text-slate-500">No inconclusive results recorded.</p>
-              ) : (
-                inconclusiveResults.map((tc) => (
+              {inconclusiveResults.map((tc) => (
                   <div
                     key={tc.test_result_id}
                     className="rounded-lg border border-blue-200 bg-blue-50/40 p-4"
@@ -1640,12 +1571,15 @@ export function ExecutionReportDetailPage() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-semibold text-slate-900">
-                          [{tc.test_code ?? `#${tc.test_case_id}`}] {tc.test_title}
+                          {plainTitle(tc.test_title)}{' '}
+                          <span className="font-mono text-xs text-slate-500">
+                            {tc.test_code ?? `#${tc.test_case_id}`}
+                          </span>
                         </span>
                         <Badge tone={functionalOutcomeTone(resolveFunctionalOutcome(tc))}>
-                          {resolveFunctionalOutcome(tc)}
+                          {statusLabel(resolveFunctionalOutcome(tc))}
                         </Badge>
-                        <Badge tone="blue">INCONCLUSIVE</Badge>
+                        <Badge tone="blue">Inconclusive</Badge>
                       </div>
                       <Button
                         variant="secondary"
@@ -1662,10 +1596,10 @@ export function ExecutionReportDetailPage() {
                       <p className="mt-2 text-xs text-blue-900">{tc.classification_evidence}</p>
                     )}
                   </div>
-                ))
-              )}
+                ))}
             </CardBody>
           </Card>
+          )}
         </div>
       )}
 
@@ -1674,8 +1608,8 @@ export function ExecutionReportDetailPage() {
         <div className="space-y-6">
           <Card>
             <CardHeader
-              title="Test Result Evidence Selector"
-              description="Select an executed test case to inspect screenshots, Playwright recordings, traces, console logs, and network errors."
+              title="Choose a test"
+              description="Its video, pictures and recorded messages are shown below."
             />
             <CardBody>
               {report.test_case_results.length === 0 ? (
@@ -1695,9 +1629,10 @@ export function ExecutionReportDetailPage() {
                         : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                         }`}
                     >
-                      <span>{tc.test_code ?? `#${tc.test_case_id}`}</span>
+                      <span className="font-mono">{tc.test_code ?? `#${tc.test_case_id}`}</span>
+                      <span className="max-w-56 truncate">{plainTitle(tc.test_title)}</span>
                       <Badge tone={resultStatusTone(tc.execution_status)}>
-                        {tc.execution_status}
+                        {statusLabel(tc.execution_status)}
                       </Badge>
                     </button>
                   ))}
@@ -1711,7 +1646,7 @@ export function ExecutionReportDetailPage() {
               <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
                 <Card>
                   <CardHeader
-                    title="Browser Video Recording"
+                    title="Video"
                     description={
                       evidenceResult.evidence.videos.length > 0
                         ? `Test ${evidenceResult.test_code ?? `#${evidenceResult.test_case_id}`} · Captured ${formatDateTime(evidenceResult.evidence.videos[0].created_at)}`
@@ -1738,7 +1673,7 @@ export function ExecutionReportDetailPage() {
 
                 <Card>
                   <CardHeader
-                    title="Screenshot Gallery"
+                    title="Pictures"
                     description={
                       evidenceResult.evidence.screenshots.length > 0
                         ? `${evidenceResult.evidence.screenshots.length} screenshot(s) for ${evidenceResult.test_code ?? `#${evidenceResult.test_case_id}`} (click to preview)`
@@ -1782,10 +1717,10 @@ export function ExecutionReportDetailPage() {
               </div>
 
               <Card>
-                <CardHeader title="Playwright Traces" />
+                <CardHeader title="Trace files (for developers)" />
                 <CardBody>
                   {evidenceResult.evidence.traces.length === 0 ? (
-                    <p className="text-xs text-slate-500">No Playwright trace recorded.</p>
+                    <p className="text-xs text-slate-500">No trace file recorded.</p>
                   ) : (
                     <div className="flex flex-wrap gap-2">
                       {evidenceResult.evidence.traces.map((tr) => (
@@ -2108,7 +2043,7 @@ export function ExecutionReportDetailPage() {
               </div>
               <div className="rounded-lg border border-slate-200 p-3">
                 <div className="text-xs font-semibold uppercase text-slate-500">Actual Result</div>
-                <p className="mt-1 text-xs text-slate-800">{selectedCase.actual_result || '—'}</p>
+                <p className="mt-1 text-xs text-slate-800">{selectedCase.explanation ? 'Not as expected, see the reason below.' : selectedCase.actual_result || '—'}</p>
               </div>
             </div>
 
@@ -2116,11 +2051,9 @@ export function ExecutionReportDetailPage() {
               <div className="rounded-lg border border-rose-200 bg-rose-50 p-3">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-rose-700">
                   <Terminal className="h-3.5 w-3.5" />
-                  Error Details
+                  Why it did not pass
                 </div>
-                <pre className="mt-1 whitespace-pre-wrap break-all font-mono text-xs text-rose-900">
-                  {selectedCase.error_message}
-                </pre>
+                <FailureText explanation={selectedCase.explanation} details={selectedCase.error_message} />
               </div>
             )}
 

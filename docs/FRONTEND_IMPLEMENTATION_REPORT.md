@@ -2,11 +2,13 @@
 
 ## 1. Completed Pages & Routes
 
+> Navigation changed later: the sidebar now has five modules (SEO Testing came last), and test cases, approvals, executions and reports are steps inside Frontend Testing and Backend Testing. See `docs/FRONTEND_ARCHITECTURE.md` for the current addresses; the old list addresses below redirect.
+
 | Route | Component | Purpose |
 |---|---|---|
 | `/login` | `LoginPage` | Workspace authentication via FastAPI `X-User-Email` header, `sessionStorage` session, validation, and redirect to `/` |
 | `/` | `DashboardPage` | Live aggregated metrics (projects, discovered pages/endpoints, test cases, approvals, runs, pass/fail), charts, and recent activity tables |
-| `/projects` | `ProjectsPage` | Project listing, search, environment/status filtering, Create/Edit modal, and Delete confirmation |
+| `/projects` | `ProjectsPage` | Project listing, search, environment filtering, Create/Edit modal, and Delete confirmation |
 | `/projects/:projectId` | `ProjectDetailPage` | Project asset counts, metadata, Edit modal, and Delete confirmation |
 | `/frontend-testing` | `FrontendTestingPage` | Website URL configuration, crawl depth/page/timeout/viewport settings, discovery progress & history, discovered pages table, and DOM details modal |
 | `/backend-testing` | `BackendTestingPage` | OpenAPI JSON/YAML import (URL, file, paste), Postman v2.1 import, browser network capture, endpoint search/filters, and schema details modal |

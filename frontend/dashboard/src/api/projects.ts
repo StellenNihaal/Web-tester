@@ -12,6 +12,7 @@ export interface Project {
   allowed_domains: string[];
   environment_type: EnvironmentType;
   target_verified: boolean;
+  signup_email?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -23,6 +24,7 @@ export interface ProjectCreatePayload {
   swagger_url?: string | null;
   allowed_domains?: string[];
   environment_type: EnvironmentType;
+  signup_email?: string | null;
 }
 
 export type ProjectUpdatePayload = Partial<ProjectCreatePayload>;

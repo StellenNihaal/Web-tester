@@ -23,8 +23,12 @@ from app.security.rag_validator import (
 from app.services.test_generator import GeminiAPIError, GeminiClient
 
 
-def test_rag_config_validation() -> None:
+def test_rag_config_validation(monkeypatch) -> None:
     """Verify RAG settings defaults and strict validation boundaries."""
+    # The defaults are what counts here, not what this machine has switched on.
+    for name in Settings.model_fields:
+        if name.startswith(("RAG_", "QDRANT_", "GEMINI_EMBEDDING_")):
+            monkeypatch.delenv(name, raising=False)
     s = Settings(_env_file=None)
     assert s.RAG_ENABLED is False
     assert s.GEMINI_EMBEDDING_MODEL == "gemini-embedding-001"

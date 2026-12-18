@@ -92,6 +92,8 @@ def normalize_link(
 
 _DOM_INSPECTION_SCRIPT = """
 () => {
+  // Their forms and buttons are not part of the website.
+  const DEVELOPER_TOOLBARS = '.phpdebugbar, .phpdebugbar-openhandler, #djDebug, .sf-toolbar, .sf-minitoolbar, nextjs-portal';
   const roots = [document];
   let openShadowHosts = 0;
   let closedOrSkippedShadowNote = false;
@@ -122,8 +124,62 @@ _DOM_INSPECTION_SCRIPT = """
         out.push(...Array.from(r.querySelectorAll(selector)));
       } catch (_) {}
     }
-    return out;
+    return out.filter(el => !el.closest(DEVELOPER_TOOLBARS));
   };
+
+  // A CSS selector that matches only this element, or null.
+  const isUnique = (selector) => {
+    try { return document.querySelectorAll(selector).length === 1; } catch (_) { return false; }
+  };
+  const uniqueSelector = (el) => {
+    if (el.getRootNode() !== document) return null;
+    const tag = el.tagName.toLowerCase();
+    const stableId = (node) => {
+      const id = node.getAttribute('id');
+      return id && !/^(_[rR]_|_r|:r|radix-|headlessui-|mui-|react-)/.test(id) && isUnique(`#${CSS.escape(id)}`)
+        ? `#${CSS.escape(id)}` : null;
+    };
+    const own = stableId(el);
+    if (own) return own;
+    for (const { name, value } of Array.from(el.attributes)) {
+      if (!/^(data-test(-?id)?|data-cy|name|wire:(model|click|submit)[.\\w]*|x-model|ng-model|formcontrolname|aria-label|title|placeholder|href)$/.test(name)) continue;
+      if (!value || value === '#' || /^\\s*javascript:/i.test(value) || value.length > 100 || /["\\\\\\n]/.test(value)) continue;
+      const selector = `${tag}[${CSS.escape(name)}="${value}"]`;
+      if (isUnique(selector)) return selector;
+    }
+    // Otherwise the shortest path that leads only to it, from the nearest element with an id if there is one.
+    const path = [];
+    for (let node = el; node && node !== document.documentElement && path.length < 12; node = node.parentElement) {
+      const anchor = path.length ? stableId(node) : null;
+      if (anchor || node === document.body) {
+        path.unshift(anchor || 'body');
+        break;
+      }
+      const siblings = Array.from(node.parentElement ? node.parentElement.children : []);
+      const same = siblings.filter(s => s.tagName === node.tagName);
+      path.unshift(node.tagName.toLowerCase() + (same.length > 1 ? `:nth-of-type(${same.indexOf(node) + 1})` : ''));
+      if (path.length > 1 && isUnique(path.join(' > '))) break;
+    }
+    const selector = path.join(' > ');
+    return isUnique(selector) ? selector : null;
+  };
+  // Which row of a table an element is in, counted from 1. Rows repeat the same controls for other records.
+  const tableRow = (el) => {
+    const row = el.closest('tbody tr, [role="rowgroup"] [role="row"]');
+    return row && row.parentElement ? Array.from(row.parentElement.children).indexOf(row) + 1 : null;
+  };
+  // What an icon button or a field without a label is next to. Never the content of a table row: that is people's data.
+  const textNearby = (el) => {
+    if (tableRow(el)) return `in row ${tableRow(el)} of the table`;
+    for (let node = el.parentElement, up = 0; node && up < 4; node = node.parentElement, up += 1) {
+      let text = node.innerText || '';
+      for (const list of node.querySelectorAll('select')) text = text.replace(list.innerText, ' ');
+      text = text.replace(/\\S+@\\S+/g, '[email]').replace(/\\+?\\d[\\d\\s()-]{6,}\\d/g, '[number]').trim().replace(/\\s+/g, ' ');
+      if (text) return text.slice(0, 80);
+    }
+    return null;
+  };
+  const inMenu = (el) => Boolean(el.closest('nav, header, aside, footer, [role="navigation"]'));
 
   const labelForElement = (el) => {
     const aria = el.getAttribute('aria-label');
@@ -188,8 +244,12 @@ _DOM_INSPECTION_SCRIPT = """
       required: el.hasAttribute('required') || el.getAttribute('aria-required') === 'true',
       aria_label: el.getAttribute('aria-label') || null,
       visible: !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length),
+      selector: uniqueSelector(el),
+      in_menu: inMenu(el),
+      table_row: tableRow(el),
       locators: buildLocators(el)
     };
+    if (field.visible && !field.label && !field.placeholder) field.near_text = textNearby(el);
     if (tag === 'select') {
       field.options = Array.from(el.querySelectorAll('option')).slice(0, 25).map(o => ({
         value: o.getAttribute('value') || '',
@@ -217,7 +277,8 @@ _DOM_INSPECTION_SCRIPT = """
     .map(mapField);
 
   const buttons = queryAll('button, [role="button"], input[type="submit"], input[type="button"], [onclick]')
-    .map(btn => ({
+    .map(btn => {
+     const button = {
       tag: btn.tagName.toLowerCase(),
       type: btn.getAttribute('type') || null,
       role: btn.getAttribute('role') || (btn.tagName.toLowerCase() === 'button' ? 'button' : null),
@@ -226,9 +287,16 @@ _DOM_INSPECTION_SCRIPT = """
       text: (btn.innerText || btn.textContent || btn.getAttribute('value') || '').trim().slice(0, 120),
       aria_label: btn.getAttribute('aria-label') || null,
       disabled: btn.hasAttribute('disabled') || btn.getAttribute('aria-disabled') === 'true',
+      title: btn.getAttribute('title') || null,
       visible: !!(btn.offsetWidth || btn.offsetHeight || btn.getClientRects().length),
+      selector: uniqueSelector(btn),
+      in_menu: inMenu(btn),
+      table_row: tableRow(btn),
       locators: buildLocators(btn)
-    }));
+     };
+     if (button.visible && !button.text && !button.aria_label && !button.title) button.near_text = textNearby(btn);
+     return button;
+    });
 
   const otherInteractive = {
     dropdowns: queryAll('[aria-haspopup], .dropdown-toggle, select').length,
@@ -463,6 +531,17 @@ def analyze_page(
         canonical_url=canonical_url,
         external_links=external_links,
     )
+
+
+def password_form(page: Any) -> dict[str, Any] | None:
+    """The login or sign-up form on a page that visitors can open, if it has one."""
+    elements = page.interactive_elements if isinstance(page.interactive_elements, dict) else {}
+    if elements.get("access") == "authenticated":  # for example a change-password form
+        return None
+    for form in elements.get("forms") or []:
+        if any(isinstance(f, dict) and f.get("type") == "password" for f in form.get("fields") or []):
+            return form
+    return None
 
 
 _SIGNUP_DOM_INSPECTION_SCRIPT = """

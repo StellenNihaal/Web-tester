@@ -106,6 +106,9 @@ class QdrantStore:
         ]
         self.client.upsert(collection_name=self.collection_name, points=structs, wait=True)
 
+    def set_tags(self, point_ids: list[str], tags: list[str]) -> None:
+        self.client.set_payload(collection_name=self.collection_name, payload={"tags": tags}, points=point_ids)
+
     def delete_points_by_ids(self, point_ids: list[str]) -> None:
         if not point_ids:
             return

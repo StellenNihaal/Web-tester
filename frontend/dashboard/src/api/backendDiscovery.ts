@@ -69,21 +69,3 @@ export function importPostmanCollection(
     },
   );
 }
-
-export function captureBrowserNetwork(
-  projectId: number,
-  payload: {
-    start_url?: string;
-    max_depth: number;
-    max_pages: number;
-    timeout_ms: number;
-  },
-): Promise<ApiDiscoveryResponse> {
-  return apiRequest<ApiDiscoveryResponse>(
-    `/api/v1/projects/${projectId}/backend/discover/browser-network`,
-    {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    },
-  );
-}

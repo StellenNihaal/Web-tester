@@ -20,6 +20,7 @@ class BugReportResponse(BaseModel):
     actual_result: str
     details_json: dict[str, Any]
     status: str
+    confirmation: Optional[str] = None  # why it is a confirmed bug; null while it is only a possible one
     created_at: datetime
 
     model_config = {"from_attributes": True}
@@ -121,9 +122,14 @@ class ExecutionTestCaseResultSchema(BaseModel):
     ended_at: Optional[datetime] = None
     preconditions: list[str]
     test_steps: list[dict[str, Any]]
+    # What happened to each of test_steps: passed, failed, error or not_run. Empty when it was not recorded.
+    step_outcomes: list[str] = []
+    # What the tool decided by itself during each step, in plain words; "" for most steps.
+    step_notes: list[str] = []
     expected_result: str
     actual_result: Optional[str] = None
     error_message: Optional[str] = None
+    explanation: Optional[str] = None  # the same reason in plain words, for frontend tests
     execution_duration_ms: Optional[int] = None
     related_target: str
     screenshot_references: list[str] = []
@@ -143,6 +149,7 @@ class ConfirmedBugSummarySchema(BaseModel):
     expected_behavior: str
     actual_behavior: str
     failure_reason: Optional[str] = None
+    explanation: Optional[str] = None
     related_target: str
     status: str
 
@@ -155,6 +162,7 @@ class SuspectedFailureSummarySchema(BaseModel):
     expected_behavior: str
     actual_behavior: Optional[str] = None
     failure_reason: Optional[str] = None
+    explanation: Optional[str] = None
     related_target: str
     note: str
 

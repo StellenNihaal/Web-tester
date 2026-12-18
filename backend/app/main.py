@@ -15,7 +15,9 @@ from app.api.jobs import router as jobs_router
 from app.api.projects import router as projects_router
 from app.api.reports import router as reports_router
 from app.api.runs import router as runs_router
+from app.api.seo import router as seo_router
 from app.api.test_cases import router as test_cases_router
+from app.api.batch_results import router as batch_results_router
 from app.config import settings
 from app.database.session import check_database_connection
 from app.schemas.common import ErrorDetail, ErrorResponse, HealthResponse
@@ -59,8 +61,10 @@ app.include_router(backend_tests_router)
 app.include_router(authentication_router)
 app.include_router(test_cases_router)
 app.include_router(runs_router)
+app.include_router(batch_results_router)
 app.include_router(reports_router)
 app.include_router(jobs_router)
+app.include_router(seo_router)
 
 
 @app.exception_handler(PermissionError)

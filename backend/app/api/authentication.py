@@ -3,7 +3,8 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
-from app.automation.auth_manager import AuthManager
+from app.automation.auth_manager import AuthExecutionResult, AuthManager
+from app.automation.manual_login import log_in_by_hand
 from app.config import settings
 from app.database.session import get_db
 from app.models.auth_profile import AuthProfile
@@ -17,7 +18,7 @@ from app.schemas.authentication import (
     BackendAuthProfileCreate,
     FrontendAuthProfileCreate,
 )
-from app.security.access_control import get_current_user, verify_project_access
+from app.security.access_control import get_current_user, record_audit_event, verify_project_access
 from app.security.credential_vault import (
     decrypt_credentials,
     encrypt_credentials,
@@ -191,7 +192,7 @@ def delete_auth_profile(
 ) -> None:
     _get_project_or_404(project_id, db, current_user)
     profile = _get_profile_or_404(project_id, profile_id, db)
-    AuthManager(db).delete_storage_state(profile)
+    AuthManager(db).release_profile(profile)
     db.delete(profile)
     db.commit()
 
@@ -213,6 +214,11 @@ def test_auth_profile(
             result = manager.authenticate_frontend(
                 profile, project, allow_local=settings.ALLOW_LOCAL_TARGETS
             )
+            # Behind a CAPTCHA only a login made by hand can work, so that one is tested.
+            if not result.success and manager.session_works(
+                profile, project, allow_local=settings.ALLOW_LOCAL_TARGETS
+            ):
+                result = AuthExecutionResult(True, "The saved login is still valid.", 200, profile.storage_state_path)
         else:
             result = manager.test_backend_auth(
                 profile,
@@ -223,6 +229,40 @@ def test_auth_profile(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
+    return _to_test_response(profile, result)
+
+
+@router.post("/{profile_id}/manual-login", response_model=AuthTestResponse)
+def manual_login(
+    project_id: int,
+    profile_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> AuthTestResponse:
+    """Open a browser window on the API's own computer, where a person logs in. Answers when it is closed."""
+    project = _get_project_or_404(project_id, db, current_user)
+    profile = _get_profile_or_404(project_id, profile_id, db)
+    if settings.APP_ENV == "production":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Logging in by hand works only on a local installation."
+        )
+    if profile.module_type != "frontend":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only website logins can be made by hand.")
+    result = log_in_by_hand(AuthManager(db), profile, project, allow_local=settings.ALLOW_LOCAL_TARGETS)
+    record_audit_event(
+        db,
+        user_id=current_user.id,
+        project_id=project.id,
+        action="auth_profile.manual_login",
+        entity_type="auth_profile",
+        entity_id=profile.id,
+        metadata={"success": result.success},
+    )
+    db.commit()
+    return _to_test_response(profile, result)
+
+
+def _to_test_response(profile: AuthProfile, result: AuthExecutionResult) -> AuthTestResponse:
     return AuthTestResponse(
         profile_id=profile.id,
         module_type=profile.module_type,

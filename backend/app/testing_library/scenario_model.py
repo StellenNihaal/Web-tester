@@ -3,8 +3,10 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.automation.api_scenario import ApiScenarioError, functional_calls
+from app.automation.browser_scenario import BrowserScenarioError, canonical_step
 from app.schemas.test_generation import BackendGeneratedCase, FrontendGeneratedCase
-from app.security.redaction import redact_sensitive_data
+from app.security.redaction import SECRET_REFERENCE_PATTERN, redact_request_definition, redact_sensitive_data
 
 FUNCTIONAL_SCENARIO_SCHEMA_VERSION = "2.0"
 
@@ -32,7 +34,7 @@ def _validate_no_raw_secrets(mapping: dict[str, Any], *, context: str) -> dict[s
             return
         if isinstance(node, str):
             val = node.strip()
-            if not val or _SECRET_PLACEHOLDER_RE.match(val):
+            if not val or _SECRET_PLACEHOLDER_RE.match(val) or SECRET_REFERENCE_PATTERN.fullmatch(val):
                 return
             if _RAW_TOKEN_VALUE_RE.search(val):
                 raise ValueError(
@@ -211,6 +213,24 @@ class FunctionalTestCase(BaseModel):
                 )
         return self
 
+    @property
+    def runs_as_api(self) -> bool:
+        """Whether ApiExecutor runs this case; mixed combined cases belong to the browser module."""
+        return self.execution_scope == "backend" or (
+            self.execution_scope == "combined" and all(s.scope == "backend" for s in self.steps)
+        )
+
+    def _structured_step(self, step: TestStep) -> dict[str, Any]:
+        """Serialize a step with every field, plus the executor fields a browser step will run with."""
+        data = step.model_dump(mode="json", exclude_none=True)
+        if step.scope != "frontend":
+            return data
+        try:
+            return {**data, **canonical_step(data, f"step {step.step_number}")}
+        except BrowserScenarioError:
+            # Keep the step as written: execution reports exactly why it cannot run.
+            return data
+
     def to_structured_definition(self) -> dict[str, Any]:
         """Serialize into a dict compatible with existing TestCase.structured_definition JSON storage."""
         payload: dict[str, Any] = {
@@ -218,20 +238,21 @@ class FunctionalTestCase(BaseModel):
             "test_case_id": self.test_case_id,
             "priority": self.priority,
             "preconditions": [p.description for p in self.preconditions],
-            "steps": [
-                {
-                    "step_number": s.step_number,
-                    "action": s.action,
-                    "scope": s.scope,
-                    "target": s.target,
-                    "selector": s.target if s.scope == "frontend" else None,
-                    "input_data": s.input_data,
-                    "expected_outcome": s.expected_outcome,
-                }
-                for s in self.steps
-            ],
+            "steps": [self._structured_step(s) for s in self.steps],
             "functional_scenario": self.model_dump(mode="json"),
         }
+        if self.runs_as_api:
+            # One call is stored as `request` + `assertions`, the form that reviewers edit and ApiExecutor
+            # runs. Several calls stay in `steps`. A scenario that cannot be translated is kept as
+            # written: review and execution report exactly why it cannot run.
+            try:
+                calls = functional_calls(payload["steps"], payload["functional_scenario"]["expected_results"])
+            except ApiScenarioError:
+                calls = []
+            if len(calls) == 1:
+                payload["request"], payload["assertions"] = calls[0].request, calls[0].assertions
+        if isinstance(self.configuration.get("checks"), dict):
+            payload["checks"] = dict(self.configuration["checks"])
         if self.rag_metadata:
             payload["rag_metadata"] = dict(self.rag_metadata)
         return payload
@@ -254,7 +275,7 @@ class FunctionalTestCase(BaseModel):
                     "is_destructive": bool(data.get("is_destructive", False)),
                     "preconditions": data.get("preconditions") or [],
                     "request": data["request"],
-                    "assertions": data.get("assertions") or {"expected_status_codes": [200]},
+                    "assertions": data.get("assertions") or {},
                     "expected_result": data.get("expected_result") or "Expected API response",
                     "rag_metadata": data.get("rag_metadata") or {},
                 }
@@ -365,12 +386,16 @@ def functional_case_from_frontend(
     steps: list[TestStep] = []
     for idx, st in enumerate(raw_steps, start=1):
         st_dict = dict(st)
-        target = st_dict.get("selector") or st_dict.get("url") or raw.get("target_route")
-        inp: dict[str, Any] = {}
-        if st_dict.get("value") is not None:
-            inp["value"] = redact_sensitive_data(st_dict["value"])
-        if st_dict.get("key") is not None:
-            inp["key"] = st_dict["key"]
+        target_key = "selector" if st_dict.get("selector") else "url"
+        target = st_dict.get(target_key)
+        if not target and st_dict.get("action") == "navigate":
+            target = raw.get("target_route")
+        # Keep every other field (locators, expected text, ...): the step is executed from this record.
+        inp: dict[str, Any] = {
+            k: redact_sensitive_data(v)
+            for k, v in st_dict.items()
+            if k not in ("action", target_key) and v is not None and v != []
+        }
         steps.append(
             TestStep(
                 step_number=idx,
@@ -408,13 +433,13 @@ def functional_case_from_frontend(
         severity=raw.get("severity", "medium"),
         test_type=_map_category_to_test_type(str(raw.get("category", ""))),  # type: ignore[arg-type]
         execution_scope="frontend",
+        configuration={"checks": dict(raw["checks"])} if raw.get("checks") else {},
         preconditions=[TestPrecondition(description=str(p)) for p in (raw.get("preconditions") or []) if str(p).strip()],
         steps=steps,
         expected_results=[
             ExpectedResult(
                 summary=str(raw.get("expected_result") or "Expected UI outcome"),
                 outcome_type="ui_state",
-                expected_url_pattern=raw.get("target_route"),
             )
         ],
         capability_id=capability_id,
@@ -436,22 +461,19 @@ def functional_case_from_backend(
     raw = case.model_dump(mode="json") if isinstance(case, BackendGeneratedCase) else dict(case)
     req = dict(raw.get("request") or {})
     assertions = dict(raw.get("assertions") or {})
-    method = str(req.get("method") or "GET").upper()
-    path = str(req.get("path") or "/")
-
-    step_inputs: dict[str, Any] = {}
-    if req.get("query_params"):
-        step_inputs["query_params"] = redact_sensitive_data(req["query_params"])
-    if req.get("body") is not None:
-        step_inputs["body"] = redact_sensitive_data(req["body"])
+    # A missing method or path stays missing: execution reports it instead of requesting something else.
+    method = str(req.pop("method", None) or "").upper() or None
+    path = str(req.pop("path", None) or "").strip() or None
+    step_inputs = redact_request_definition({k: v for k, v in req.items() if v is not None and (k == "body" or v)})
+    assertions = redact_request_definition(assertions)
 
     steps = [
         TestStep(
             step_number=1,
             action="api_request",
             scope="backend",
-            description=f"Send {method} request to {path}",
-            target=path,
+            description=f"Send {method or 'unspecified'} request to {path or 'an unspecified endpoint'}",
+            target=redact_request_definition(path),
             endpoint_method=method,  # type: ignore[arg-type]
             input_data=step_inputs,
             expected_outcome=str(raw.get("expected_result") or "Expected API response"),
@@ -491,7 +513,7 @@ def functional_case_from_backend(
             )
         ],
         capability_id=capability_id,
-        source_discovery_refs=[{"type": "endpoint", "method": method, "path": path}],
+        source_discovery_refs=[{"type": "endpoint", "method": method, "path": redact_request_definition(path)}],
         rag_metadata=rag_meta,
     )
 

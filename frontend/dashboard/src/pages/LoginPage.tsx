@@ -184,11 +184,6 @@ export function LoginPage() {
                     : 'Create Account'}
               </Button>
             </form>
-
-            <p className="mt-4 text-center text-xs text-slate-500">
-              Authenticated via an <code className="rounded bg-slate-100 px-1 py-0.5">HttpOnly</code>{' '}
-              session cookie (<code className="rounded bg-slate-100 px-1 py-0.5">wt_session</code>).
-            </p>
           </CardBody>
         </Card>
       </div>

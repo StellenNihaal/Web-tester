@@ -1,13 +1,22 @@
 import json
 import time
-from typing import Any
-from urllib.parse import urlencode, urljoin
+from dataclasses import dataclass
+from typing import Any, Callable
+from urllib.parse import quote, quote_plus
 
-import jsonschema
 from playwright.sync_api import sync_playwright
 from sqlalchemy.orm import Session
 
-from app.automation.auth_manager import AuthManager
+from app.automation.api_scenario import (
+    ApiCall,
+    ApiScenario,
+    ApiScenarioError,
+    PreparedRequest,
+    check_response,
+    compile_api_scenario,
+    prepare_request,
+)
+from app.automation.auth_manager import AuthManager, BackendAuthBundle
 from app.automation.playwright_services import ErrorClassifier
 from app.database.base import utc_now
 from app.models.auth_profile import AuthProfile
@@ -20,17 +29,84 @@ from app.security.execution_policy import (
     ExecutionLimits,
     enforce_test_execution_policy,
 )
-from app.security.target_validation import validate_target_url
+from app.security.redaction import SENSITIVE_KEY_PATTERN, redact_sensitive_data, redact_url
+from app.security.target_validation import TargetValidationError, validate_target_url
+from app.services.job_lifecycle import complete_run
 from app.services.report_generator import ReportGeneratorService
 
-API_ACTION_REGISTRY = {"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"}
+
+@dataclass(frozen=True)
+class ApiResponse:
+    status: int
+    headers: dict[str, str]
+    body: str
+    elapsed_ms: int
 
 
-def _redact_request_headers(headers: dict[str, str]) -> dict[str, str]:
-    return {
-        k: ("***REDACTED***" if k.lower() in SENSITIVE_KEYS else v)
-        for k, v in headers.items()
-    }
+class _EvidenceRedactor:
+    """Removes the authentication profile's values, and anything named like a secret, from stored evidence."""
+
+    _MIN_LENGTH = 4  # replacing shorter values would garble unrelated text
+
+    def __init__(self, auth: BackendAuthBundle) -> None:
+        self.auth = auth
+        self.auth_names = {k.lower() for k in auth.headers}
+        values = {*auth.headers.values(), *auth.query_params.values(), *auth.cookies.values(), *auth.secrets.values()}
+        values |= {v.split(" ", 1)[1] for v in auth.headers.values() if v.startswith(("Bearer ", "Basic "))}
+        spellings = {f(str(v)) for v in values for f in (str, quote, quote_plus, lambda t: json.dumps(t)[1:-1])}
+        self.values = sorted((v for v in spellings if len(v) >= self._MIN_LENGTH), key=len, reverse=True)
+
+    def _hide(self, text: str) -> str:
+        for value in self.values:
+            text = text.replace(value, "[REDACTED]")
+        return text
+
+    def text(self, text: str) -> str:
+        return str(redact_sensitive_data(self._hide(text)))
+
+    def clean(self, value: Any) -> Any:
+        """Hide known values only: the surrounding definition is the scenario's own."""
+        if isinstance(value, dict):
+            return {k: self.clean(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self.clean(v) for v in value]
+        return self._hide(value) if isinstance(value, str) else value
+
+    def request(self, call: ApiCall, base_urls: list[str]) -> dict[str, Any]:
+        """What is about to be sent, built without ever holding a secret."""
+        hidden = dict.fromkeys(self.auth.secrets, "[REDACTED]")
+        params = dict.fromkeys(self.auth.query_params, "[REDACTED]")
+        safe = prepare_request(call, base_urls, hidden, auth_params=params)
+        headers = {**self.auth.headers, **safe.headers}
+        body: Any = None
+        if safe.data is not None:
+            text = safe.data.decode("utf-8", errors="replace")
+            try:
+                body = json.loads(text)
+            except ValueError:
+                body = text
+        return {
+            "method": safe.method,
+            "url": redact_url(safe.url),
+            "headers": {
+                k: "***REDACTED***"
+                if k.lower() in self.auth_names or SENSITIVE_KEY_PATTERN.search(k) or k.lower() in SENSITIVE_KEYS
+                else v
+                for k, v in headers.items()
+            },
+            "body": redact_sensitive_data(body),
+        }
+
+    def response(self, response: ApiResponse) -> dict[str, Any]:
+        try:
+            body: Any = json.loads(response.body) if response.body else ""
+        except ValueError:
+            body = response.body[:2000]
+        return {
+            "status": response.status,
+            "headers": redact_sensitive_data(self.clean(response.headers)),
+            "body": redact_sensitive_data(self.clean(body)),
+        }
 
 
 class ApiExecutor:
@@ -51,21 +127,21 @@ class ApiExecutor:
         confirm_destructive: bool = False,
         allow_local: bool = False,
         finalize_run: bool = True,
+        should_continue: Callable[[], bool] | None = None,
     ) -> TestRun:
+        """Run the tests in order. should_continue is asked before each one, so a cancelled run stops."""
         enforce_test_execution_policy(
             project, test_cases, confirm_destructive=confirm_destructive
         )
 
-        auth_headers: dict[str, str] = {}
-        auth_params: dict[str, str] = {}
+        auth: BackendAuthBundle | None = None
         if auth_profile is not None:
-            bundle = AuthManager(self.db).build_backend_auth_bundle(
+            auth = AuthManager(self.db).build_backend_auth_bundle(
                 auth_profile, project, allow_local=allow_local
             )
-            auth_headers = bundle.headers
-            auth_params = bundle.query_params
 
-        test_run.status = "running"
+        if test_run.status not in ("cancelled", "failed"):
+            test_run.status = "running"
         test_run.started_at = test_run.started_at or utc_now()
         if finalize_run or not test_run.total_tests:
             test_run.total_tests = len(test_cases)
@@ -74,21 +150,22 @@ class ApiExecutor:
         passed = 0
         failed = 0
         errors = 0
-        base_api_url = (project.api_base_url or project.base_url).rstrip("/")
+        base_urls = [u for u in (project.api_base_url, project.base_url) if u]
 
         with sync_playwright() as p:
-            req_ctx = p.request.new_context(extra_http_headers=auth_headers)
+            req_ctx = p.request.new_context(extra_http_headers=auth.headers if auth else {})
             try:
                 for tc in test_cases:
+                    if should_continue is not None and not should_continue():
+                        break
                     self.rate_limiter.wait()
                     res_status = self._execute_single_api_test(
                         req_ctx=req_ctx,
                         test_run=test_run,
                         project=project,
                         test_case=tc,
-                        base_api_url=base_api_url,
-                        auth_headers=auth_headers,
-                        auth_params=auth_params,
+                        base_urls=base_urls,
+                        auth=auth,
                         allow_local=allow_local,
                     )
                     if res_status == "passed":
@@ -101,18 +178,49 @@ class ApiExecutor:
                 req_ctx.dispose()
 
         if finalize_run:
-            test_run.passed_tests = passed
-            test_run.failed_tests = failed
-            test_run.error_tests = errors
-            test_run.status = "completed"
-            test_run.finished_at = utc_now()
-            self.db.commit()
-            self.db.refresh(test_run)
-            ReportGeneratorService(self.db).generate_for_run(test_run)
+            if complete_run(self.db, test_run, passed=passed, failed=failed, errors=errors):
+                ReportGeneratorService(self.db).generate_for_run(test_run)
         else:
             self.db.commit()
             self.db.refresh(test_run)
         return test_run
+
+    def _unmet_dependency(self, test_run: TestRun, scenario: ApiScenario) -> str | None:
+        """Why this case cannot count on a case it depends on; None if nothing in this run contradicts it."""
+        if not scenario.depends_on:
+            return None
+        rows = (
+            self.db.query(TestResult.status, TestCase.structured_definition)
+            .join(TestCase, TestCase.id == TestResult.test_case_id)
+            .filter(TestResult.test_run_id == test_run.id)
+            .order_by(TestResult.id.asc())
+            .all()
+        )
+        outcomes = {str((definition or {}).get("test_case_id")): status for status, definition in rows}
+        for case_id, required in scenario.depends_on:
+            accepted = {"passed", "failed"} if required == "COMPLETED" else {"passed"}
+            if case_id in outcomes and outcomes[case_id] not in accepted:
+                return f"The scenario depends on '{case_id}', which ended as '{outcomes[case_id]}' in this run."
+        return None
+
+    def _send(self, req_ctx, request: PreparedRequest, project: Project, *, allow_local: bool) -> ApiResponse:
+        validate_target_url(request.url, allowed_domains=project.allowed_domains, allow_local=allow_local)
+        kwargs: dict[str, Any] = {} if request.data is None else {"data": request.data}
+        t0 = time.monotonic()
+        response = req_ctx.fetch(
+            request.url,
+            method=request.method,
+            headers=request.headers,
+            timeout=self.limits.step_timeout_ms,
+            max_redirects=0,
+            **kwargs,
+        )
+        return ApiResponse(
+            status=response.status,
+            headers=dict(response.headers),
+            body=response.body().decode("utf-8", errors="replace"),
+            elapsed_ms=int((time.monotonic() - t0) * 1000),
+        )
 
     def _execute_single_api_test(
         self,
@@ -121,155 +229,126 @@ class ApiExecutor:
         test_run: TestRun,
         project: Project,
         test_case: TestCase,
-        base_api_url: str,
-        auth_headers: dict[str, str],
-        auth_params: dict[str, str],
+        base_urls: list[str],
+        auth: BackendAuthBundle | None,
         allow_local: bool,
     ) -> str:
-        definition = test_case.structured_definition
-        req_spec = definition.get("request") or {}
-        assertions = definition.get("assertions") or {}
-
-        method = str(req_spec.get("method", "GET")).upper()
-        if method not in API_ACTION_REGISTRY:
-            raise ValueError(f"Unsupported HTTP method '{method}' in controlled API registry.")
-
-        path = str(req_spec.get("path", "/"))
-        full_url = urljoin(base_api_url + "/", path.lstrip("/"))
-        query_params = dict(auth_params)
-        query_params.update(req_spec.get("query_params") or {})
-        if query_params:
-            sep = "&" if "?" in full_url else "?"
-            full_url = f"{full_url}{sep}{urlencode(query_params)}"
-
-        validate_target_url(full_url, allowed_domains=project.allowed_domains, allow_local=allow_local)
-
-        req_headers = dict(req_spec.get("headers") or {})
-        merged_headers = {**auth_headers, **req_headers}
-        body = req_spec.get("body")
-
-        redacted_req = {
-            "method": method,
-            "url": full_url,
-            "headers": _redact_request_headers(merged_headers),
-            "body": body,
-        }
-
-        status_code: int | None = None
-        response_time_ms: int | None = None
-        resp_snapshot: dict[str, Any] | None = None
-        result_status = "passed"
-        error_desc: str | None = None
-        actual_result = "API assertions passed."
-
+        """Send the saved request(s), check the responses and store one TestResult, whatever happens."""
+        definition = test_case.structured_definition or {}
+        auth = auth or BackendAuthBundle(headers={}, query_params={}, cookies={})
+        redactor = _EvidenceRedactor(auth)
+        steps: list[dict[str, Any]] = []
+        snapshot: dict[str, Any] = {}
+        redacted_req: dict[str, Any] | None = None
+        response: ApiResponse | None = None
+        result_status, error_desc = "passed", None
         t0 = time.monotonic()
         try:
-            fetch_kwargs: dict[str, Any] = {
-                "method": method,
-                "headers": req_headers,
-                "timeout": self.limits.step_timeout_ms,
-                "max_redirects": 0,
-            }
-            if body is not None:
-                fetch_kwargs["data"] = body
-
-            response = req_ctx.fetch(full_url, **fetch_kwargs)
-            response_time_ms = int((time.monotonic() - t0) * 1000)
-            status_code = response.status
-
-            raw_body = response.text()
-            parsed_json: Any = None
-            try:
-                parsed_json = json.loads(raw_body) if raw_body else None
-            except json.JSONDecodeError:
-                parsed_json = None
-
-            resp_snapshot = {
-                "status": status_code,
-                "headers": dict(response.headers),
-                "body": parsed_json if parsed_json is not None else raw_body[:2000],
-            }
-
-            expected_codes = assertions.get("expected_status_codes") or [200]
-            if status_code not in expected_codes:
-                raise AssertionError(
-                    f"Expected HTTP status in {expected_codes}, got {status_code}."
-                )
-
-            max_ms = assertions.get("max_response_time_ms")
-            if max_ms is not None and response_time_ms > int(max_ms):
-                raise AssertionError(
-                    f"Response time {response_time_ms}ms exceeded limit {max_ms}ms."
-                )
-
-            expected_ct = assertions.get("expected_content_type")
-            if expected_ct:
-                actual_ct = response.headers.get("content-type", "")
-                if expected_ct.lower() not in actual_ct.lower():
-                    raise AssertionError(
-                        f"Expected Content-Type '{expected_ct}', got '{actual_ct}'."
-                    )
-
-            required_keys = assertions.get("required_json_keys") or []
-            if required_keys:
-                if not isinstance(parsed_json, dict):
-                    raise AssertionError("Expected JSON object response to validate required keys.")
-                missing_keys = [k for k in required_keys if k not in parsed_json]
-                if missing_keys:
-                    raise AssertionError(f"Missing expected JSON keys: {missing_keys}")
-
-            json_schema = assertions.get("json_schema")
-            if json_schema:
-                if parsed_json is None:
-                    raise AssertionError("Expected valid JSON response for schema validation.")
-                try:
-                    jsonschema.validate(instance=parsed_json, schema=json_schema)
-                except jsonschema.ValidationError as exc:
-                    raise AssertionError(f"Response JSON schema validation failed: {exc.message}") from exc
-
-            actual_result = f"HTTP {status_code} in {response_time_ms}ms"
-        except AssertionError as exc:
-            classified = ErrorClassifier.classify(exc)
-            result_status = "failed"
-            error_desc = str(exc)
-            actual_result = str(exc)
-            snap = dict(resp_snapshot) if isinstance(resp_snapshot, dict) else {}
-            snap.update(
-                {
-                    "original_exception": classified.original_type,
-                    "error_code": classified.code,
-                    "failure_category": classified.category,
-                    "error_message": error_desc,
-                }
+            scenario = compile_api_scenario(
+                definition,
+                available_secrets=auth.secrets,
+                authenticated=bool(auth.headers or auth.query_params),
             )
-            resp_snapshot = snap
+            steps = [
+                {"step": i, "source": c.source, "method": c.request["method"], "target": redact_url(c.request["path"]),
+                 "status": "not_run"}
+                for i, c in enumerate(scenario.calls, start=1)
+            ]
+            if scenario.preconditions:
+                # Stated by the scenario but not something a request can check.
+                snapshot["scenario_notes"] = {"unverified_preconditions": scenario.preconditions}
+            if not scenario.verifies:
+                raise ApiScenarioError(
+                    "The scenario has no executable assertion about the response, so nothing would show that the "
+                    "expected result was reached."
+                )
+            if not test_case.is_destructive and any(c.request["method"] == "DELETE" for c in scenario.calls):
+                raise ApiScenarioError("The scenario sends DELETE, but it is not marked as destructive.")
+            unmet = self._unmet_dependency(test_run, scenario)
+            if unmet:
+                raise ApiScenarioError(unmet)
+
+            for step, call in zip(steps, scenario.calls, strict=True):
+                step["status"] = "error"  # until the response has been checked
+                if step["step"] > 1:
+                    self.rate_limiter.wait()
+                response = None
+                redacted_req = redactor.request(call, base_urls)
+                step["request"] = redacted_req
+                request = prepare_request(call, base_urls, auth.secrets, auth_params=auth.query_params)
+                response = self._send(req_ctx, request, project, allow_local=allow_local)
+                step["response"] = redactor.response(response)
+                step["assertions"] = redactor.clean(
+                    check_response(
+                        call.assertions, status=response.status, headers=response.headers, body=response.body,
+                        elapsed_ms=response.elapsed_ms,
+                    )
+                )
+                failures = [a["message"] for a in step["assertions"] if a["status"] == "failed"]
+                where = f"{call.source}: " if len(scenario.calls) > 1 else ""
+                if failures:
+                    step["status"] = "failed"
+                    raise AssertionError(where + " ".join(failures))
+                if not call.assertions.get("expected_status_codes") and not 200 <= response.status < 300:
+                    raise ApiScenarioError(
+                        f"{where}The API answered HTTP {response.status}, and the scenario does not say which status "
+                        "it expects."
+                    )
+                step["status"] = "passed"
+        except AssertionError as exc:
+            result_status, error_desc = "failed", str(exc)
+            snapshot.update(
+                original_exception="AssertionError", error_code="assertion_failed", failure_category="FAILED"
+            )
+        except (ApiScenarioError, TargetValidationError) as exc:
+            result_status, error_desc = "error", redactor.text(str(exc))
+            blocked = isinstance(exc, TargetValidationError)
+            snapshot.update(
+                original_exception=type(exc).__name__,
+                error_code="target_not_allowed" if blocked else "test_definition_error",
+                failure_category="BLOCKED",
+            )
         except Exception as exc:
             classified = ErrorClassifier.classify(exc)
             result_status = "failed" if classified.category == "FAILED" else "error"
-            error_desc = str(exc)
-            actual_result = str(exc) if classified.category == "FAILED" else f"Execution error: {exc}"
-            snap = dict(resp_snapshot) if isinstance(resp_snapshot, dict) else {}
-            snap.update(
-                {
-                    "original_exception": classified.original_type,
-                    "error_code": classified.code,
-                    "failure_category": classified.category,
-                    "error_message": error_desc,
-                }
+            error_desc = redactor.text(str(exc))
+            snapshot.update(
+                original_exception=classified.original_type,
+                error_code=classified.code,
+                failure_category=classified.category,
             )
-            resp_snapshot = snap
+
+        if error_desc:
+            snapshot["error_message"] = error_desc
+            current = next((s for s in steps if s["status"] in ("failed", "error")), None)
+            if current is not None:
+                current["error"] = error_desc
+        if len(steps) == 1:  # already stored as the result's own request and response
+            steps[0].pop("request", None)
+            steps[0].pop("response", None)
+        snapshot["step_results"] = steps
+        snapshot["scenario"] = {
+            "scenario_id": definition.get("functional_case_id") or definition.get("test_case_id"),
+            "capability_id": definition.get("capability_id"),
+            "plan_id": definition.get("plan_id"),
+        }
+        if response is not None:
+            snapshot = {**redactor.response(response), **snapshot}
+            actual_result = error_desc or f"HTTP {response.status} in {response.elapsed_ms}ms"
+        else:
+            actual_result = f"Execution error: {error_desc}"
 
         row = TestResult(
             test_run_id=test_run.id,
             test_case_id=test_case.id,
             status=result_status,
-            duration_ms=response_time_ms,
+            duration_ms=int((time.monotonic() - t0) * 1000) if response is None or len(steps) > 1 else response.elapsed_ms,
             actual_result=actual_result,
             error_description=error_desc,
-            http_status_code=status_code,
-            response_time_ms=response_time_ms,
+            http_status_code=response.status if response else None,
+            response_time_ms=response.elapsed_ms if response else None,
             redacted_request=redacted_req,
-            response_snapshot=resp_snapshot,
+            response_snapshot=snapshot,
         )
         try:
             self.db.add(row)

@@ -6,7 +6,6 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, ValidationError
 
-from app.config import settings
 from app.schemas.auto_signup import (
     AutoSignupDataGenerationResult,
     AutoSignupScenario,
@@ -16,7 +15,7 @@ from app.schemas.auto_signup import (
     SignupTestDataSet,
 )
 from app.security.redaction import redact_sensitive_data
-from app.services.test_generator import GeminiAPIError, GeminiClient, LLMClientProtocol
+from app.services.test_generator import GeminiAPIError, GeminiClient, LLMClientProtocol, ai_is_configured
 from app.services.test_validator import TestValidationError, _scan_for_code_injection, parse_json_output
 
 logger = logging.getLogger(__name__)
@@ -112,7 +111,7 @@ class AutoSignupDataGenerator:
     def _get_llm_client(self) -> LLMClientProtocol | None:
         if self.llm_client is not None:
             return self.llm_client
-        if self.use_ai and settings.GEMINI_API_KEY:
+        if self.use_ai and ai_is_configured():
             return GeminiClient()
         return None
 

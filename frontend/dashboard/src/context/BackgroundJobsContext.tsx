@@ -52,6 +52,10 @@ export function formatJobTypeLabel(jobType: string): string {
       return 'Frontend Execution';
     case 'backend_execution':
       return 'Backend Execution';
+    case 'api_capture':
+      return 'API Capture';
+    case 'seo_check':
+      return 'SEO Check';
     default:
       return jobType;
   }

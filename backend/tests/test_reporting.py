@@ -219,5 +219,12 @@ def test_bug_reports_evidence_filtering_and_exports(
         wb = load_workbook(io.BytesIO(xlsx_resp.content))
         ws = wb.active
         assert ws.max_row == 3  # 1 header + 2 bug reports
+
+        # The export can be limited to one module
+        export_url = f"/api/v1/projects/{project_id}/reports/export?format=json"
+        assert len(client.get(export_url).json()) == 2
+        only_frontend = client.get(f"{export_url}&module_type=frontend").json()
+        assert [r["id"] for r in only_frontend] == [fe_rep["id"]]
+        assert client.get(f"{export_url}&module_type=other").status_code == 422
     finally:
         client.delete(f"/api/v1/projects/{project_id}")

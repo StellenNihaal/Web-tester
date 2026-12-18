@@ -1,19 +1,6 @@
 import type { ReactNode } from 'react';
 import { NavLink } from 'react-router-dom';
-import {
-  BarChart3,
-  Bug,
-  CheckSquare,
-  FolderKanban,
-  Globe,
-  LayoutDashboard,
-  ListChecks,
-  Play,
-  Server,
-  Settings,
-  ShieldCheck,
-  X,
-} from 'lucide-react';
+import { FolderKanban, Globe, LayoutDashboard, Search, Server, ShieldCheck, X } from 'lucide-react';
 
 export interface NavItem {
   label: string;
@@ -26,12 +13,7 @@ export const SIDEBAR_NAV_ITEMS: NavItem[] = [
   { label: 'Projects', to: '/projects', icon: <FolderKanban className="h-4 w-4" /> },
   { label: 'Frontend Testing', to: '/frontend-testing', icon: <Globe className="h-4 w-4" /> },
   { label: 'Backend Testing', to: '/backend-testing', icon: <Server className="h-4 w-4" /> },
-  { label: 'Test Cases', to: '/test-cases', icon: <ListChecks className="h-4 w-4" /> },
-  { label: 'Approvals', to: '/approvals', icon: <CheckSquare className="h-4 w-4" /> },
-  { label: 'Executions', to: '/executions', icon: <Play className="h-4 w-4" /> },
-  { label: 'Execution Reports', to: '/execution-reports', icon: <BarChart3 className="h-4 w-4" /> },
-  { label: 'Bug Reports', to: '/reports', icon: <Bug className="h-4 w-4" /> },
-  { label: 'Settings', to: '/settings', icon: <Settings className="h-4 w-4" /> },
+  { label: 'SEO Testing', to: '/seo-testing', icon: <Search className="h-4 w-4" /> },
 ];
 
 export interface SidebarProps {
@@ -41,17 +23,17 @@ export interface SidebarProps {
 
 export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
   const navContent = (
-    <div className="flex h-full flex-col bg-white border-r border-slate-200">
-      <div className="flex h-16 items-center justify-between border-b border-slate-200 px-5">
+    <div className="flex h-full flex-col bg-slate-900">
+      <div className="flex h-14 items-center justify-between border-b border-white/10 px-4">
         <div className="flex items-center gap-2.5">
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white shadow-xs">
             <ShieldCheck className="h-4 w-4" />
           </div>
           <div>
-            <span className="block text-sm font-semibold text-slate-900 leading-tight">
+            <span className="block text-sm font-semibold text-white leading-tight">
               WebTester AI
             </span>
-            <span className="block text-[11px] text-slate-500 leading-tight">
+            <span className="block text-[11px] text-slate-400 leading-tight">
               QA Automation
             </span>
           </div>
@@ -60,7 +42,7 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
           type="button"
           onClick={onCloseMobile}
           aria-label="Close navigation"
-          className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 lg:hidden"
+          className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10 lg:hidden"
         >
           <X className="h-4 w-4" />
         </button>
@@ -76,8 +58,8 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
             className={({ isActive }) =>
               `flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
                 isActive
-                  ? 'bg-blue-50 text-blue-700'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
               }`
             }
           >
@@ -87,21 +69,17 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
         ))}
       </nav>
 
-      <div className="border-t border-slate-200 p-4">
-        <div className="rounded-lg bg-slate-50 px-3 py-2.5 text-xs text-slate-600 border border-slate-200/70">
-          <p className="font-medium text-slate-800">Safe Execution Mode</p>
-          <p className="mt-0.5 text-[11px] text-slate-500">
-            Approval required before Playwright runs
-          </p>
-        </div>
-      </div>
+      <p className="flex items-center gap-2 border-t border-white/10 px-5 py-4 text-xs text-slate-400">
+        <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+        Tests run only when you click Execute
+      </p>
     </div>
   );
 
   return (
     <>
       {/* Desktop fixed sidebar */}
-      <aside className="hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-30 lg:block lg:w-64">
+      <aside className="hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-30 lg:block lg:w-60">
         {navContent}
       </aside>
 

@@ -14,6 +14,8 @@ export interface DataTableProps<T> {
   rowKey: (row: T) => string | number;
   emptyTitle?: string;
   emptyDescription?: string;
+  /** Inside a card the table needs no border of its own. */
+  flush?: boolean;
 }
 
 export function DataTable<T>({
@@ -22,21 +24,26 @@ export function DataTable<T>({
   rowKey,
   emptyTitle = 'No records found',
   emptyDescription = 'Items will appear here once available.',
+  flush = false,
 }: DataTableProps<T>) {
   if (data.length === 0) {
-    return <EmptyState title={emptyTitle} description={emptyDescription} />;
+    return <EmptyState title={emptyTitle} description={emptyDescription} flush={flush} />;
   }
 
   return (
-    <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+    <div
+      className={`overflow-x-auto bg-white ${
+        flush ? 'rounded-b-xl' : 'rounded-xl border border-slate-200 shadow-sm shadow-slate-200/50'
+      }`}
+    >
       <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
-        <thead className="bg-slate-50">
+        <thead className="bg-slate-50/80">
           <tr>
             {columns.map((col) => (
               <th
                 key={col.key}
                 scope="col"
-                className={`px-4 py-3 text-xs font-semibold uppercase tracking-wider text-slate-500 ${col.className ?? ''}`}
+                className={`px-4 py-2.5 text-xs font-semibold text-slate-500 ${col.className ?? ''}`}
               >
                 {col.header}
               </th>
@@ -47,7 +54,7 @@ export function DataTable<T>({
           {data.map((row) => (
             <tr key={rowKey(row)} className="hover:bg-slate-50/80 transition-colors">
               {columns.map((col) => (
-                <td key={col.key} className={`px-4 py-3 text-slate-700 ${col.className ?? ''}`}>
+                <td key={col.key} className={`px-4 py-2.5 text-slate-700 ${col.className ?? ''}`}>
                   {col.render(row)}
                 </td>
               ))}

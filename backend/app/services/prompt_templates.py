@@ -1,8 +1,11 @@
 import json
+import re
+from collections import Counter
 from typing import Any
 
 from app.models.discovery import DiscoveredEndpoint, DiscoveredPage
 from app.models.project import Project
+from app.services.setting_tests import has_own_name
 
 
 FRONTEND_SYSTEM_PROMPT = """You are a Senior QA Automation Engineer generating structured JSON frontend test cases.
@@ -21,20 +24,36 @@ STRICT RULES:
          "preconditions": ["Precondition string"],
          "steps": [
            {"action": "navigate", "url": "/exact-discovered-route-path"},
-           {"action": "assert_visible", "selector": "#element-id"}
+           {"action": "assert_visible", "selector": "#element-id", "target_description": "Search field"}
          ],
-         "expected_result": "Clear expected outcome (min 3 chars)"
+         "expected_result": "Clear expected outcome (min 3 chars)",
+         "session": "anonymous | authenticated",
+         "is_destructive": false
        }
      ]
    }
-2. Every test case MUST include ALL of: test_case_id, title, description, category, priority, severity, target_route, preconditions, steps, expected_result.
+2. Every test case MUST include ALL of: test_case_id, title, description, category, priority, severity, target_route, preconditions, steps, expected_result. "session" and "is_destructive" are optional.
 3. Use ONLY routes, forms, inputs, and buttons present in the provided discovered_pages data. target_route MUST match a route_path from discovered_pages.
 4. NEVER invent routes, selectors, credentials, or unsupported expected results.
 5. NEVER output Python, JavaScript, or HTML code. Each step's "action" MUST be one of:
-   navigate, click, fill, select, check, uncheck, press, wait_for_selector,
-   assert_visible, assert_text, assert_url, assert_title, check_responsive.
-6. For authentication inputs, use symbolic placeholders {{AUTH_USERNAME}} and {{AUTH_PASSWORD}}.
-7. NEVER generate assert_visible, click, or fill steps for elements marked "visible": false (such as hidden multi-step form buttons or mobile-only menu buttons on desktop viewports) unless an earlier step reveals them or check_responsive switches to a mobile viewport."""
+   navigate, click, fill, select, check, uncheck, toggle, press, wait_for_selector, restore_value,
+   assert_visible, assert_text, assert_url, assert_title, assert_value, check_responsive.
+   toggle changes a checkbox or radio button to what it is not at the moment. assert_value checks that a field that an earlier step changed still has that value. restore_value puts back the value the field had before the test.
+   Required fields: assert_title and assert_text need "expected_text" (for assert_title, copy the page's title from discovered_pages); assert_url needs "url"; fill and select need "value"; click, fill, select, check, uncheck, toggle, press, wait_for_selector, restore_value, assert_visible, assert_text and assert_value need "selector". A case with a missing field is discarded.
+6. To log in to an existing account, use symbolic placeholders {{AUTH_USERNAME}} and {{AUTH_PASSWORD}}. For signup forms and for invalid-login tests, use made-up test data instead. If the focus gives an email address, use exactly that one; otherwise use one at example.com.
+7. NEVER generate assert_visible, click, or fill steps for elements marked "visible": false (such as hidden multi-step form buttons or mobile-only menu buttons on desktop viewports) unless an earlier step reveals them or check_responsive switches to a mobile viewport.
+8. Every test case MUST contain at least one assert_* step that checks the expected_result. A case without one is reported as inconclusive, never as passed.
+9. A form's fields are listed in forms[].inputs with the selector to use. A test of a form MUST include a fill, select or check step for every visible required field before it clicks the submit button, unless the test is about leaving that field empty or invalid. Fill an optional field only when the focus asks for it.
+10. After a submit, NEVER guess a success message or a page that is not in discovered_pages. When a submit must be rejected, assert_url on the form's own route shows that it was. When a submit must create or change something, prove it: navigate to the discovered page that lists such records, search for the new name if the page has a search field, and assert_text with selector "body" and the new name. An assertion that would also hold if the action did nothing (a menu, the theme button, the field just filled) proves nothing: NEVER use one as the only check. assert_text reads the text of the page, not what is typed inside a field.
+11. Pages with "access": "authenticated" open only for a signed-in user. Their tests start already signed in ("session": "authenticated"): do NOT log in again in their steps. Tests of login and sign-up pages, of logging out, and of what visitors can see use "session": "anonymous"; a logout test must first log in with the placeholders from rule 6.
+12. NEVER generate a test that only opens a login or sign-up page. Each test of such a page must submit its form.
+13. Set "is_destructive": true on every test that creates, saves, deletes, cancels, pays for or overwrites data, or changes the account's password or email.
+14. When saved_account is true, an account exists already: NEVER generate a test that completes a sign-up with a new address. Test sign-up with invalid, missing or mismatching values instead. When environment is "production", no test may create, change or delete data.
+15. Do not repeat what already_covered lists.
+16. Put {{UNIQUE}} into every name, username and email that a test creates, for example "QA Staff {{UNIQUE}}" and qa{{UNIQUE}}@example.com: it becomes the same new number everywhere in one run. Test what a user does on the page, not that it opens: search, filter, sort, change page, open a dialog, switch a tab, open the create or edit page, fill in and submit its form. Each test MUST have at least one click, fill, select, check or press step and then assert what that step changes. Only a page without any usable element may have a test that just opens it.
+17. Give every step that has a selector a "target_description": what a user would call the element, in a few plain words, for example "Save button" or "Username field". Write title, description, preconditions and expected_result so that a person without technical knowledge understands them. Copy selectors exactly from "selector". "near_text" is the text around a button or field without a name of its own: use it to understand what the element does, never as its name. NEVER click an element when neither its text, name nor "near_text" tells what it does, and NEVER guess which page it opens.
+18. RETRIEVED_QA_KNOWLEDGE can hold manual test cases that testers wrote, often for another website. They are examples of how to test: follow their way of covering a feature (the normal use, missing and wrong input, duplicates, edit, search, what must not happen) and their level of detail. Apply that to what the discovered pages really offer, with those pages' own names and selectors. NEVER copy a feature, name or value from an example that the discovered pages do not have.
+19. Changing a field without saving it tests nothing. When environment is NOT "production", a test of a settings or edit page changes the value (use toggle for checkboxes and radio buttons), clicks the Save button, navigates to the same page again, checks with assert_value that the change was kept, then uses restore_value on each changed field, clicks Save again, and has "is_destructive": true. NEVER change passwords, email addresses, keys, payment or connection settings that way. When environment is "production", do not write tests that only change a setting; test searching, filtering, switching tabs, opening dialogs, or that wrong input is refused. NEVER use assert_text for a label, an option or a button name that is always on the page."""
 
 
 BACKEND_SYSTEM_PROMPT = """You are a Senior API QA Engineer generating structured JSON backend API test cases.
@@ -54,6 +73,7 @@ STRICT RULES:
          "request": {
            "method": "GET | POST | PUT | PATCH | DELETE | OPTIONS | HEAD",
            "path": "/exact-discovered-path",
+           "path_params": {},
            "query_params": {},
            "headers": {},
            "body": null
@@ -72,7 +92,9 @@ STRICT RULES:
 3. Use ONLY HTTP methods and paths present in the provided discovered_endpoints data.
 4. NEVER invent endpoints, credentials, tokens, or ungrounded expected results.
 5. NEVER output Python, JavaScript, or shell code.
-6. For authenticated requests, reference symbolic placeholders like {{AUTH_HEADER}} instead of real secrets."""
+6. For authenticated requests, reference symbolic placeholders like {{AUTH_HEADER}} instead of real secrets.
+7. Every request is sent exactly as written. Keep a templated path such as "/users/{id}" unchanged and put each value in path_params; put form bodies in body with "content_type": "application/x-www-form-urlencoded".
+8. Optional extra assertions: json_schema, expected_json (fields the response must contain), expected_headers, body_contains. Use them only when the observed endpoint data supports them."""
 
 
 _QA_ELEMENT_KEYS = (
@@ -85,11 +107,53 @@ _QA_ELEMENT_KEYS = (
     "label",
     "text",
     "aria_label",
+    "title",
+    "near_text",
     "required",
     "action",
     "method",
     "href",
 )
+
+
+_MAX_FORM_FIELDS = 15
+_REQUIRED_STAR_RE = re.compile(r"[^*]{1,70}\*")
+_MAX_PAGE_ELEMENTS = 20  # buttons, and fields outside a form
+_NOT_FILLABLE_TYPES = frozenset({"hidden", "submit", "button", "image", "reset"})
+_PLAIN_ID_RE = re.compile(r"[A-Za-z][\w-]*")
+# React, Radix and similar libraries generate these ids, so they change when the site is rebuilt.
+_GENERATED_ID_RE = re.compile(r"^(_[rR]_|_r|radix-|headlessui-|mui-|react-)")
+
+
+def _field_selector(field: dict[str, Any], form_id: str | None) -> str | None:
+    """The steadiest CSS selector the crawler's data supports for a form field."""
+    field_id = str(field.get("id") or "")
+    if _PLAIN_ID_RE.fullmatch(field_id) and not _GENERATED_ID_RE.match(field_id):
+        return f"#{field_id}"
+    name = str(field.get("name") or "")
+    if name and '"' not in name:
+        scope = f"#{form_id} " if form_id and _PLAIN_ID_RE.fullmatch(form_id) else ""
+        return f'{scope}{field.get("tag") or "input"}[name="{name}"]'
+    css = (loc["value"] for loc in field.get("locators") or [] if loc.get("strategy") == "css")
+    return field.get("selector") or next(css, None)
+
+
+def _compact_form_fields(form: dict[str, Any]) -> list[dict[str, Any]]:
+    """The fields a user can fill in, as the crawler saved them (`fields`), each with a usable selector."""
+    fields = [
+        f for f in form.get("fields") or [] if isinstance(f, dict) and f.get("type") not in _NOT_FILLABLE_TYPES
+    ]
+    if len(fields) > _MAX_FORM_FIELDS:  # a test cannot submit the form without the required ones
+        fields = sorted(fields, key=lambda f: not _prune_element(f).get("required"))[:_MAX_FORM_FIELDS]
+    compacted = []
+    for field in fields:
+        item = _prune_element(field)
+        selector = _field_selector(field, form.get("id"))
+        if selector:
+            item.pop("id", None)
+            item = {"selector": selector, **item}
+        compacted.append(item)
+    return compacted
 
 
 def _prune_element(item: Any) -> Any:
@@ -101,12 +165,32 @@ def _prune_element(item: Any) -> Any:
         val = item.get(key)
         if val is None or val == "" or val == []:
             continue
-        if isinstance(val, str) and len(val) > 120:
+        if isinstance(val, str) and len(val) > 120 and key != "selector":  # a cut selector matches nothing
             val = val[:120]
         pruned[key] = val
-    if "inputs" in item and isinstance(item["inputs"], list):
+    if _REQUIRED_STAR_RE.fullmatch(str(item.get("label") or item.get("near_text") or "").strip()):
+        pruned["required"] = True  # marked with a star for the user, but not in the page's code
+    if item.get("visible") is False:
+        pruned["visible"] = False
+    elif isinstance(item.get("options"), list) and item["options"]:
+        pruned["options"] = [o.get("text") or o.get("value") for o in item["options"][:10] if isinstance(o, dict)]
+    if isinstance(item.get("fields"), list):
+        pruned["inputs"] = _compact_form_fields(item)
+    elif "inputs" in item and isinstance(item["inputs"], list):
         pruned["inputs"] = [_prune_element(inp) for inp in item["inputs"][:8]]
     return pruned or {k: v for k, v in item.items() if v not in (None, "", [])}
+
+
+def _shown_last(item: Any) -> tuple[bool, bool]:
+    """Sort key: what a user sees on the page itself, then its menus, then hidden elements."""
+    return (item.get("visible") is False, bool(item.get("in_menu"))) if isinstance(item, dict) else (False, False)
+
+
+def _is_usable_button(button: Any) -> bool:
+    """A button without any name tells the AI nothing. In a menu, the text around it belongs to other entries."""
+    if not isinstance(button, dict):
+        return True
+    return has_own_name(button) or bool(button.get("near_text") and not button.get("in_menu"))
 
 
 def _dedupe_items(
@@ -114,21 +198,35 @@ def _dedupe_items(
     limit: int,
     global_seen: set[str] | None = None,
 ) -> list[Any]:
-    """Keep unique pruned items in order up to limit, optionally deduplicating across pages."""
+    """Keep unique pruned items up to limit, the ones a user can see first.
+
+    `global_seen` drops what an earlier page already listed. Crawls that know where an element sits (`in_menu`)
+    lose only the shared menu that way, not a button such as "Add" that several pages have.
+    """
     local_seen: set[str] = set()
     result: list[Any] = []
-    for raw_item in items:
+    for raw_item in sorted(items, key=_shown_last):
+        if isinstance(raw_item, dict) and (raw_item.get("table_row") or 0) > 1:
+            continue  # the first row stands for all
         item = _prune_element(raw_item)
         key = json.dumps(item, sort_keys=True, separators=(",", ":"))
-        if key in local_seen or (global_seen is not None and key in global_seen):
+        shared = global_seen is not None and not (isinstance(raw_item, dict) and raw_item.get("in_menu") is False)
+        if key in local_seen or (shared and key in global_seen):
             continue
         local_seen.add(key)
-        if global_seen is not None:
+        if shared:
             global_seen.add(key)
         result.append(item)
         if len(result) >= limit:
             break
     return result
+
+
+def _is_empty_form(form: dict[str, Any]) -> bool:
+    fields = form.get("fields") if "fields" in form else form.get("inputs")
+    return isinstance(fields, list) and not any(
+        not isinstance(f, dict) or f.get("type") not in _NOT_FILLABLE_TYPES for f in fields
+    )
 
 
 def _compact_interactive_elements(
@@ -147,15 +245,19 @@ def _compact_interactive_elements(
 
     forms = raw.get("forms")
     if isinstance(forms, list) and forms:
-        compacted["forms"] = [_prune_element(form) for form in forms[:3]]
+        # A form that only logs out or has nothing to fill in says nothing about the page.
+        fillable = [f for f in forms if not isinstance(f, dict) or not _is_empty_form(f)]
+        compacted["forms"] = [_prune_element(form) for form in fillable[:3]]
 
     standalone_inputs = raw.get("standalone_inputs")
     if isinstance(standalone_inputs, list) and standalone_inputs:
-        compacted["standalone_inputs"] = _dedupe_items(standalone_inputs, 8)
+        compacted["standalone_inputs"] = _dedupe_items(standalone_inputs, _MAX_PAGE_ELEMENTS)
 
     buttons = raw.get("buttons")
     if isinstance(buttons, list) and buttons:
-        deduped_buttons = _dedupe_items(buttons, 8, global_seen=global_seen_buttons)
+        deduped_buttons = _dedupe_items(
+            [b for b in buttons if _is_usable_button(b)], _MAX_PAGE_ELEMENTS, global_seen=global_seen_buttons
+        )
         if deduped_buttons:
             compacted["buttons"] = deduped_buttons
 
@@ -373,11 +475,14 @@ def build_frontend_prompt(
     focus: str | None = None,
     rag_chunks: list[Any] | None = None,
     max_rag_chars: int | None = None,
+    cover_each_page: bool = False,
+    already_covered: list[str] | None = None,
 ) -> str:
     focus_terms = [t.strip().lower() for t in (focus or "").replace(",", " ").split() if len(t.strip()) > 2]
     ordered_pages = sorted(pages, key=lambda p: _page_priority_score(p, focus_terms), reverse=True)
 
     seen_buttons: set[str] = set()
+    link_counts = Counter(link for p in pages for link in set(p.navigation_links or []))
     discovered_context = []
     for idx, p in enumerate(ordered_pages):
         entry: dict[str, Any] = {
@@ -387,13 +492,17 @@ def build_frontend_prompt(
             "http_status": p.http_status,
             "requires_auth": p.requires_auth,
         }
+        access = p.interactive_elements.get("access") if isinstance(p.interactive_elements, dict) else None
+        if access:
+            entry["access"] = access
         # Include detailed DOM elements for top 12 highest-signal pages; keep route metadata for the rest
         if idx < 12:
             entry["interactive_elements"] = _compact_interactive_elements(
                 p.interactive_elements, global_seen_buttons=seen_buttons
             )
             if p.navigation_links:
-                entry["navigation_links"] = p.navigation_links[:5]
+                # What only this page links to ("Add staff") comes before the menu all pages share.
+                entry["navigation_links"] = sorted(p.navigation_links, key=lambda link: link_counts[link])[:8]
         discovered_context.append(entry)
 
     payload = {
@@ -401,9 +510,13 @@ def build_frontend_prompt(
         "base_url": project.base_url,
         "max_cases": max_cases,
         "focus": focus,
+        "environment": project.environment_type,
         "auth_capabilities": auth_summaries,
+        "saved_account": bool(auth_summaries),
         "discovered_pages": discovered_context,
     }
+    if already_covered:
+        payload["already_covered"] = already_covered
     observations_block = (
         f"ACTUAL_WEBSITE_OBSERVATIONS (ONLY authorized source of routes, URLs, selectors, and elements):\n"
         f"{json.dumps(payload, separators=(',', ':'))}"
@@ -413,6 +526,13 @@ def build_frontend_prompt(
         f"Generate up to {max_cases} high-value, non-redundant frontend test cases strictly from ACTUAL_WEBSITE_OBSERVATIONS:",
         observations_block,
     ]
+    if cover_each_page:
+        parts.insert(
+            1,
+            "Cover EVERY page in discovered_pages with at least one test. Give pages with forms the most tests: "
+            "submit each form with valid data, with a required field left empty and with an invalid value. "
+            "Also use the page's search, filters, tabs, dialogs and create/edit actions.",
+        )
     if knowledge_block:
         parts.append(knowledge_block)
     return "\n\n".join(parts)

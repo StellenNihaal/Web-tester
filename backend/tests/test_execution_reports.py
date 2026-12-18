@@ -489,10 +489,24 @@ def test_report_classification_timing_and_multipage_pdf(client: TestClient) -> N
         categories = [item["failure_category"] for item in m_before["test_case_results"]]
         assert categories == ["PASSED", "SUSPECTED_FAILURE", "INFRASTRUCTURE_ERROR", "SKIPPED"]
 
-        # After POST /report -> failed test becomes CONFIRMED_BUG, infra error stays INFRASTRUCTURE_ERROR
+        # POST /report records the failed test as a possible bug: nothing proves that the website is at fault
         m_post = client.post(f"/api/v1/runs/{mixed_id}/report")
         assert m_post.status_code == 200
-        m_after = m_post.json()
+        assert m_post.json()["statistics"]["confirmed_bugs"] == 0
+        assert m_post.json()["statistics"]["suspected_failures"] == 1
+
+        # A person who looked at it confirms it; the infra error stays INFRASTRUCTURE_ERROR
+        failed_id = next(
+            i["test_result_id"] for i in m_before["test_case_results"] if i["failure_category"] == "SUSPECTED_FAILURE"
+        )
+        (bug,) = [
+            b for b in client.get(f"/api/v1/projects/{m_before['summary']['project_id']}/reports").json()
+            if b["test_result_id"] == failed_id
+        ]
+        assert bug["confirmation"] is None
+        confirmed = client.patch(f"/api/v1/reports/{bug['id']}", json={"status": "acknowledged"}).json()
+        assert confirmed["confirmation"] == "Confirmed by a person."
+        m_after = client.get(f"/api/v1/runs/{mixed_id}/report").json()
         assert m_after["statistics"]["confirmed_bugs"] == 1
         assert m_after["statistics"]["suspected_failures"] == 0
         assert m_after["statistics"]["infrastructure_errors"] == 1
@@ -917,7 +931,8 @@ def test_separated_execution_functional_and_bug_statuses(client: TestClient) -> 
         assert stats["failed_tests"] == 2
         assert stats["blocked_tests"] == 1
         assert stats["infrastructure_errors"] == 1
-        assert stats["confirmed_bugs"] == 1
+        assert stats["confirmed_bugs"] == 0
+        assert stats["suspected_failures"] == 1
         assert stats["warning_percentage"] == 20.0
         assert stats["failure_percentage"] == 40.0
 
@@ -933,7 +948,7 @@ def test_separated_execution_functional_and_bug_statuses(client: TestClient) -> 
 
         assert by_tc[tc_ids[2]]["execution_state"] == "COMPLETED"
         assert by_tc[tc_ids[2]]["functional_outcome"] == "FAILED"
-        assert by_tc[tc_ids[2]]["bug_classification"] == "CONFIRMED_BUG"
+        assert by_tc[tc_ids[2]]["bug_classification"] == "POTENTIAL_BUG"
 
         assert by_tc[tc_ids[3]]["execution_state"] == "EXECUTION_ERROR"
         assert by_tc[tc_ids[3]]["functional_outcome"] == "INCONCLUSIVE"

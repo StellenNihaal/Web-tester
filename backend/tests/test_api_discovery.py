@@ -1,11 +1,13 @@
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.config import settings
+from app.workers import jobs_worker
 
 OPENAPI_YAML = """
 openapi: 3.0.3
@@ -246,6 +248,31 @@ def test_openapi_postman_and_browser_network_discovery(
         assert net_by_method["GET"]["path"] == "/api/items"
         assert net_by_method["POST"]["auth_required"] is True
         assert net_by_method["POST"]["headers_template"]["authorization"] == "***REDACTED***"
+
+        # The same capture as a background job.
+        monkeypatch.setattr("app.api.jobs.api_capture_job_task.delay", lambda *_: SimpleNamespace(id="capture"))
+
+        def capture(**options) -> dict:
+            job = client.post(f"/api/v1/projects/{project_id}/jobs/capture-apis", json={"max_depth": 0, **options})
+            assert job.status_code == 202 and job.json()["job_type"] == "api_capture", job.text
+            return job.json()
+
+        def captured() -> int:
+            return len(client.get(f"/api/v1/projects/{project_id}/backend/endpoints?source=browser_network").json())
+
+        job = capture()
+        assert capture()["id"] == job["id"]  # a second click does not start it twice
+        assert jobs_worker.execute_api_capture_job_sync(job["id"])["endpoints_discovered"] == 2
+        done = client.get(f"/api/v1/jobs/{job['id']}").json()
+        assert (done["status"], done["progress_percent"], done["current_step"]) == ("completed", 100, "Found 2 API(s)")
+
+        # A website that cannot be opened is an error, and the endpoints found before stay.
+        failed = jobs_worker.execute_api_capture_job_sync(capture(start_url="http://127.0.0.1:9/")["id"])
+        assert failed["status"] == "failed" and "could not be opened" in failed["error"]
+        cancelled = capture(max_pages=3)
+        assert client.post(f"/api/v1/jobs/{cancelled['id']}/cancel").json()["status"] == "cancelled"
+        assert jobs_worker.execute_api_capture_job_sync(cancelled["id"])["skipped"] is True
+        assert captured() == 2
 
         # 4. Filterable GET /endpoints from MySQL
         all_resp = client.get(f"/api/v1/projects/{project_id}/backend/endpoints")

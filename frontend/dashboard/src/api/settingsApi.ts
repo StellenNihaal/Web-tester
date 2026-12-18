@@ -92,6 +92,14 @@ export function testProjectAuthProfile(
   );
 }
 
+/** Opens a browser window on the computer that runs WebTester; answers when that window is closed. */
+export function logInByHand(projectId: number, profileId: number): Promise<AuthTestResultRecord> {
+  return apiRequest<AuthTestResultRecord>(
+    `/api/v1/projects/${projectId}/auth-profiles/${profileId}/manual-login`,
+    { method: 'POST' },
+  );
+}
+
 export function deleteProjectAuthProfile(
   projectId: number,
   profileId: number,

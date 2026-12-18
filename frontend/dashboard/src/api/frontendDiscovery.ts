@@ -45,6 +45,7 @@ export interface DiscoveredPage {
   url: string;
   route_path: string;
   title: string | null;
+  category?: string;
   requires_auth: boolean;
   http_status: number | null;
   interactive_elements: {
@@ -53,9 +54,20 @@ export interface DiscoveredPage {
     standalone_inputs?: DiscoveredFormField[];
     buttons?: DiscoveredButton[];
     link_count?: number;
+    /** "authenticated": only a signed-in user can open the page. */
+    access?: 'public' | 'authenticated';
   };
   navigation_links: string[];
   discovered_at: string;
+}
+
+/** Whether the page opens only after logging in. A login page itself opens for everyone. */
+export function needsLogin(page: DiscoveredPage): boolean {
+  return (
+    page.interactive_elements?.access === 'authenticated' ||
+    page.http_status === 401 ||
+    page.http_status === 403
+  );
 }
 
 export interface FrontendDiscoverResponse {
@@ -67,6 +79,7 @@ export interface FrontendDiscoverResponse {
 export interface FrontendAuthProfileSummary {
   id: number;
   name: string;
+  module_type?: string;
   auth_type: string;
   login_url: string | null;
 }
@@ -84,8 +97,13 @@ export function discoverFrontendPages(
   );
 }
 
-export function listDiscoveredPages(projectId: number): Promise<DiscoveredPage[]> {
-  return apiRequest<DiscoveredPage[]>(`/api/v1/projects/${projectId}/frontend/pages`);
+/** Pages of one crawl batch; without a batch, the pages of the newest crawl. */
+export function listDiscoveredPages(
+  projectId: number,
+  crawlBatchId?: number | null,
+): Promise<DiscoveredPage[]> {
+  const query = crawlBatchId ? `?crawl_batch_id=${crawlBatchId}` : '';
+  return apiRequest<DiscoveredPage[]>(`/api/v1/projects/${projectId}/frontend/pages${query}`);
 }
 
 export function listFrontendAuthProfiles(

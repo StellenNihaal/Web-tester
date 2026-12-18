@@ -3,10 +3,12 @@ import json
 import socketserver
 import threading
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.automation.frontend_executor import FrontendExecutor
 from app.automation.telemetry import TelemetryCollector, classify_console_error, classify_network_error
+from app.config import settings
 from app.database.base import utc_now
 from app.database.session import SessionLocal
 from app.main import app
@@ -91,6 +93,29 @@ def _start_telemetry_server():
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return server, port
+
+
+def test_browser_notices_do_not_fail_a_test_but_script_errors_do() -> None:
+    from app.automation.playwright_services import AssertionEngine
+
+    def entry(text: str, **extra) -> dict:
+        return classify_console_error(
+            text, page_url="https://qwaiting.com/calls", allowed_domains=["qwaiting.com"], **extra
+        )
+
+    notice = entry(
+        "The Content Security Policy directive 'upgrade-insecure-requests' is ignored when delivered "
+        "in a report-only policy."
+    )
+    assert notice["relevance"] == "browser_notice"
+    AssertionEngine.verify_post_run_checks({}, [notice], [])
+
+    real_block = entry("Refused to load the script because it violates the Content Security Policy directive.")
+    crash = entry("TypeError: x is ignored when delivered in a report-only policy", is_pageerror=True)
+    assert real_block["relevance"] == crash["relevance"] == "blocking_app_error"
+    with pytest.raises(AssertionError) as failure:
+        AssertionEngine.verify_post_run_checks({}, [notice, real_block, real_block], [])
+    assert str(failure.value) == f"Console errors detected: {real_block['message']}"
 
 
 def test_console_and_network_classification_and_deduplication() -> None:
@@ -601,6 +626,20 @@ def test_chunk_4_1_redaction_unknown_origin_request_matching_and_counts() -> Non
     _mask_sensitive_inputs(_FakePage())  # type: ignore[arg-type]
 
 
+def test_video_is_recorded_for_test_passwords_but_not_for_real_credentials() -> None:
+    from app.automation.frontend_executor import _may_record_video
+
+    def steps(selector: str, value: str) -> dict:
+        return {"steps": [{"action": "fill", "selector": selector, "value": value}]}
+
+    signup = steps('input[name="password"]', "MadeUp123!")
+    assert _may_record_video(signup, {}, None) is True
+    assert _may_record_video(signup, {"{{AUTH_PASSWORD}}": "pw"}, None) is False, "a login profile is in use"
+    assert _may_record_video(signup, {}, "state.json") is False, "a saved session is in use"
+    assert _may_record_video(steps("#password", "{{AUTH_PASSWORD}}"), {}, None) is False
+    assert _may_record_video(steps("#api_key", "k"), {}, None) is False
+
+
 def test_chunk_4_2_durable_request_ids_and_binary_evidence_protection() -> None:
     """Verify durable WeakKeyDictionary request capture IDs, out-of-order/same-URL matching,
     real Playwright event & input masking lifecycle, and trace/video sensitive-session policies."""
@@ -753,7 +792,9 @@ def test_chunk_4_2_durable_request_ids_and_binary_evidence_protection() -> None:
             ctx_mgr.finalize_and_close(ctx)
 
 
-def test_chunk_4_3_end_to_end_playwright_telemetry_and_evidence(client: TestClient) -> None:
+def test_chunk_4_3_end_to_end_playwright_telemetry_and_evidence(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """End-to-end verification of real Playwright request IDs, API correlation,
     redaction, trace/video protection, MySQL persistence, and Evidence API authorization."""
 
@@ -936,6 +977,7 @@ def test_chunk_4_3_end_to_end_playwright_telemetry_and_evidence(client: TestClie
         db.commit()
         db.refresh(run)
 
+        monkeypatch.setattr(settings, "DISABLE_VIDEO_FOR_SENSITIVE_SESSIONS", True)
         FrontendExecutor(db).execute_run(run, project, [tc_corr, tc_sens], allow_local=True)
         db.refresh(run)
         assert run.status == "completed"
@@ -1040,6 +1082,31 @@ def test_chunk_4_3_end_to_end_playwright_telemetry_and_evidence(client: TestClie
         sens_artifacts = db.query(EvidenceArtifact).filter(EvidenceArtifact.test_result_id == r_sens.id).all()
         assert any(a.artifact_type == "screenshot" for a in sens_artifacts)
         assert not any(a.artifact_type == "video" for a in sens_artifacts)
+
+        # With the policy switched off every test has a video; trace snapshots stay off for sensitive sessions
+        monkeypatch.setattr(settings, "DISABLE_VIDEO_FOR_SENSITIVE_SESSIONS", False)
+        video_run = TestRun(
+            project_id=project_id,
+            module_type="frontend",
+            browser="chromium",
+            viewport_width=1280,
+            viewport_height=720,
+            status="queued",
+            total_tests=1,
+            created_by=user.id,
+        )
+        db.add(video_run)
+        db.commit()
+        FrontendExecutor(db).execute_run(video_run, project, [tc_sens], allow_local=True)
+        r_video = db.query(TestResult).filter(TestResult.test_run_id == video_run.id).one()
+        prot_video = r_video.response_snapshot["evidence_protection"]
+        assert prot_video["video_recording_enabled"] is True and prot_video["trace_snapshots_enabled"] is False
+        videos = (
+            db.query(EvidenceArtifact)
+            .filter(EvidenceArtifact.test_result_id == r_video.id, EvidenceArtifact.artifact_type == "video")
+            .all()
+        )
+        assert len(videos) == 1 and videos[0].size_bytes > 0
 
         # 4. Report API + Evidence API + Authorization (owner 200, other QA 403, missing 404)
         rep_resp = client.get(f"/api/v1/runs/{run.id}/report")

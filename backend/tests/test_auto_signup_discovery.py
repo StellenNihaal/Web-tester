@@ -1,6 +1,7 @@
 import http.server
 import socketserver
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -149,6 +150,53 @@ def test_navigation_service_multihop_redirect_validation() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_asset_redirects_are_not_treated_as_the_page_leaving_the_site() -> None:
+    """A CDN script may redirect to another public host; a private address and the page itself may not."""
+
+    class FakePage:
+        main_frame = object()
+        url = "https://example.com/"
+
+        def __init__(self, location: str, *, is_page: bool) -> None:
+            self.listener = None
+            self.redirect = SimpleNamespace(
+                status=302,
+                url="https://cdn.example.com/lib@next.js",
+                headers={"location": location},
+                frame=self.main_frame,
+                request=SimpleNamespace(is_navigation_request=lambda: is_page),
+            )
+
+        def on(self, _event, listener):
+            self.listener = listener
+
+        def remove_listener(self, _event, _listener):
+            self.listener = None
+
+        def goto(self, *_args, **_kwargs):
+            self.listener(self.redirect)
+
+        def evaluate(self, _script):
+            return {"hasBody": True, "textLen": 10, "childCount": 1}
+
+        def wait_for_function(self, *_args, **_kwargs):
+            return None
+
+    def navigate(location: str, *, is_page: bool) -> dict:
+        ctx = {"allowed_domains": ["example.com"], "allow_local": False, "max_navigation_retries": 0}
+        page = FakePage(location, is_page=is_page)
+        page.redirect.url = "https://93.184.216.34/lib@next.js"
+        NavigationService.navigate(page, "https://example.com/", ctx)
+        return ctx
+
+    ctx = navigate("https://93.184.216.34/lib@3.0.0.js", is_page=False)
+    assert "93.184.216.34" not in str(ctx["last_redirect_info"]), "an asset is not part of the page's redirect chain"
+    with pytest.raises(BlockedTestError, match="allowed domains"):
+        navigate("https://93.184.216.34/lib@3.0.0.js", is_page=True)
+    with pytest.raises(BlockedTestError, match="restricted IP"):
+        navigate("http://10.255.255.1/internal.js", is_page=False)
 
 
 def test_signup_form_discovery_controls_dynamic_and_multistep() -> None:

@@ -31,6 +31,7 @@ from app.testing_library.contracts import (
     CapabilityValidationResult,
 )
 from app.testing_library.registry import CapabilityRegistry
+from app.testing_library.scenario_model import FunctionalTestCase
 
 API_TESTING_METADATA = CapabilityMetadata(
     capability_id="api_testing",
@@ -405,9 +406,17 @@ class ApiTestingCapability:
                 .first()
             )
         if test_case is None:
-            req = ctx.scenario.get("request") or {}
-            method = str(req.get("method", "GET")).upper()
-            path = str(req.get("path", "/"))
+            # Nothing is filled in here: ApiExecutor reports a missing request or assertion.
+            if not ctx.scenario.get("request") and ctx.scenario.get("steps"):
+                definition = FunctionalTestCase.model_validate(ctx.scenario).to_structured_definition()
+            else:
+                definition = {
+                    "test_case_id": ctx.scenario.get("test_case_id", "BE-001"),
+                    "request": ctx.scenario.get("request") or {},
+                    "assertions": ctx.scenario.get("assertions") or {},
+                }
+            req = definition.get("request") or {}
+            method = str(req.get("method") or "").upper()
             test_case = TestCase(
                 project_id=ctx.project_id,
                 module_type="backend",
@@ -415,13 +424,9 @@ class ApiTestingCapability:
                 description=str(ctx.scenario.get("description") or "API test scenario"),
                 category=str(ctx.scenario.get("category") or "functional"),
                 severity=str(ctx.scenario.get("severity") or "medium"),
-                target_identifier=f"{method} {path}"[:512],
+                target_identifier=f"{method} {req.get('path') or ''}".strip()[:512],
                 is_destructive=bool(ctx.scenario.get("is_destructive") or method == "DELETE"),
-                structured_definition={
-                    "test_case_id": ctx.scenario.get("test_case_id", "BE-001"),
-                    "request": req,
-                    "assertions": ctx.scenario.get("assertions") or {"expected_status_codes": [200]},
-                },
+                structured_definition=definition,
                 expected_result=str(ctx.scenario.get("expected_result") or "Expected API response"),
                 approval_status=str(ctx.scenario.get("approval_status") or "pending"),
             )
@@ -515,8 +520,10 @@ class ApiTestingCapability:
             else ("INFRASTRUCTURE_ERROR" if exec_state == "EXECUTION_ERROR" else "POTENTIAL_BUG")
         )
 
-        req_sent = getattr(result_row, "api_request_sent", None) or {}
-        resp_recv = getattr(result_row, "api_response_received", None) or {}
+        req_sent = getattr(result_row, "redacted_request", None) or getattr(result_row, "api_request_sent", None) or {}
+        resp_recv = (
+            getattr(result_row, "response_snapshot", None) or getattr(result_row, "api_response_received", None) or {}
+        )
         scenario_id = str(ctx.scenario.get("test_case_id") or f"BE-{getattr(test_case, 'id', 0) or 1:03d}")
 
         return CapabilityExecutionResult(

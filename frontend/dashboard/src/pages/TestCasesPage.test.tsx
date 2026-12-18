@@ -189,30 +189,96 @@ describe('AI Test Case Generation Interface', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByRole('heading', { name: 'AI Test Case Generation' })).toBeTruthy();
+      expect(screen.getByRole('heading', { name: 'Test Cases' })).toBeTruthy();
       expect(screen.getByText('/login')).toBeTruthy();
-      expect(screen.getByText('GET /users')).toBeTruthy();
     });
+    // API endpoints belong to the other module.
+    expect(screen.queryByText('GET /users')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Generate Backend Tests' })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Generate Frontend Tests' }));
     await waitFor(() => {
       expect(screen.getByText('FE-001')).toBeTruthy();
-      expect(screen.getByText('[FE-001] Valid login')).toBeTruthy();
+      expect(screen.getByText('Valid login')).toBeTruthy();
     });
+
+    // Inspect details modal
+    fireEvent.click(screen.getByRole('button', { name: 'Inspect' }));
+    expect(screen.getByRole('dialog', { name: 'Valid login' })).toBeTruthy();
+    expect(screen.getByText('User exists')).toBeTruthy();
+    expect(screen.getByText('Open the page /login')).toBeTruthy();
+    expect(screen.getByText('Redirects to /dashboard')).toBeTruthy();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Close' })[0]);
+
+    fireEvent.click(screen.getByRole('link', { name: 'Backend Testing' }));
+    fireEvent.click(await screen.findByRole('link', { name: '2. Test Cases' }));
+    await waitFor(() => expect(screen.getByText('GET /users')).toBeTruthy());
+    expect(screen.queryByText('Valid login')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Generate Backend Tests' }));
     await waitFor(() => {
       expect(screen.getByText('BE-001')).toBeTruthy();
-      expect(screen.getByText('[BE-001] List users 200')).toBeTruthy();
+      expect(screen.getByText('List users 200')).toBeTruthy();
     });
 
     expect(executedRunCalled).toBe(false);
+  });
 
-    // Inspect details modal
-    const inspectButtons = screen.getAllByRole('button', { name: 'Inspect' });
-    fireEvent.click(inspectButtons[0]);
-    expect(screen.getByRole('dialog', { name: '[FE-001] Valid login' })).toBeTruthy();
-    expect(screen.getByText('User exists')).toBeTruthy();
-    expect(screen.getByText('Redirects to /dashboard')).toBeTruthy();
+  it('edits, rejects and takes back one test', async () => {
+    let tc = {
+      id: 101,
+      project_id: 1,
+      module_type: 'frontend',
+      title: 'Home loads',
+      description: 'd',
+      category: 'navigation',
+      severity: 'medium',
+      target_identifier: '/',
+      is_destructive: false,
+      structured_definition: { test_case_id: 'FE-001', priority: 'P1', steps: [] },
+      expected_result: 'Home renders',
+      approval_status: 'approved',
+      version: 1,
+      created_by_ai: true,
+      created_at: '2026-12-08T10:00:00Z',
+      updated_at: '2026-12-08T10:00:00Z',
+    };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (init?.method === 'PATCH') {
+        const { is_destructive } = JSON.parse(String(init.body));
+        tc = { ...tc, is_destructive, version: 2, approval_status: 'invalidated' };
+      }
+      if (url.endsWith('/reject')) tc = { ...tc, approval_status: 'rejected' };
+      if (url.endsWith('/approve')) tc = { ...tc, approval_status: 'approved' };
+      const body = url.includes('/test-cases/101')
+        ? tc
+        : url.endsWith('/v1/projects')
+          ? [{ id: 1, name: 'App', base_url: 'https://a.example.com', environment_type: 'staging', allowed_domains: [] }]
+          : [];
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => body,
+      } as Response;
+    });
+    render(
+      <MemoryRouter initialEntries={['/frontend-testing/test-cases/101?project=1']}>
+        <App />
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    fireEvent.change(screen.getByLabelText('Expected Result'), { target: { value: 'With header' } });
+    fireEvent.change(screen.getByLabelText('Destructive'), { target: { value: 'yes' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    expect(await screen.findByText('v2')).toBeTruthy();
+    expect(screen.getByText('Changed')).toBeTruthy();
+    expect(screen.getByText('Destructive')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
+    expect(await screen.findByText(/rejected and cannot be executed/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Use this test again' }));
+    expect(await screen.findByText('Ready')).toBeTruthy();
   });
 });

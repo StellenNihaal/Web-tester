@@ -1,5 +1,6 @@
 import logging
 import random
+import time
 from dataclasses import dataclass
 from typing import Any, Callable
 from urllib.parse import urljoin
@@ -12,7 +13,25 @@ from playwright.sync_api import (
     TimeoutError as PlaywrightTimeoutError,
 )
 
+from app.automation.browser_scenario import (
+    BrowserScenarioError,
+    is_site_root,
+    resolve_route,
+    route_matches,
+)
 from app.automation.browser_engine import BrowserManager
+from app.automation.page_readiness import wait_until_interactive
+from app.automation.setting_fields import (
+    field_state,
+    opposite_state,
+    run_and_wait_for_server,
+    same_state,
+    set_state,
+    state_in_words,
+    visible_messages,
+)
+from app.automation.click_choice import RiskyClickError, choose, close_pop_up, dialogs_open, find_by_name, wanted_name
+from app.automation.styled_controls import choose_option, is_styled, set_ticked
 from app.config import settings
 from app.security.target_validation import (
     TargetValidationError,
@@ -52,6 +71,11 @@ _NETWORK_BLOCK_MARKERS = (
     "tls",
     "ssl",
     "econnrefused",
+)
+# These use the visible part of a list or switch that the website draws itself, see styled_controls.
+_STYLED_ACTIONS = frozenset(
+    {"select", "select_option", "check", "uncheck", "toggle", "restore_value", "assert_value", "assert_checked"}
+    | {"assert_visible", "assert_enabled", "assert_disabled", "wait_for_selector", "wait_for_element"}
 )
 _MOBILE_SELECTOR_HINTS = ("mobile-menu", "mobile_menu", "hamburger", "drawer-toggle", "mobile-nav")
 
@@ -115,6 +139,15 @@ class ErrorClassifier:
                 is_transient=False,
                 is_infrastructure=True,
                 message=msg or "Worker interrupted.",
+                original_type=orig_type,
+            )
+        if isinstance(exc, BrowserScenarioError):
+            return ClassifiedError(
+                category="BLOCKED",
+                code="test_definition_error",
+                is_transient=False,
+                is_infrastructure=False,
+                message=msg,
                 original_type=orig_type,
             )
         if isinstance(exc, InfrastructureTestError) or any(m in low for m in _INFRA_ERROR_MARKERS):
@@ -317,6 +350,14 @@ class NavigationService:
         except Exception:
             pass
 
+    @staticmethod
+    def _is_page_navigation(page: Page, resp: Any) -> bool:
+        """Whether a response belongs to the page itself rather than to something the page loads."""
+        try:
+            return bool(resp.request.is_navigation_request()) and resp.frame == page.main_frame
+        except Exception:
+            return True  # unknown origin: keep the strict allowed-domain check
+
     @classmethod
     def navigate(
         cls,
@@ -351,6 +392,11 @@ class NavigationService:
                         loc = resp.headers.get("location")
                         if loc:
                             next_url = urljoin(resp.url, loc)
+                            if not cls._is_page_navigation(page, resp):
+                                # A script, stylesheet or iframe may come from any public host (CDNs redirect
+                                # to a pinned version), but never from a private or local address.
+                                validate_target_url(next_url, allow_local=ctx["allow_local"])
+                                return
                             observed_hops.append(next_url)
                             validate_target_url(
                                 next_url,
@@ -417,7 +463,11 @@ class NavigationService:
                     allowed_tenant_subdomains=allowed_tenants,
                     redirect_chain=observed_hops,
                 )
-                if response is not None and response.status >= 400:
+                # When the scenario states which status it expects, its own assertion decides.
+                status_is_asserted = bool(ctx.get("expected_statuses"))
+                if response is not None:
+                    ctx["last_navigation_status"] = response.status
+                if response is not None and response.status >= 400 and not status_is_asserted:
                     status = response.status
                     try:
                         retry_after_val = response.header_value("retry-after")
@@ -436,12 +486,14 @@ class NavigationService:
                             f"Navigation to '{target_url}' returned unsuccessful HTTP {status}."
                         )
 
-                cls._check_partial_page_load(page)
+                if not status_is_asserted:
+                    cls._check_partial_page_load(page)
 
                 if ready_selector:
                     page.locator(ready_selector).first.wait_for(state="visible", timeout=elem_timeout)
                 if ready_check:
                     page.wait_for_function(ready_check, timeout=elem_timeout)
+                wait_until_interactive(page)
 
                 if attempt > 0 and retry_log is not None:
                     retry_log.append(
@@ -495,6 +547,22 @@ class NavigationService:
                 raise BlockedTestError(str(exc)) from exc
 
 
+_VISIBILITY_ACTIONS = frozenset({"assert_visible", "wait_for_selector"})
+_SELECT_ACTIONS = frozenset({"select", "select_option"})
+
+
+def _short_list(texts: list[str], limit: int = 3) -> str:
+    """The first few distinct messages in one readable line."""
+    distinct = list(dict.fromkeys(t.strip()[:300] for t in texts))
+    more = len(distinct) - limit
+    return "; ".join(distinct[:limit]) + (f"; and {more} more" if more > 0 else "")
+
+
+def _note(ctx: dict[str, Any], text: str) -> None:
+    """A decision that the tool made by itself, for the report."""
+    ctx.setdefault("notes", []).append(text)
+
+
 class LocatorService:
     """Multi-strategy locator resolution with strict checks, iframe fallback, viewport awareness, and self-healing."""
 
@@ -530,8 +598,26 @@ class LocatorService:
         return None, ""
 
     @staticmethod
-    def _select_unique_match(loc: Locator, desc: str) -> Locator:
-        """Verify uniqueness; reject ambiguous duplicate visible controls instead of blindly clicking .first."""
+    def _has_option(loc: Locator, wanted: str) -> bool:
+        """Whether a dropdown offers the wanted choice, by its value or by its visible text."""
+        try:
+            return bool(
+                loc.evaluate(
+                    """(el, wanted) => el.tagName === 'SELECT' && Array.from(el.options).some(
+                        (o) => o.value === wanted || o.label.trim() === wanted.trim())""",
+                    wanted,
+                )
+            )
+        except Exception:
+            return False
+
+    @classmethod
+    def _select_unique_match(cls, loc: Locator, desc: str, step: dict[str, Any] | None = None) -> Locator:
+        """Verify uniqueness; reject ambiguous duplicate visible controls instead of blindly clicking .first.
+
+        Two cases are not a guess: a visibility check holds when any match is visible (radio buttons
+        share one name), and a choice belongs to the only dropdown that offers it.
+        """
         count = loc.count()
         if count <= 1:
             return loc.first
@@ -545,8 +631,17 @@ class LocatorService:
         if len(visible_indices) == 1:
             return loc.nth(visible_indices[0])
         if len(visible_indices) > 1:
+            action = str((step or {}).get("action") or "")
+            if action in _VISIBILITY_ACTIONS:
+                return loc.nth(visible_indices[0])
+            wanted = str((step or {}).get("value") or "")
+            if action in _SELECT_ACTIONS and wanted:
+                offering = [i for i in visible_indices if cls._has_option(loc.nth(i), wanted)]
+                if len(offering) == 1:
+                    return loc.nth(offering[0])
             raise BlockedTestError(
-                f"Ambiguous locator '{desc}' matched {len(visible_indices)} distinct visible elements (strict mode check)."
+                f"The page shows {len(visible_indices)} items that match '{desc}', so it is not clear which one "
+                "to use. Nothing was clicked or filled in for this step. (Ambiguous locator)"
             )
         return loc.first
 
@@ -654,21 +749,21 @@ class LocatorService:
 
         loc, desc = cls.build_locator_from_spec(root, step)
         if loc is not None and loc.count() > 0:
-            return cls._select_unique_match(loc, desc), desc
+            return cls._select_unique_match(loc, desc, step), desc
 
         for alt in step.get("alternative_selectors") or []:
             if not alt:
                 continue
             alt_loc = root.locator(str(alt))
             if alt_loc.count() > 0:
-                return cls._select_unique_match(alt_loc, str(alt)), str(alt)
+                return cls._select_unique_match(alt_loc, str(alt), step), str(alt)
 
         for frame in page.frames:
             if frame == page.main_frame:
                 continue
             f_loc, f_desc = cls.build_locator_from_spec(frame, step)
             if f_loc is not None and f_loc.count() > 0:
-                return cls._select_unique_match(f_loc, f_desc), f"{f_desc} (iframe)"
+                return cls._select_unique_match(f_loc, f_desc, step), f"{f_desc} (iframe)"
 
         if step.get("allow_self_heal", True) and desc:
             healed = cls.attempt_self_heal(page, step, desc, ctx)
@@ -798,6 +893,12 @@ class LocatorService:
 
         cls.check_viewport_hidden_mobile(page, locator, desc)
 
+        if str(step.get("action")) in _STYLED_ACTIONS and is_styled(locator):
+            if require_enabled and not locator.is_enabled():
+                ctx["element_diagnostics"] = {"selector": desc, "state": "disabled"}
+                raise BlockedTestError(f"Element '{desc}' is visible but disabled.")
+            return locator
+
         if require_visible:
             try:
                 locator.wait_for(state="visible", timeout=elem_timeout)
@@ -831,6 +932,13 @@ class LocatorService:
 
             diag = cls.inspect_element_diagnostics(locator, desc)
             cov = diag.get("covering_element")
+            # A pop-up that the test opened itself is part of the test; any other one is only in the way.
+            if cov and not ctx.get("own_dialog"):
+                closed = close_pop_up(page, locator)
+                if closed:
+                    _note(ctx, f"A pop-up was in the way. The tool closed it with “{closed}”.")
+                    diag = cls.inspect_element_diagnostics(locator, desc)
+                    cov = diag.get("covering_element")
             if cov:
                 diag["state"] = "covered"
                 ctx["element_diagnostics"] = diag
@@ -860,27 +968,113 @@ class ActionExecutor:
 
     @classmethod
     def navigate(cls, page: Page, step: dict[str, Any], ctx: dict[str, Any]) -> None:
-        target = urljoin(ctx["base_url"].rstrip("/") + "/", (step.get("url") or "/").lstrip("/"))
-        NavigationService.navigate(
-            page,
-            target,
-            ctx,
-            wait_until=str(step.get("wait_until") or "domcontentloaded"),
-            ready_selector=step.get("ready_selector"),
-            ready_check=step.get("ready_check"),
-            retry_log=ctx.get("retry_log"),
-        )
+        route = step.get("url")
+        if not route:
+            raise BrowserScenarioError("Step 'navigate' has no route to open.")
+        target = resolve_route(ctx["base_url"], str(route))
+        ctx["own_dialog"] = False
+
+        def open_target() -> None:
+            NavigationService.navigate(
+                page,
+                target,
+                ctx,
+                wait_until=str(step.get("wait_until") or "domcontentloaded"),
+                ready_selector=step.get("ready_selector"),
+                ready_check=step.get("ready_check"),
+                retry_log=ctx.get("retry_log"),
+            )
+
+        if ctx.get("remember"):  # the saved values may come in a moment later, and they must be read correctly
+            run_and_wait_for_server(page, open_target)
+        else:
+            open_target()
+        cls.verify_landing(page, target, ctx)
+
+    @staticmethod
+    def verify_landing(page: Page, requested_url: str, ctx: dict[str, Any]) -> None:
+        """A request for another page that ends on the homepage did not open the intended route."""
+        if (
+            not ctx.get("expects_homepage")
+            and not is_site_root(ctx["base_url"], requested_url)
+            and is_site_root(ctx["base_url"], page.url)
+        ):
+            raise BlockedTestError(
+                f"Navigation to '{requested_url}' was redirected to the homepage; the intended route did not open."
+            )
 
     @classmethod
     def click(cls, page: Page, step: dict[str, Any], ctx: dict[str, Any]) -> None:
         timeout = cls._timeout(step, ctx, "action_timeout_ms", settings.ACTION_TIMEOUT_MS)
+        locator = cls._element_to_click(page, step, ctx)
+        ctx["may_be_saved"] = bool(ctx.get("fields"))
+        before, dialogs = visible_messages(page), dialogs_open(page)
+        # Going on at once can leave the page before the website has saved anything.
+        run_and_wait_for_server(page, lambda: locator.click(timeout=timeout))
+        ctx["page_messages"] = [m for m in visible_messages(page) if m not in before]
+        still_open = dialogs_open(page)
+        ctx["own_dialog"] = still_open > dialogs or bool(ctx.get("own_dialog") and still_open)
+
+    @staticmethod
+    def _element_to_click(page: Page, step: dict[str, Any], ctx: dict[str, Any]) -> Locator:
+        """The element that the approved step means, see click_choice."""
+        root = ctx.get("active_frame") or page
+        may_search = step.get("allow_self_heal", True)
+        try:
+            found = LocatorService.prepare_actionable_locator(page, step, ctx, require_enabled=True)
+        except BlockedTestError:
+            # Not there, hidden, greyed out or several of them: is there one that has the wanted name?
+            other = find_by_name(root, wanted_name(step)) if may_search else None
+            if other is None or (ctx.get("element_diagnostics") or {}).get("state") in ("disabled", "covered"):
+                raise
+            ctx.pop("element_diagnostics", None)
+            _note(ctx, f"The saved place of the {wanted_name(step)} did not work any more, so the tool used “{other[1]}”.")
+            return other[0]
+        try:
+            chosen, note = choose(root, step, found)
+        except RiskyClickError as exc:
+            raise BlockedTestError(str(exc)) from exc
+        if note:
+            _note(ctx, note)
+        return chosen
+
+    @classmethod
+    def _change(cls, locator: Locator, step: dict[str, Any], ctx: dict[str, Any], act: Callable[[], Any]) -> None:
+        """Change a field. One that a later step checks or puts back is remembered, see setting_fields."""
+        key = str(step.get("selector") or "")
+        if key not in (ctx.get("remember") or ()):
+            act()
+            return
+        before = field_state(locator)
+        act()
+        fields = ctx.setdefault("fields", {})
+        fields.setdefault(key, {"original": before})["now"] = field_state(locator)
+
+    @classmethod
+    def toggle(cls, page: Page, step: dict[str, Any], ctx: dict[str, Any]) -> None:
+        """Change a checkbox or a choice to what it is not at the moment, so that saving it proves something."""
+        timeout = cls._timeout(step, ctx, "action_timeout_ms", settings.ACTION_TIMEOUT_MS)
         locator = LocatorService.prepare_actionable_locator(page, step, ctx, require_enabled=True)
-        locator.click(timeout=timeout)
+        wanted = opposite_state(locator)
+        if wanted is None:
+            raise BrowserScenarioError("Step 'toggle' needs a checkbox or a group of options.")
+        cls._change(locator, step, ctx, lambda: set_state(locator, wanted, timeout))
+
+    @classmethod
+    def restore_value(cls, page: Page, step: dict[str, Any], ctx: dict[str, Any]) -> None:
+        """Put back the value that the field had before the test."""
+        field = (ctx.get("fields") or {}).get(str(step.get("selector") or ""))
+        if field is None:
+            raise BrowserScenarioError("Step 'restore_value' names a field that the test did not change before.")
+        timeout = cls._timeout(step, ctx, "action_timeout_ms", settings.ACTION_TIMEOUT_MS)
+        locator = LocatorService.prepare_actionable_locator(page, step, ctx, require_enabled=True)
+        set_state(locator, field["original"], timeout)
+        field["now"] = field["original"]
 
     @classmethod
     def double_click(cls, page: Page, step: dict[str, Any], ctx: dict[str, Any]) -> None:
         timeout = cls._timeout(step, ctx, "action_timeout_ms", settings.ACTION_TIMEOUT_MS)
-        locator = LocatorService.prepare_actionable_locator(page, step, ctx, require_enabled=True)
+        locator = cls._element_to_click(page, step, ctx)
         locator.dblclick(timeout=timeout)
 
     @classmethod
@@ -888,38 +1082,38 @@ class ActionExecutor:
         timeout = cls._timeout(step, ctx, "action_timeout_ms", settings.ACTION_TIMEOUT_MS)
         val = cls.resolve_step_value(step.get("value"), ctx["secret_map"])
         locator = LocatorService.prepare_actionable_locator(page, step, ctx, require_enabled=True)
-        locator.fill(val, timeout=timeout)
+        cls._change(locator, step, ctx, lambda: locator.fill(val, timeout=timeout))
 
     @classmethod
     def type_text(cls, page: Page, step: dict[str, Any], ctx: dict[str, Any]) -> None:
         timeout = cls._timeout(step, ctx, "action_timeout_ms", settings.ACTION_TIMEOUT_MS)
         val = cls.resolve_step_value(step.get("value"), ctx["secret_map"])
         locator = LocatorService.prepare_actionable_locator(page, step, ctx, require_enabled=True)
-        locator.type(val, timeout=timeout)
+        cls._change(locator, step, ctx, lambda: locator.type(val, timeout=timeout))
 
     @classmethod
     def clear(cls, page: Page, step: dict[str, Any], ctx: dict[str, Any]) -> None:
         timeout = cls._timeout(step, ctx, "action_timeout_ms", settings.ACTION_TIMEOUT_MS)
         locator = LocatorService.prepare_actionable_locator(page, step, ctx, require_enabled=True)
-        locator.clear(timeout=timeout)
+        cls._change(locator, step, ctx, lambda: locator.clear(timeout=timeout))
 
     @classmethod
     def select(cls, page: Page, step: dict[str, Any], ctx: dict[str, Any]) -> None:
         timeout = cls._timeout(step, ctx, "action_timeout_ms", settings.ACTION_TIMEOUT_MS)
         locator = LocatorService.prepare_actionable_locator(page, step, ctx, require_enabled=True)
-        locator.select_option(step.get("value") or "", timeout=timeout)
+        cls._change(locator, step, ctx, lambda: choose_option(ctx.get("active_frame") or page, locator, step.get("value") or "", timeout))
 
     @classmethod
     def check(cls, page: Page, step: dict[str, Any], ctx: dict[str, Any]) -> None:
         timeout = cls._timeout(step, ctx, "action_timeout_ms", settings.ACTION_TIMEOUT_MS)
         locator = LocatorService.prepare_actionable_locator(page, step, ctx, require_enabled=True)
-        locator.check(timeout=timeout)
+        cls._change(locator, step, ctx, lambda: set_ticked(locator, True, timeout))
 
     @classmethod
     def uncheck(cls, page: Page, step: dict[str, Any], ctx: dict[str, Any]) -> None:
         timeout = cls._timeout(step, ctx, "action_timeout_ms", settings.ACTION_TIMEOUT_MS)
         locator = LocatorService.prepare_actionable_locator(page, step, ctx, require_enabled=True)
-        locator.uncheck(timeout=timeout)
+        cls._change(locator, step, ctx, lambda: set_ticked(locator, False, timeout))
 
     @classmethod
     def hover(cls, page: Page, step: dict[str, Any], ctx: dict[str, Any]) -> None:
@@ -937,7 +1131,11 @@ class ActionExecutor:
     def press(cls, page: Page, step: dict[str, Any], ctx: dict[str, Any]) -> None:
         timeout = cls._timeout(step, ctx, "action_timeout_ms", settings.ACTION_TIMEOUT_MS)
         locator = LocatorService.prepare_actionable_locator(page, step, ctx, require_enabled=True)
-        locator.press(step.get("value") or "Enter", timeout=timeout)
+        key = step.get("value") or "Enter"
+        if str(key).endswith("Enter"):
+            run_and_wait_for_server(page, lambda: locator.press(key, timeout=timeout))
+        else:
+            locator.press(key, timeout=timeout)
 
     @classmethod
     def scroll(cls, page: Page, step: dict[str, Any], ctx: dict[str, Any]) -> None:
@@ -1057,6 +1255,9 @@ class ActionExecutor:
             raise AssertionError(f"Horizontal overflow detected at viewport {w}x{h}.")
 
 
+_PATIENCE_MS = 5000  # how long a check waits for the page to catch up
+
+
 class AssertionEngine:
     """Executes deterministic Playwright UI assertions with bounded assertion timeouts."""
 
@@ -1085,17 +1286,66 @@ class AssertionEngine:
         )
         expected = step.get("expected_text") or step.get("value") or ""
         locator = LocatorService.prepare_actionable_locator(page, step, ctx, require_enabled=False)
-        actual = locator.inner_text(timeout=assert_timeout)
-        if expected not in actual:
-            raise AssertionError(f"Expected text '{expected}' not found in '{actual}'.")
+        deadline = time.monotonic() + min(assert_timeout, _PATIENCE_MS) / 1000
+        while True:  # a list of results comes in a moment after the typing
+            actual = locator.inner_text(timeout=assert_timeout)
+            found = expected in actual or AssertionEngine._is_in_a_field(locator, step, expected, ctx)
+            if found or time.monotonic() > deadline:
+                break
+            page.wait_for_timeout(250)
+        if not found:
+            shown = " ".join(actual.split())
+            raise AssertionError(
+                f"Expected text '{expected}' not found in '{shown[:200]}{'...' if len(shown) > 200 else ''}'."
+            )
+
+    @staticmethod
+    def _is_in_a_field(locator: Locator, step: dict[str, Any], expected: str, ctx: dict[str, Any]) -> bool:
+        """Whether a text that was typed and not yet sent is shown inside a visible field.
+
+        After a click the text must appear on the page itself, for example in a list of results. The same holds
+        for search fields, which show their results without a click.
+        """
+        if expected not in (ctx.get("typed_only") or []):
+            return False
+        try:
+            return bool(
+                locator.evaluate(
+                    """(el, wanted) => [el, ...el.querySelectorAll('input, textarea')].some((f) =>
+                        ['INPUT', 'TEXTAREA'].includes(f.tagName) && !['password', 'hidden'].includes(f.type)
+                        && f.getClientRects().length > 0 && f.value.includes(wanted))""",
+                    expected,
+                )
+            )
+        except Exception:
+            return False
 
     @staticmethod
     def assert_url(page: Page, step: dict[str, Any], ctx: dict[str, Any]) -> None:
         expected = step.get("expected_pattern") or step.get("url") or ""
         nav_timeout = int(ctx.get("navigation_timeout_ms") or settings.NAVIGATION_TIMEOUT_MS)
         page.wait_for_load_state("domcontentloaded", timeout=nav_timeout)
+        deadline = time.monotonic() + min(int(ctx.get("assertion_timeout_ms") or _PATIENCE_MS), _PATIENCE_MS) / 1000
+        while expected not in page.url and time.monotonic() < deadline:
+            page.wait_for_timeout(100)
         if expected not in page.url:
             raise AssertionError(f"Expected URL pattern '{expected}', got '{page.url}'.")
+
+    @staticmethod
+    def assert_route(page: Page, step: dict[str, Any], ctx: dict[str, Any]) -> None:
+        """The page's own path must be the expected route; a substring match would accept '/' anywhere."""
+        expected = step["expected_pattern"]
+        deadline = time.monotonic() + int(ctx.get("assertion_timeout_ms") or settings.ASSERTION_TIMEOUT_MS) / 1000
+        while not route_matches(ctx["base_url"], expected, page.url):
+            if time.monotonic() > deadline:
+                raise AssertionError(f"Expected to end on '{expected}', got '{page.url}'.")
+            page.wait_for_timeout(100)
+
+    @staticmethod
+    def assert_page_status(page: Page, step: dict[str, Any], ctx: dict[str, Any]) -> None:
+        expected, actual = step["expected_statuses"], ctx.get("last_navigation_status")
+        if actual not in expected:
+            raise AssertionError(f"Expected the page to return HTTP {expected}, got {actual}.")
 
     @staticmethod
     def assert_title(page: Page, step: dict[str, Any], ctx: dict[str, Any]) -> None:
@@ -1121,6 +1371,31 @@ class AssertionEngine:
         locator = LocatorService.prepare_actionable_locator(page, step, ctx, require_enabled=False)
         if not locator.is_checked():
             raise AssertionError(f"Expected checkbox/radio '{step.get('selector') or step.get('label')}' to be checked.")
+
+    @staticmethod
+    def assert_value(page: Page, step: dict[str, Any], ctx: dict[str, Any]) -> None:
+        """The field has the value that the test gave it last, also after the page was opened again."""
+        field = (ctx.get("fields") or {}).get(str(step.get("selector") or ""))
+        if field is None:
+            raise BrowserScenarioError("Step 'assert_value' names a field that the test did not change before.")
+        timeout = int(ctx.get("assertion_timeout_ms") or settings.ASSERTION_TIMEOUT_MS)
+        deadline = time.monotonic() + min(timeout, 8000) / 1000
+        while True:  # many pages fill in the saved values a moment after they open
+            locator = LocatorService.prepare_actionable_locator(
+                page, step, ctx, require_enabled=False, require_visible=False
+            )
+            actual = field_state(locator)
+            if same_state(actual, field["now"]):
+                return
+            if time.monotonic() > deadline:
+                break
+            page.wait_for_timeout(250)
+        name = step.get("target_description") or step.get("selector")
+        secrets = set((ctx.get("secret_map") or {}).values())
+        wanted, shown = (
+            "a hidden value" if value in secrets else state_in_words(locator, value) for value in (field["now"], actual)
+        )
+        raise AssertionError(f"Expected '{name}' to be {wanted}, but it is {shown}.")
 
     @staticmethod
     def assert_attribute(page: Page, step: dict[str, Any], ctx: dict[str, Any]) -> None:
@@ -1167,7 +1442,8 @@ class AssertionEngine:
             if isinstance(e, str) or (isinstance(e, dict) and e.get("relevance") == "blocking_app_error")
         ]
         if checks.get("fail_on_console_error", True) and blocking_console:
-            raise AssertionError(f"Console errors detected: {blocking_console}")
+            texts = [str(e.get("message") if isinstance(e, dict) else e) for e in blocking_console]
+            raise AssertionError(f"Console errors detected: {_short_list(texts)}")
 
         relevant_5xx = [
             e
@@ -1176,7 +1452,8 @@ class AssertionEngine:
             and e.get("relevance", "relevant_http_error") == "relevant_http_error"
         ]
         if checks.get("fail_on_network_5xx", True) and relevant_5xx:
-            raise AssertionError(f"Server 5xx network errors detected: {relevant_5xx}")
+            texts = [f"{e.get('url') or 'unknown address'} answered {e.get('status')}" for e in relevant_5xx]
+            raise AssertionError(f"Server 5xx network errors detected: {_short_list(texts)}")
 
 
 class ExecutionRecoveryService:

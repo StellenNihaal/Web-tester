@@ -265,24 +265,24 @@ describe('Test Execution Reports UI', () => {
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: /Execution Report #701/i })).toBeTruthy();
       expect(screen.getByText(/Pass rate: 50%/i)).toBeTruthy();
-      expect(screen.getByRole('img', { name: 'Test result distribution chart' })).toBeTruthy();
+      expect(screen.getByRole('img', { name: 'Test distribution donut chart' })).toBeTruthy();
     });
 
     // Test Results tab & detail view
-    fireEvent.click(screen.getByRole('button', { name: /Test Results \(2\)/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Test Cases \(2\)/i }));
     await waitFor(() => {
       expect(screen.getByText('Home page loads')).toBeTruthy();
     });
     fireEvent.click(screen.getAllByRole('button', { name: 'Details' })[0]);
-    expect(screen.getByText('Result Details — Home page loads')).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: /Home page loads/ })).toBeTruthy();
 
     // Bugs & Failures tab
-    fireEvent.click(screen.getByRole('button', { name: /Bugs & Failures/i }));
-    expect(screen.getByText('[console_error] Checkout form submit')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Failure Analysis/i }));
+    expect(screen.getByText('Checkout form submit')).toBeTruthy();
     expect(screen.getByText('Payment gateway check')).toBeTruthy();
 
     // Evidence tab (video, screenshot preview modal, trace download)
-    fireEvent.click(screen.getByRole('button', { name: 'Evidence' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Evidence \(/ }));
     await waitFor(() => {
       expect(document.querySelector('video')).toBeTruthy();
       expect(screen.getByText('run_701_result_901_final.png')).toBeTruthy();

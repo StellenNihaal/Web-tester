@@ -16,7 +16,7 @@ This document summarizes the React/TypeScript/Vite implementation of the **Test 
   - Uses `fetchAuthorizedBlob` for authorized PDF/CSV export downloads and protected evidence media (`video/webm`, `image/png`, Playwright `trace.zip`).
 
 ### B. Reports Listing Page (`frontend/dashboard/src/pages/ExecutionReportsPage.tsx`)
-- Route: `/execution-reports` (linked in `Sidebar.tsx` as **Execution Reports**).
+- Route: `/frontend-testing/reports` and `/backend-testing/reports` (step 5, **Reports**, of each testing module). `/execution-reports` redirects to the frontend one.
 - Displays execution reports across all accessible projects or a single selected project.
 - Columns: Report ID, Project, Website URL, Type (`frontend` / `backend` / `combined`), Execution Date, Total, Passed, Failed, Overall Status, and **View Report** action.
 - Filters & Controls: Search (ID / project / URL), Project filter, Execution Type filter, Status filter, Date Range (`From` / `To`), Refresh, Summary StatCards, and pagination (10 items/page).

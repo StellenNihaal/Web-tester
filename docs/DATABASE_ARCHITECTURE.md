@@ -30,3 +30,4 @@ erDiagram
 - `test_runs` & `test_results` (`execution.py`) — stores `console_errors`, `network_errors`, `redacted_request`, `response_snapshot`
 - `evidence_artifacts` (`reporting.py`), `bug_reports` (`reporting.py`), `audit_logs` (`reporting.py`)
 - `background_jobs` (`job.py`) — `status`, `progress_percent`, `current_step`, `idempotency_key`, `result_reference`
+- `seo_reports` (`seo.py`) — `score`, problem counts, `results` of one SEO check of a crawl batch

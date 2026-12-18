@@ -27,6 +27,14 @@ export class ApiClientError extends Error {
   }
 }
 
+/** Which field was refused and why, e.g. "focus: String should have at most 255 characters". */
+function validationReason(details: unknown): string {
+  const first = Array.isArray(details) ? details[0] : null;
+  if (!first?.msg) return '';
+  const field = Array.isArray(first.loc) ? first.loc.filter((part: unknown) => part !== 'body').join('.') : '';
+  return field ? `${field}: ${first.msg}` : String(first.msg);
+}
+
 export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   const url =
@@ -34,13 +42,9 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
       ? normalizedPath
       : `/api${normalizedPath}`;
 
-  const storedEmail = getStoredUserEmail();
   const mergedHeaders: Record<string, string> = {
     'Content-Type': 'application/json',
   };
-  if (storedEmail) {
-    mergedHeaders['X-User-Email'] = storedEmail;
-  }
   if (init?.headers) {
     const incoming = init.headers as Record<string, string>;
     Object.assign(mergedHeaders, incoming);
@@ -60,7 +64,10 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
   const payload = contentType.includes('application/json') ? await response.json() : null;
 
   if (!response.ok) {
+    const reason =
+      payload?.error?.code === 'VALIDATION_ERROR' ? validationReason(payload.error.details) : '';
     const msg =
+      (reason && `${payload.error.message} (${reason})`) ||
       payload?.error?.message ||
       payload?.detail ||
       `Request failed with status ${response.status}`;

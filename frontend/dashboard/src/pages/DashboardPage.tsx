@@ -1,25 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import {
-  Bug,
-  CheckCircle2,
-  Clock,
-  FolderKanban,
-  Globe,
-  ListChecks,
-  Play,
-  Plus,
-  RefreshCw,
-  Server,
-  XCircle,
-} from 'lucide-react';
+import { ArrowRight, Globe, Plus, RefreshCw, Server } from 'lucide-react';
 import {
   fetchDashboardMetrics,
   type DashboardMetrics,
-  type ProjectSummary,
   type TestRunSummary,
 } from '../api/dashboard';
+import { formatDateTime } from '../components/dateTime';
 import { PageHeader } from '../components/layout/PageHeader';
+import { runBatchLabel, statusLabel } from '../components/testing/grouping';
+import { testingPath } from '../components/testing/testingPaths';
 import {
   Badge,
   Button,
@@ -29,7 +19,9 @@ import {
   DataTable,
   EmptyState,
   LoadingState,
-  StatCard,
+  Notice,
+  ResultBar,
+  StatStrip,
   type TableColumn,
 } from '../components/ui';
 
@@ -49,7 +41,7 @@ function DistributionBar({
 
   return (
     <div className="space-y-3">
-      <div className="flex h-3 w-full overflow-hidden rounded-full bg-slate-100">
+      <div className="flex h-2.5 w-full gap-px overflow-hidden rounded-full bg-slate-100">
         {segments.map((seg) => {
           const pct = (seg.value / total) * 100;
           if (pct <= 0) return null;
@@ -63,7 +55,7 @@ function DistributionBar({
           );
         })}
       </div>
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      <div className="flex flex-wrap gap-x-5 gap-y-1.5">
         {segments.map((seg) => (
           <div key={seg.label} className="flex items-center gap-2 text-xs text-slate-600">
             <span className={`h-2.5 w-2.5 rounded-full ${seg.colorClass}`} />
@@ -112,17 +104,35 @@ export function DashboardPage({
     {
       key: 'id',
       header: 'Run',
-      render: (r) => <span className="font-medium text-slate-900">#{r.id}</span>,
+      render: (r) => (
+        <div>
+          <button
+            type="button"
+            aria-label={`Open run ${r.id}`}
+            onClick={() =>
+              navigate(testingPath(r.module_type, 'execution', { projectId: r.project_id, id: r.id }))
+            }
+            className="text-left font-medium text-slate-900 hover:text-blue-700 hover:underline"
+          >
+            {r.project_name ?? `Project #${r.project_id}`}
+          </button>
+          <div className="whitespace-nowrap text-xs text-slate-500">
+            {runBatchLabel(r)} · <span>#{r.id}</span>
+          </div>
+        </div>
+      ),
     },
     {
-      key: 'project',
-      header: 'Project',
-      render: (r) => r.project_name ?? `Project #${r.project_id}`,
-    },
-    {
-      key: 'module',
-      header: 'Module',
-      render: (r) => <Badge tone={r.module_type === 'frontend' ? 'blue' : 'neutral'}>{r.module_type}</Badge>,
+      key: 'results',
+      header: 'Result',
+      render: (r) => (
+        <ResultBar
+          passed={r.passed_tests}
+          failed={r.failed_tests}
+          blocked={r.error_tests}
+          total={r.total_tests}
+        />
+      ),
     },
     {
       key: 'status',
@@ -139,71 +149,34 @@ export function DashboardPage({
                   : 'amber'
           }
         >
-          {r.status}
+          {r.status === 'queued' ? 'Waiting' : statusLabel(r.status)}
         </Badge>
       ),
     },
     {
-      key: 'results',
-      header: 'Pass / Fail',
-      render: (r) => (
-        <span className="text-xs font-medium">
-          <span className="text-emerald-700">{r.passed_tests} passed</span>
-          {' / '}
-          <span className="text-red-700">{r.failed_tests + r.error_tests} failed</span>
-        </span>
-      ),
-    },
-    {
       key: 'created_at',
-      header: 'Created',
+      header: 'Started',
       render: (r) => (
-        <span className="text-xs text-slate-500">
-          {new Date(r.created_at).toLocaleString()}
-        </span>
+        <span className="whitespace-nowrap text-xs text-slate-500">{formatDateTime(r.created_at)}</span>
       ),
     },
   ];
 
-  const projectColumns: TableColumn<ProjectSummary>[] = [
-    {
-      key: 'name',
-      header: 'Project',
-      render: (p) => (
-        <div>
-          <div className="font-medium text-slate-900">{p.name}</div>
-          <div className="text-xs text-slate-500">{p.base_url}</div>
-        </div>
-      ),
-    },
-    {
-      key: 'environment',
-      header: 'Environment',
-      render: (p) => <Badge tone="neutral">{p.environment_type}</Badge>,
-    },
-    {
-      key: 'updated_at',
-      header: 'Last Activity',
-      render: (p) => (
-        <span className="text-xs text-slate-500">
-          {new Date(p.updated_at).toLocaleString()}
-        </span>
-      ),
-    },
-  ];
+  const finished = metrics ? metrics.passedTests + metrics.failedTests + metrics.errorTests : 0;
+  const passRate = metrics && finished > 0 ? Math.round((metrics.passedTests / finished) * 100) : null;
 
   return (
     <>
       <PageHeader
         title="Dashboard"
-        description="Live overview of discovered assets, test case approvals, and Playwright execution results."
+        description="How your websites are doing, and where to continue."
         actions={
           <>
             <Button
               variant="primary"
               size="sm"
               icon={<Plus className="h-3.5 w-3.5" />}
-              onClick={() => navigate('/projects')}
+              onClick={() => navigate('/projects', { state: { create: true } })}
             >
               New Project
             </Button>
@@ -224,14 +197,6 @@ export function DashboardPage({
               Backend Testing
             </Button>
             <Button
-              variant="secondary"
-              size="sm"
-              icon={<Bug className="h-3.5 w-3.5" />}
-              onClick={() => navigate('/reports')}
-            >
-              Bug Reports
-            </Button>
-            <Button
               variant="ghost"
               size="sm"
               loading={loading}
@@ -245,145 +210,133 @@ export function DashboardPage({
       />
 
       {error && (
-        <div
-          role="alert"
-          className="mb-6 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
-        >
-          <strong className="font-semibold">Error:</strong> {error}
-        </div>
+        <Notice tone="error" className="mb-5">
+          {error}
+        </Notice>
       )}
 
       {loading && !metrics ? (
         <LoadingState
-          title="Loading dashboard metrics"
-          description="Aggregating projects, discovered routes, endpoints, test cases, and runs..."
+          title="Loading the dashboard"
+          description="Counting projects, pages, tests and results..."
         />
       ) : metrics ? (
-        <div className="space-y-6">
-          {/* 8 Statistics Cards */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <StatCard
-              label="Total Projects"
-              value={metrics.totalProjects}
-              icon={<FolderKanban className="h-4 w-4" />}
-            />
-            <StatCard
-              label="Discovered Pages"
-              value={metrics.discoveredPages}
-              icon={<Globe className="h-4 w-4" />}
-            />
-            <StatCard
-              label="Discovered Endpoints"
-              value={metrics.discoveredEndpoints}
-              icon={<Server className="h-4 w-4" />}
-            />
-            <StatCard
-              label="Generated Test Cases"
-              value={metrics.generatedTestCases}
-              icon={<ListChecks className="h-4 w-4" />}
-            />
-            <StatCard
-              label="Pending Approvals"
-              value={metrics.pendingApprovals}
-              hint={metrics.invalidatedTestCases > 0 ? `${metrics.invalidatedTestCases} invalidated` : undefined}
-              icon={<Clock className="h-4 w-4" />}
-            />
-            <StatCard
-              label="Total Executions"
-              value={metrics.totalExecutions}
-              icon={<Play className="h-4 w-4" />}
-            />
-            <StatCard
-              label="Passed Tests"
-              value={metrics.passedTests}
-              icon={<CheckCircle2 className="h-4 w-4" />}
-            />
-            <StatCard
-              label="Failed Tests"
-              value={metrics.failedTests + metrics.errorTests}
-              hint={metrics.errorTests > 0 ? `${metrics.errorTests} execution errors` : undefined}
-              icon={<XCircle className="h-4 w-4" />}
-            />
-          </div>
-
-          {/* Charts */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
             <Card>
               <CardHeader
-                title="Test Case Approval Distribution"
-                description="Breakdown of generated test cases by review status."
+                title="Test results"
+                description={`All ${finished} test results of ${metrics.totalExecutions} run(s) so far.`}
               />
-              <CardBody>
-                <DistributionBar
-                  segments={[
-                    { label: 'Approved', value: metrics.approvedTestCases, colorClass: 'bg-emerald-500' },
-                    { label: 'Pending', value: metrics.pendingApprovals, colorClass: 'bg-amber-400' },
-                    { label: 'Invalidated', value: metrics.invalidatedTestCases, colorClass: 'bg-blue-500' },
-                    { label: 'Rejected', value: metrics.rejectedTestCases, colorClass: 'bg-slate-400' },
-                  ]}
-                />
+              <CardBody className="flex flex-wrap items-center gap-x-8 gap-y-4">
+                <div>
+                  <p className="text-4xl font-semibold tabular-nums text-slate-900">
+                    {passRate === null ? '—' : `${passRate}%`}
+                  </p>
+                  <p className="text-xs text-slate-500">passed</p>
+                </div>
+                <div className="min-w-60 flex-1">
+                  <DistributionBar
+                    segments={[
+                      { label: 'Passed', value: metrics.passedTests, colorClass: 'bg-emerald-500' },
+                      { label: 'Failed', value: metrics.failedTests, colorClass: 'bg-red-500' },
+                      { label: 'Blocked', value: metrics.errorTests, colorClass: 'bg-amber-400' },
+                    ]}
+                  />
+                </div>
               </CardBody>
             </Card>
 
             <Card>
-              <CardHeader
-                title="Test Execution Outcomes"
-                description="Aggregated pass, fail, and error counts across all runs."
-              />
-              <CardBody>
-                <DistributionBar
-                  segments={[
-                    { label: 'Passed', value: metrics.passedTests, colorClass: 'bg-emerald-500' },
-                    { label: 'Failed', value: metrics.failedTests, colorClass: 'bg-red-500' },
-                    { label: 'Errors', value: metrics.errorTests, colorClass: 'bg-amber-500' },
-                  ]}
-                />
+              <CardHeader title="Test cases" description="New tests have not been executed yet." />
+              <CardBody className="flex flex-wrap items-center gap-x-8 gap-y-4">
+                <div>
+                  <p className="text-4xl font-semibold tabular-nums text-slate-900">
+                    {metrics.generatedTestCases}
+                  </p>
+                  <p className="text-xs text-slate-500">tests</p>
+                </div>
+                <div className="min-w-60 flex-1">
+                  <DistributionBar
+                    segments={[
+                      { label: 'Ready', value: metrics.approvedTestCases, colorClass: 'bg-blue-600' },
+                      { label: 'New', value: metrics.pendingApprovals, colorClass: 'bg-sky-300' },
+                      { label: 'Changed', value: metrics.invalidatedTestCases, colorClass: 'bg-violet-400' },
+                      { label: 'Rejected', value: metrics.rejectedTestCases, colorClass: 'bg-slate-400' },
+                    ]}
+                  />
+                </div>
               </CardBody>
             </Card>
           </div>
 
-          {/* Tables */}
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-            <Card>
-              <CardHeader
-                title="Recent Test Executions"
-                description="Latest frontend and backend Playwright runs."
-                action={
-                  <Button variant="ghost" size="sm" onClick={() => navigate('/executions')}>
-                    View all
-                  </Button>
-                }
+          <StatStrip
+            items={[
+              { label: 'Projects', value: metrics.totalProjects },
+              { label: 'Website pages found', value: metrics.discoveredPages },
+              { label: 'API endpoints found', value: metrics.discoveredEndpoints },
+              { label: 'Runs', value: metrics.totalExecutions },
+            ]}
+          />
+
+          <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-5">
+            <Card className="xl:col-span-3">
+              <CardHeader title="Recent runs" description="Click a run to see its tests and videos." />
+              <DataTable
+                flush
+                columns={executionColumns}
+                data={metrics.recentExecutions}
+                rowKey={(r) => r.id}
+                emptyTitle="No tests executed yet"
+                emptyDescription="Open Frontend or Backend Testing, tick tests and click Execute."
               />
-              <CardBody className="p-0">
-                <DataTable
-                  columns={executionColumns}
-                  data={metrics.recentExecutions}
-                  rowKey={(r) => r.id}
-                  emptyTitle="No test executions yet"
-                  emptyDescription="Approve test cases and run them from Frontend or Backend Testing."
-                />
-              </CardBody>
             </Card>
 
-            <Card>
+            <Card className="xl:col-span-2">
               <CardHeader
-                title="Recent Project Activity"
-                description="Projects ordered by most recent update."
+                title="Continue testing"
+                description="Projects changed most recently."
                 action={
                   <Button variant="ghost" size="sm" onClick={() => navigate('/projects')}>
-                    Manage
+                    All projects
                   </Button>
                 }
               />
-              <CardBody className="p-0">
-                <DataTable
-                  columns={projectColumns}
-                  data={metrics.recentProjects}
-                  rowKey={(p) => p.id}
-                  emptyTitle="No projects created yet"
-                  emptyDescription="Create your first project to start website and API discovery."
+              {metrics.recentProjects.length === 0 ? (
+                <EmptyState
+                  flush
+                  title="No projects created yet"
+                  description="Create your first project, then crawl its website."
                 />
-              </CardBody>
+              ) : (
+                <ul className="divide-y divide-slate-100">
+                  {metrics.recentProjects.map((p) => (
+                    <li key={p.id} className="flex items-center justify-between gap-3 px-5 py-3">
+                      <div className="min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/projects/${p.id}`)}
+                          className="block max-w-full truncate text-left text-sm font-medium text-slate-900 hover:text-blue-700 hover:underline"
+                        >
+                          {p.name}
+                        </button>
+                        <p className="truncate text-xs text-slate-500">
+                          {statusLabel(p.environment_type)} · {p.base_url}
+                        </p>
+                      </div>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        aria-label={`Test ${p.name}`}
+                        icon={<ArrowRight className="h-3.5 w-3.5" />}
+                        onClick={() => navigate(testingPath('frontend', 'test-cases', { projectId: p.id }))}
+                      >
+                        Test
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </Card>
           </div>
         </div>

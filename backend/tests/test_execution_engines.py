@@ -265,7 +265,7 @@ def test_frontend_and_backend_execution_engines(
         by_case = {r["test_case_id"]: r for r in fe_results}
         assert by_case[fe_pass_id]["status"] == "passed"
         assert by_case[fe_fail_id]["status"] == "failed"
-        assert any("Boom JS Error" in msg for msg in (by_case[fe_fail_id]["console_errors"] or []))
+        assert any(entry["message"] == "Boom JS Error" for entry in (by_case[fe_fail_id]["console_errors"] or []))
 
         # Verify screenshot, trace, and video artifacts exist on disk
         artifact_types = {a["artifact_type"] for a in by_case[fe_fail_id]["artifacts"]}

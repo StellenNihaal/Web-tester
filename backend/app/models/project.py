@@ -28,6 +28,9 @@ class Project(Base, TimestampMixin):
     target_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     verification_token: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
 
+    # Test inbox the crawler may use to create one account on the site; NULL means it never signs up.
+    signup_email: Mapped[Optional[str]] = mapped_column(String(254), nullable=True)
+
     owner = relationship("User", back_populates="projects")
     auth_profiles = relationship(
         "AuthProfile", back_populates="project", cascade="all, delete-orphan"
