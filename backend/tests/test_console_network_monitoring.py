@@ -1150,3 +1150,17 @@ def test_chunk_4_3_end_to_end_playwright_telemetry_and_evidence(
         db.close()
         server.shutdown()
         server.server_close()
+
+
+def test_a_refused_style_file_is_a_note_not_a_failure() -> None:
+    """beta2 sends a web page instead of its CSS: the page may look wrong, the test's checks still count."""
+    from app.automation.playwright_services import AssertionEngine
+
+    style = classify_console_error(
+        "Refused to apply style from 'https://qwaiting.com/app.css' because its MIME type ('text/html') is not "
+        "a supported stylesheet MIME type, and strict MIME checking is enabled.",
+        page_url="https://qwaiting.com/login",
+        allowed_domains=["qwaiting.com"],
+    )
+    assert style["relevance"] == "page_asset_problem"
+    AssertionEngine.verify_post_run_checks({}, [style], [])

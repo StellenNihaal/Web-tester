@@ -56,6 +56,27 @@ def next_step_answers_it(step: dict[str, Any] | None) -> bool:
     return bool(_ANSWERS_ITSELF_RE.search(words))
 
 
+def close_leftover_message(page: Page, ctx: dict[str, Any], step: dict[str, Any] | None) -> bool:
+    """Before the next action: close a message with only an OK button ("Saved Successfully") that came up late
+    and still covers the page. A question is never answered here, and a step that clicks the message itself
+    is left to do it."""
+    if next_step_answers_it(step):
+        return False
+    found = _find(page)
+    if not found or found.get("no") or not found.get("passing"):
+        return False
+    if _QUESTION_RE.search(found.get("text") or ""):
+        return False
+    marker = found["marker"]
+    ctx.setdefault("page_messages", []).append(found["text"])
+    try:
+        page.locator(f'[data-wt-answer="{marker}-yes"]').click(timeout=3000)
+        page.wait_for_timeout(300)
+    except PlaywrightError:
+        return False
+    return True
+
+
 def answer_confirmation(page: Page, ctx: dict[str, Any], *, wait_ms: int = 800) -> str | None:
     """Answer the question or close the message the last change brought up. Returns a note for the report."""
     if next_step_answers_it(ctx.get("next_step")):

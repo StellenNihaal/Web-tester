@@ -39,6 +39,7 @@ from app.automation.playwright_services import (
     LocatorService,
     NavigationService,
 )
+from app.automation.confirm_dialogs import close_leftover_message
 from app.automation.setting_fields import remembered_fields
 from app.automation.step_review import (
     SHORT_TIMEOUT_MS,
@@ -68,6 +69,11 @@ _IMPORTANT_SCREENSHOT_ACTIONS = frozenset(
     {"navigate", "click", "fill", "select", "check", "uncheck", "toggle", "press", "check_responsive"}
 )
 _MAX_STEP_SCREENSHOTS = 12
+# Steps that click or type: a late "Saved!" message still on the page would cover what they act on.
+_ACTS_ON_PAGE = frozenset(
+    {"click", "double_click", "fill", "type", "clear", "toggle", "check", "uncheck", "select", "select_option",
+     "restore_value", "press", "hover", "upload_file"}
+)
 
 # Backward-compatible re-exports for existing callers/tests
 _navigate_with_retries = NavigationService.navigate
@@ -540,6 +546,10 @@ class FrontendExecutor:
     ) -> None:
         """Run one step and look whether it did what it should."""
         action = step.get("action")
+        if action in _ACTS_ON_PAGE and close_leftover_message(page, ctx, step):
+            ctx.setdefault("notes", []).append(
+                f"The website's message “{ctx['page_messages'][-1]}” was still open, so the tool closed it with OK first."
+            )
         before = page_mark(page, ctx) if action in ("click", "double_click") else None
         ExecutionRecoveryService.run_step_with_recovery(page, idx, step, handler, ctx, retry_log, max_retries)
         note = None

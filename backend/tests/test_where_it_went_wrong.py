@@ -99,3 +99,35 @@ def test_a_missing_element_gets_a_red_bar_instead(page) -> None:
     page.set_content("<p>Hello</p>")
     _mark_problem(page, "#gone", "Element 'Save button' was not found.")
     assert page.locator(".__wt_problem").count() == 1
+
+
+LATE_MESSAGE = """
+<button id="next" onclick="this.textContent='clicked'">Next</button>
+<div class="swal2-container" style="position:fixed;inset:0;background:rgba(0,0,0,.4)">
+  <div class="swal2-popup" role="dialog"><h2 class="swal2-title">Saved Successfully</h2>
+  <div class="swal2-html-container">Updated Successfully</div>
+  <button class="swal2-confirm" onclick="document.querySelector('.swal2-container').remove()">OK</button></div>
+</div>
+"""
+
+
+def test_a_late_saved_message_is_closed_before_the_next_click(page) -> None:
+    from app.automation.confirm_dialogs import close_leftover_message
+
+    page.set_content(LATE_MESSAGE)
+    ctx: dict = {}
+    # A step that clicks the OK itself is left to do it.
+    assert close_leftover_message(page, ctx, {"action": "click", "selector": ".swal2-confirm"}) is False
+    assert close_leftover_message(page, ctx, {"action": "click", "selector": "#next"}) is True
+    assert ctx["page_messages"] == ["Saved Successfully Updated Successfully"]
+    page.click("#next", timeout=2000)  # nothing covers it any more
+    assert page.inner_text("#next") == "clicked"
+
+
+def test_a_question_is_never_closed_as_a_leftover(page) -> None:
+    from app.automation.confirm_dialogs import close_leftover_message
+
+    page.set_content(ASKS)
+    page.click("#allow")
+    assert close_leftover_message(page, {}, {"action": "click", "selector": "#next"}) is False
+    assert page.locator(".swal2-popup").count() == 1

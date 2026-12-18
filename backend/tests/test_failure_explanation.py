@@ -66,3 +66,10 @@ def test_secrets_passed_tests_and_backend_tests() -> None:
     assert "Hunter2Secret" not in explain([OPEN, check])
     assert explain([OPEN, SAVE], module="backend") is None
     assert explain_failure(ResultRow(status="passed"), CaseRow(module_type="frontend", structured_definition={})) is None
+
+
+def test_a_passed_test_tells_about_a_style_file_that_did_not_load() -> None:
+    style = {"relevance": "page_asset_problem", "message": "Refused to apply style from 'https://x.test/app.css'"}
+    row = ResultRow(status="passed", response_snapshot={}, console_errors=[style])
+    said = explain_failure(row, CaseRow(module_type="frontend", structured_definition={"steps": []}))
+    assert said.startswith("All checks passed. Note for the developers") and "app.css" in said

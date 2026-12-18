@@ -40,6 +40,10 @@ _BROWSER_NOTICES = (
     "[report only]",
 )
 
+# The browser refused a style file (the server sent a web page instead of CSS). The page may look wrong, but
+# nothing the test does is stopped by it: it is reported to the developers, it does not fail the test.
+_STYLE_FILE_REFUSALS = ("refused to apply style from",)
+
 
 def _utc_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -129,6 +133,8 @@ def classify_console_error(
         relevance = "third_party_noise"
     elif not is_pageerror and any(p in low for p in _BROWSER_NOTICES):
         relevance = "browser_notice"
+    elif not is_pageerror and any(p in low for p in _STYLE_FILE_REFUSALS):
+        relevance = "page_asset_problem"
     else:
         relevance = "blocking_app_error"
 

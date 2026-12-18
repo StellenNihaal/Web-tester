@@ -218,6 +218,17 @@ def _explain_warning(snapshot: dict[str, Any], steps: list[dict[str, Any]]) -> s
     return text + opinion if wrong or opinion else None
 
 
+def _explain_style_problem(console_errors: Any) -> str | None:
+    """A passed test on a page whose style file did not load: worth telling, not a failure."""
+    for entry in console_errors or []:
+        if isinstance(entry, dict) and entry.get("relevance") == "page_asset_problem":
+            return (
+                "All checks passed. Note for the developers: the website did not send one of its style files "
+                f"properly, so the page may look wrong (“{_clean(entry.get('message'), 160)}”)."
+            )
+    return None
+
+
 def explain_failure(result: TestResult, test_case: TestCase | None) -> str | None:
     """One short paragraph, or None for a test that simply passed and for a backend test."""
     if result.status not in ("passed", "failed", "error") or test_case is None or test_case.module_type != "frontend":
@@ -225,7 +236,8 @@ def explain_failure(result: TestResult, test_case: TestCase | None) -> str | Non
     snapshot = result.response_snapshot if isinstance(result.response_snapshot, dict) else {}
     if result.status == "passed":
         saved = test_case.structured_definition if isinstance(test_case.structured_definition, dict) else {}
-        return _explain_warning(snapshot, [s for s in saved.get("steps") or [] if isinstance(s, dict)])
+        warning = _explain_warning(snapshot, [s for s in saved.get("steps") or [] if isinstance(s, dict)])
+        return warning or _explain_style_problem(result.console_errors)
     definition = test_case.structured_definition if isinstance(test_case.structured_definition, dict) else {}
     steps = [s for s in definition.get("steps") or [] if isinstance(s, dict)]
     states = [s for s in snapshot.get("step_results") or [] if isinstance(s, dict)]
