@@ -134,6 +134,7 @@ Every crawl creates a batch and keeps the pages of earlier batches. Each page ge
 
 **Background jobs** (`/api/v1/jobs/{job_id}`): status, progress and results are stored in MySQL; Redis only carries the message.
 
+- A job's response has `test_case_ids`: for a `frontend_execution` or `backend_execution` job, the IDs of the tests it runs; empty for any other job. The Test Cases list uses it to show those tests as "Running" (or "Waiting to run" while queued) and to block Execute, ticking and "Run again" for them until the run ends.
 - A job or run is started once. The worker takes it with an atomic `queued` -> `running` update, so a duplicate or redelivered message is skipped.
 - Cancelling a job also cancels its run, and the other way round. The test that is running finishes; the remaining ones do not start. A cancelled run keeps its results and gets no bug reports.
 - If Redis cannot be reached, the request that starts a job answers **503** and the job and run are stored as `failed`. The same request can be sent again.

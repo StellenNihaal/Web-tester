@@ -66,3 +66,11 @@ class BackgroundJob(Base, TimestampMixin):
 
     project = relationship("Project")
     user = relationship("User")
+
+    @property
+    def test_case_ids(self) -> list[int]:
+        """The tests a run job runs, so the screen can mark them as running. Only IDs."""
+        if not (self.job_type or "").endswith("_execution"):
+            return []
+        ids = (self.request_payload or {}).get("test_case_ids") or []
+        return [int(i) for i in ids if str(i).isdigit()]

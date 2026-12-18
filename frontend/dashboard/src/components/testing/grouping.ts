@@ -1,5 +1,6 @@
 import { formatDateTime } from '../dateTime';
 import type { CrawlBatch } from '../../api/crawlBatches';
+import type { BackgroundJob } from '../../api/jobsApi';
 import type { TestBatch } from '../../api/testBatches';
 import type { TestCaseRecord } from '../../api/testGeneration';
 import type { BadgeTone } from '../ui';
@@ -22,6 +23,22 @@ const CATEGORY_LABELS: Record<string, string> = {
 /** Name of a page category. */
 export function pageCategoryLabel(category: string): string {
   return CATEGORY_LABELS[category] ?? testCategoryLabel(category);
+}
+
+/**
+ * The tests of a project that a run already holds: 'running', or 'waiting' while the run is queued.
+ * They must not be started a second time.
+ */
+export function testsInRuns(jobs: BackgroundJob[], projectId: number): Map<number, 'running' | 'waiting'> {
+  const held = new Map<number, 'running' | 'waiting'>();
+  for (const job of jobs) {
+    if (job.project_id !== projectId || !job.job_type.endsWith('_execution')) continue;
+    if (job.status !== 'running' && job.status !== 'queued') continue;
+    for (const id of job.test_case_ids ?? []) {
+      if (held.get(id) !== 'running') held.set(id, job.status === 'running' ? 'running' : 'waiting');
+    }
+  }
+  return held;
 }
 
 /** How the state of a test is shown. Clicking Execute approves exactly the tests that were ticked. */

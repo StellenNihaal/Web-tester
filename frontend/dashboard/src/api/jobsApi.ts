@@ -22,6 +22,8 @@ export interface BackgroundJob {
   celery_task_id: string | null;
   result_reference: Record<string, unknown> | null;
   error_details: string | null;
+  /** The tests a run job runs; empty for other jobs. */
+  test_case_ids?: number[];
   started_at: string | null;
   completed_at: string | null;
   created_at: string;

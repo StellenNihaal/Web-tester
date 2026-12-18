@@ -8,7 +8,7 @@
 - **Page layout rules**: the list a user works with comes first; forms used once (login, generating tests, adding endpoints) fold away when there is already something saved or listed, and keep what was typed. Runs and reports are named by test batch, with the run number small. Titles are shown without their bracketed code (`plainTitle`) and states in plain words (`statusLabel`). Technical data is behind a "Technical details" or "More options" line.
 - **Global State & Auth**:
   - `auth/AuthContext.tsx`: session state (`wt_session` cookie + `sessionStorage` email), login/register/logout.
-  - `context/BackgroundJobsContext.tsx`: polls `/api/v1/jobs/active` independently of route navigation, handles tab visibility throttling, and fires deduplicated completion/failure toasts.
+  - `context/BackgroundJobsContext.tsx`: polls `/api/v1/jobs/active` independently of route navigation, handles tab visibility throttling, and fires deduplicated completion/failure toasts. `testsInRuns` (components/testing/grouping.ts) reads the `test_case_ids` of active run jobs, so a test already running shows "Running" and cannot be started again.
 - **Feature Pages (`pages/`)**:
   - `DashboardPage.tsx`, `ProjectsPage.tsx`, `ProjectDetailPage.tsx`
   - Execution step (`ExecutionsPage.tsx`): one line per test batch. `ExecutionDetailPage.tsx` shows either one run (`execution/:runId`, linked from reports) or a batch (`execution/batch/:number`) with the newest result of each of its tests, the one that ran last on top with a "Latest run" label (`latestRunFirst` in `grouping.ts`)

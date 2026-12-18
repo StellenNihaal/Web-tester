@@ -401,6 +401,59 @@ _SHOW_MESSAGE_JS = """([texts, label]) => {
 }"""
 
 
+_MARK_PROBLEM_JS = """([el, label]) => {
+    // A red box around the element where the test went wrong, or a red bar when it is not on the page.
+    // The label is generated content, so a later check of the page's text never finds it.
+    document.querySelectorAll('.__wt_problem').forEach((n) => n.remove());
+    if (!document.body) return false;
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('.__wt_problem::after { content: attr(data-label); display: block; position: absolute; left: 0; '
+        + 'top: 100%; margin-top: 4px; background: #dc2626; color: #fff; font: 600 13px system-ui, sans-serif; '
+        + 'padding: 5px 9px; border-radius: 6px; white-space: normal; width: max-content; max-width: 520px; }');
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    const mark = document.createElement('div');
+    mark.className = '__wt_problem';
+    mark.dataset.label = label;
+    let found = false;
+    if (el && el.getClientRects().length) {
+        el.scrollIntoView({ block: 'center', inline: 'nearest' });
+        const r = el.getBoundingClientRect();
+        Object.assign(mark.style, { position: 'absolute', left: `${r.left + scrollX - 6}px`, top: `${r.top + scrollY - 6}px`,
+            width: `${r.width + 12}px`, height: `${r.height + 12}px`, border: '4px solid #dc2626',
+            background: 'rgba(220, 38, 38, 0.10)', borderRadius: '6px' });
+        found = true;
+    } else {
+        Object.assign(mark.style, { position: 'fixed', left: '50%', top: '12px', transform: 'translateX(-50%)', width: '0',
+            height: '0' });
+    }
+    Object.assign(mark.style, { zIndex: '2147483647', pointerEvents: 'none' });
+    document.body.appendChild(mark);
+    return found;
+}"""
+
+
+def _mark_problem(page: Page, selector: Any, text: str) -> None:
+    """Show where the test went wrong, for the picture of the problem and the video."""
+    label = "Problem here: " + " ".join(str(text).split())[:180]
+    element = None
+    if selector:
+        try:
+            element = page.locator(str(selector)).first.element_handle(timeout=1000)
+        except Exception:  # not on the page: the red bar says so
+            element = None
+    try:
+        page.evaluate(_MARK_PROBLEM_JS, [element, label])
+    except Exception:
+        pass
+
+
+def _unmark_problem(page: Page) -> None:
+    try:
+        page.evaluate("() => document.querySelectorAll('.__wt_problem').forEach((n) => n.remove())")
+    except Exception:
+        pass
+
+
 def _show_page_message(page: Page, messages: list[str]) -> bool:
     """Bring the website's answer to a click into view and name it, so that the video shows it."""
     label = "Website says: " + " · ".join(messages)[:160]
@@ -511,6 +564,7 @@ class FrontendExecutor:
     ) -> StepProblem:
         """Keep everything about a step that did not work, because the test goes on and the page will change."""
         picture = None
+        _mark_problem(page, step.get("selector") or selector, str(redact_sensitive_data(str(exc))).split("\n")[0])
         if take_picture:
             try:
                 _mask_sensitive_inputs(page)
@@ -949,6 +1003,9 @@ class FrontendExecutor:
                     "remember": remembered_fields(steps_list),
                     "expected_statuses": scenario.expected_statuses,
                     "expects_homepage": scenario.expects_homepage,
+                    # May answer "Yes" to the website's "Are you sure?": only for an approved data-changing test.
+                    "may_change_data": bool(test_case.is_destructive) and project.environment_type != "production",
+                    "next_step": None,
                 }
 
                 if scenario.start_url:
@@ -986,6 +1043,7 @@ class FrontendExecutor:
                         raise InfrastructureTestError("Page crashed unexpectedly during test execution.")
 
                     action = step.get("action")
+                    exec_ctx["next_step"] = steps_list[idx] if idx < len(steps_list) else None
                     current_action = str(action) if action else None
                     current_selector = (
                         step.get("selector")
@@ -1025,6 +1083,9 @@ class FrontendExecutor:
                             self._note_problem(page, exc, code, idx, step, current_step, current_selector, exec_ctx,
                                                effective_config.record_screenshots and all(p.minor for p in problems), goes_on)
                         )
+                        paused_s += _hold(page, pause_ms * 2)  # the red box stays in the video long enough to see
+                        if goes_on:
+                            _unmark_problem(page)
                         step_timings.append(
                             {"step": idx, "action": action, "duration_ms": int((time.monotonic() - t_step) * 1000)}
                         )

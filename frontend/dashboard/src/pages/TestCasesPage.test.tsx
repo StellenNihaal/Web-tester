@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AUTH_STORAGE_KEY } from '../api/client';
@@ -393,5 +393,72 @@ describe('AI Test Case Generation Interface', () => {
     await waitFor(() => expect(box.checked).toBe(true));
     expect(patches).toEqual([{ auto_run_new_tests: true }]);
     expect(await screen.findByText('New tests will run by themselves')).toBeTruthy();
+  });
+
+  it('shows tests that are already running and does not let them start again', async () => {
+    const tc = (id: number, code: string) => ({
+      id,
+      project_id: 1,
+      module_type: 'frontend',
+      title: `[${code}] Test ${id}`,
+      description: 'd',
+      category: 'ui_interaction',
+      severity: 'high',
+      target_identifier: '/staff',
+      is_destructive: false,
+      structured_definition: { test_case_id: code, priority: 'P1', steps: [] },
+      expected_result: 'ok',
+      approval_status: 'approved',
+      version: 1,
+      created_by_ai: true,
+      created_at: '2026-12-08T10:00:00Z',
+      updated_at: '2026-12-08T10:00:00Z',
+    });
+    const runJob = {
+      id: 9,
+      project_id: 1,
+      user_id: 1,
+      job_type: 'frontend_execution',
+      status: 'running',
+      progress_percent: 10,
+      current_step: 'Running',
+      test_case_ids: [201],
+      created_at: '2026-12-08T10:00:00Z',
+      updated_at: '2026-12-08T10:00:00Z',
+    };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      const body = url.endsWith('/v1/jobs/active')
+        ? [runJob]
+        : url.includes('/projects/1/test-cases')
+          ? [tc(201, 'FE-201'), tc(202, 'FE-202')]
+          : url.endsWith('/v1/projects')
+            ? [
+                {
+                  id: 1,
+                  name: 'App',
+                  base_url: 'https://a.example.com',
+                  environment_type: 'staging',
+                  allowed_domains: [],
+                },
+              ]
+            : [];
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => body,
+      } as Response;
+    });
+    render(
+      <MemoryRouter initialEntries={['/frontend-testing/test-cases?project=1']}>
+        <App />
+      </MemoryRouter>,
+    );
+    const busy = (await screen.findByRole('button', { name: 'Execute FE-201' })) as HTMLButtonElement;
+    await waitFor(() => expect(busy.disabled).toBe(true));
+    expect(within(busy.closest('tr') as HTMLElement).getByText('Running')).toBeTruthy();
+    expect((screen.getByLabelText('Select [FE-201] Test 201') as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Execute FE-202' }) as HTMLButtonElement).disabled).toBe(false);
   });
 });

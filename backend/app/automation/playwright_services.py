@@ -1,4 +1,5 @@
 import logging
+import re
 import random
 import time
 from dataclasses import dataclass
@@ -30,6 +31,7 @@ from app.automation.setting_fields import (
     state_in_words,
     visible_messages,
 )
+from app.automation.confirm_dialogs import answer_confirmation
 from app.automation.click_choice import RiskyClickError, choose, close_pop_up, dialogs_open, find_by_name, wanted_name
 from app.automation.styled_controls import choose_option, is_styled, set_ticked
 from app.config import settings
@@ -950,6 +952,12 @@ class LocatorService:
         return locator
 
 
+# A click that adds text to a field, such as a variable to a message template.
+_ADDS_TO_FIELD_RE = re.compile(r"(append|insert|add)\w*[\s_-]*(the[\s_-]*)?(variable|placeholder|tag|token|field|shortcode)", re.I)
+# How long the website may take to ask "Are you sure?" after a change (ms); typing rarely makes it ask.
+_ASKS_AFTER = {"toggle": 800, "check": 800, "uncheck": 800, "select": 500, "select_option": 500}
+
+
 class ActionExecutor:
     """Executes controlled Playwright UI actions with bounded timeouts."""
 
@@ -1012,6 +1020,9 @@ class ActionExecutor:
         # Going on at once can leave the page before the website has saved anything.
         run_and_wait_for_server(page, lambda: locator.click(timeout=timeout))
         ctx["page_messages"] = [m for m in visible_messages(page) if m not in before]
+        cls._answer(page, ctx)
+        if _ADDS_TO_FIELD_RE.search(" ".join(str(step.get(k) or "") for k in ("target_description", "text", "name", "selector"))):
+            cls._take_added_text(page, step, ctx)
         still_open = dialogs_open(page)
         ctx["own_dialog"] = still_open > dialogs or bool(ctx.get("own_dialog") and still_open)
 
@@ -1042,13 +1053,51 @@ class ActionExecutor:
     def _change(cls, locator: Locator, step: dict[str, Any], ctx: dict[str, Any], act: Callable[[], Any]) -> None:
         """Change a field. One that a later step checks or puts back is remembered, see setting_fields."""
         key = str(step.get("selector") or "")
+        wait_ms = _ASKS_AFTER.get(str(step.get("action")), 100)
         if key not in (ctx.get("remember") or ()):
-            act()
+            cls._act_and_answer(locator, ctx, act, wait_ms)
             return
         before = field_state(locator)
-        act()
+        cls._act_and_answer(locator, ctx, act, wait_ms)
         fields = ctx.setdefault("fields", {})
         fields.setdefault(key, {"original": before})["now"] = field_state(locator)
+
+    @staticmethod
+    def _take_added_text(page: Page, step: dict[str, Any], ctx: dict[str, Any]) -> None:
+        """A button such as "Append variable" adds to a field the test filled: what it adds is part of what is saved."""
+        for selector, field in (ctx.get("fields") or {}).items():
+            try:
+                now = field_state(page.locator(selector).first)
+            except PlaywrightError:
+                continue
+            old = str(field.get("now") or "")
+            if isinstance(now, str) and old and now != old and now.startswith(old.rstrip()):
+                field["now"] = now
+                name = step.get("target_description") or "the button"
+                _note(ctx, f"“{name}” added “{now[len(old):].strip()}” to the field, so the check expects that too.")
+
+    @classmethod
+    def _act_and_answer(cls, locator: Locator, ctx: dict[str, Any], act: Callable[[], Any], wait_ms: int) -> None:
+        """Change the field and answer the website's question. Some websites change a switch only after "Yes":
+        then the browser says the click changed nothing, and the answer does it."""
+        before = field_state(locator)
+        try:
+            act()
+        except PlaywrightError as exc:
+            if "did not change its state" not in str(exc):
+                raise
+            cls._answer(locator.page, ctx, 800)
+            if field_state(locator) == before:
+                raise
+            return
+        cls._answer(locator.page, ctx, wait_ms)
+
+    @staticmethod
+    def _answer(page: Page, ctx: dict[str, Any], wait_ms: int = 300) -> None:
+        """A change that makes the website ask "Are you sure?" is answered, see confirm_dialogs."""
+        said = answer_confirmation(page, ctx, wait_ms=wait_ms)
+        if said:
+            _note(ctx, said)
 
     @classmethod
     def toggle(cls, page: Page, step: dict[str, Any], ctx: dict[str, Any]) -> None:
@@ -1068,7 +1117,7 @@ class ActionExecutor:
             raise BrowserScenarioError("Step 'restore_value' names a field that the test did not change before.")
         timeout = cls._timeout(step, ctx, "action_timeout_ms", settings.ACTION_TIMEOUT_MS)
         locator = LocatorService.prepare_actionable_locator(page, step, ctx, require_enabled=True)
-        set_state(locator, field["original"], timeout)
+        cls._act_and_answer(locator, ctx, lambda: set_state(locator, field["original"], timeout), 800)
         field["now"] = field["original"]
 
     @classmethod

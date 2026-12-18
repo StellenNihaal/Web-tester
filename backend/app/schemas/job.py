@@ -15,6 +15,8 @@ class BackgroundJobResponse(BaseModel):
     celery_task_id: Optional[str] = None
     result_reference: Optional[dict[str, Any]] = None
     error_details: Optional[str] = None
+    # The tests a run job runs (empty for other jobs), so they show as "Running".
+    test_case_ids: list[int] = []
     started_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
     created_at: datetime

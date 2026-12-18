@@ -8,8 +8,9 @@ import { fetchAuthorizedBlob } from '../../api/reportsApi';
 import type { TestCaseRecord } from '../../api/testGeneration';
 import { Badge, Button, Modal } from '../ui';
 import { FailureText } from './FailureText';
-import { plainTitle, resultLabel, resultTone } from './grouping';
+import { plainTitle, resultLabel, resultTone, testsInRuns } from './grouping';
 import { PlainSteps } from './PlainSteps';
+import { describeStep } from './describeTest';
 
 interface Picture {
   id: number;
@@ -52,7 +53,9 @@ export interface ResultWindowProps {
 
 /** One test of a run, on top of the page: its result, its video, what it does, and its pictures. */
 export function ResultWindow({ run, result, onClose, onRunAgain }: ResultWindowProps) {
-  const { trackJob } = useBackgroundJobs();
+  const { activeJobs, trackJob } = useBackgroundJobs();
+  // The test is already in a run that has not ended: starting it again would run it twice.
+  const alreadyRunning = testsInRuns(activeJobs ?? [], run.project_id).has(result.test_case_id);
   const [confirming, setConfirming] = useState(false);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
@@ -143,6 +146,13 @@ export function ResultWindow({ run, result, onClose, onRunAgain }: ResultWindowP
     }
   };
 
+  // The picture taken when the test went wrong has the place marked in red (see frontend_executor._mark_problem).
+  const wentWrong = result.status !== 'passed';
+  const problemPicture = wentWrong ? (pictures.find((p) => p.label.endsWith('_final.png')) ?? null) : null;
+  const firstBad = (result.step_outcomes ?? []).findIndex((o) => o === 'failed' || o === 'error');
+  const problemStep = firstBad >= 0 ? firstBad : null;
+  const steps = (testCase?.structured_definition?.steps ?? []) as Array<Record<string, unknown>>;
+
   return (
     <Modal
       open
@@ -188,11 +198,13 @@ export function ResultWindow({ run, result, onClose, onRunAgain }: ResultWindowP
               size="sm"
               icon={<RotateCw className="h-3.5 w-3.5" />}
               loading={starting}
-              disabled={!testCase}
-              title={testMissing ? 'This test no longer exists.' : undefined}
+              disabled={!testCase || alreadyRunning}
+              title={
+                testMissing ? 'This test no longer exists.' : alreadyRunning ? 'This test is running now.' : undefined
+              }
               onClick={() => void runAgain(false)}
             >
-              Run again
+              {alreadyRunning ? 'Running…' : 'Run again'}
             </Button>
           )}
           <Button variant="primary" size="sm" onClick={onClose}>
@@ -221,6 +233,23 @@ export function ResultWindow({ run, result, onClose, onRunAgain }: ResultWindowP
             )}
           </div>
         </section>
+
+        {problemPicture && (
+          <section aria-label="Where it went wrong" className="rounded-lg border border-red-200 bg-red-50 p-3">
+            <h3 className="font-semibold text-red-800">Where it went wrong</h3>
+            <p className="mt-0.5 text-sm text-red-800">
+              {problemStep !== null ? `Step ${problemStep + 1}: ${describeStep(steps[problemStep] ?? {})}. ` : ''}
+              The red box on the picture shows the place on the page.
+            </p>
+            <a href={problemPicture.url} target="_blank" rel="noreferrer" className="mt-2 block">
+              <img
+                src={problemPicture.url}
+                alt="The page where the test went wrong, with the place marked in red"
+                className="max-h-[32rem] w-full rounded-md border border-red-200 bg-white object-contain object-top"
+              />
+            </a>
+          </section>
+        )}
 
         {result.review && (
           <section aria-label="Goal check" className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3">

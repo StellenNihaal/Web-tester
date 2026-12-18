@@ -47,6 +47,7 @@
 - **Anti-Bot / MFA Respect**:
   - The platform must **never** attempt to solve, bypass, or automate CAPTCHA, OTP, SMS/email verification, or third-party MFA challenges. When encountered, the test/discovery stops cleanly and reports the auth challenge. A person may complete the challenge in a visible browser window (`manual-login`); the platform only types the saved username and password there and keeps the finished session of the tested site.
 - **Automatic Sign-Up** (`services/auth_preparation.py`):
+  - A website's "Are you sure?" question is answered "Yes" only for an approved destructive test on a non-production project (`automation/confirm_dialogs.py`); every other test answers "No" and stops.
   - When the dashboard can be reached from the internet, `SIGNUP_OPEN=false` closes `auth/register` (403, no account made).
   - The crawler creates an account only with the project's own `signup_email`, only when no login is saved, and at most once. On `production` it also needs `confirm_production_signup` for that crawl.
   - Passwords are random, stored only in the encrypted profile, and never logged, returned or sent to the AI. Each sign-up is audit-logged (`auth_profile.auto_signup`) without the address.

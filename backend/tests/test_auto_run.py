@@ -117,8 +117,14 @@ def test_new_tests_run_by_themselves_only_when_switched_on(client: TestClient, m
             assert run.total_tests == 2 and run.viewport_width == 1920
             run_job = db.get(BackgroundJob, started["job_id"])
             assert run_job.job_type == "frontend_execution" and run_job.request_payload["started_by"] == "auto_run_new_tests"
+            run_job_id = run_job.id
             db.expire_all()
             status = {tc.id: db.get(TestCase, tc.id).approval_status for tc in cases}
             assert status == {ids[0]: "pending", ids[1]: "approved", ids[2]: "approved", ids[3]: "pending"}
+
+        # The screen learns which tests are running, so it can mark them and block a second start.
+        active = {j["id"]: j for j in client.get("/api/v1/jobs/active").json()}
+        assert active[run_job_id]["test_case_ids"] == [ids[2], ids[1]]
+        assert active[job_id]["test_case_ids"] == []  # a writing job runs no tests
     finally:
         client.delete(f"/api/v1/projects/{project_id}")

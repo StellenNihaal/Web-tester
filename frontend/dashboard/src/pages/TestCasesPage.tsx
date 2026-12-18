@@ -26,6 +26,7 @@ import {
   plainTitle,
   statusLabel,
   testStatus,
+  testsInRuns,
 } from '../components/testing/grouping';
 import { BatchSelect, TestBatchSelect, TestCaseGroups } from '../components/testing/TestCaseGroups';
 import { testingPath, type TestingModule } from '../components/testing/testingPaths';
@@ -228,7 +229,10 @@ export function TestCasesPage({ module, project }: TestCasesPageProps) {
   const shownCases = batchCases.filter((tc) =>
     [tc.title, tc.target_identifier, testCode(tc)].some((s) => s.toLowerCase().includes(wanted)),
   );
-  const runnable = shownCases.filter((tc) => tc.approval_status !== 'rejected');
+  // Tests a run already holds show as running and cannot be started again until it ends.
+  const inRuns = testsInRuns(activeJobs, projectId);
+  const canStart = (tc: TestCaseRecord) => tc.approval_status !== 'rejected' && !inRuns.has(tc.id);
+  const runnable = shownCases.filter(canStart);
   // Only what is on the screen: a hidden test must not run by accident.
   const ticked = runnable.filter((tc) => tickedIds.includes(tc.id));
   const allTicked = runnable.length > 0 && ticked.length === runnable.length;
@@ -358,7 +362,7 @@ export function TestCasesPage({ module, project }: TestCasesPageProps) {
   };
 
   const columnsFor = (items: TestCaseRecord[], label: string): TableColumn<TestCaseRecord>[] => {
-    const own = items.filter((tc) => tc.approval_status !== 'rejected');
+    const own = items.filter(canStart);
     const ownTicked = own.length > 0 && own.every((tc) => tickedIds.includes(tc.id));
     return [
       {
@@ -376,8 +380,9 @@ export function TestCasesPage({ module, project }: TestCasesPageProps) {
           <input
             type="checkbox"
             aria-label={`Select ${tc.title}`}
-            checked={tc.approval_status !== 'rejected' && tickedIds.includes(tc.id)}
-            disabled={tc.approval_status === 'rejected'}
+            checked={canStart(tc) && tickedIds.includes(tc.id)}
+            disabled={!canStart(tc)}
+            title={inRuns.has(tc.id) ? 'Already running' : undefined}
             onChange={(e) => toggleTicked([tc], e.target.checked)}
           />
         ),
@@ -427,9 +432,15 @@ export function TestCasesPage({ module, project }: TestCasesPageProps) {
         key: 'status',
         header: 'Status',
         className: 'min-w-24',
-        render: (tc) => (
-          <Badge tone={testStatus(tc.approval_status).tone}>{testStatus(tc.approval_status).label}</Badge>
-        ),
+        render: (tc) =>
+          inRuns.has(tc.id) ? (
+            <Badge tone="blue">
+              <span className="mr-1.5 inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-blue-600" aria-hidden />
+              {inRuns.get(tc.id) === 'running' ? 'Running' : 'Waiting to run'}
+            </Badge>
+          ) : (
+            <Badge tone={testStatus(tc.approval_status).tone}>{testStatus(tc.approval_status).label}</Badge>
+          ),
       },
       {
         key: 'actions',
@@ -450,7 +461,8 @@ export function TestCasesPage({ module, project }: TestCasesPageProps) {
               size="sm"
               icon={<Play className="h-3.5 w-3.5" />}
               aria-label={`Execute ${testCode(tc)}`}
-              disabled={executing || tc.approval_status === 'rejected'}
+              disabled={executing || !canStart(tc)}
+              title={inRuns.has(tc.id) ? 'Already running' : undefined}
               onClick={() => requestExecute([tc])}
             >
               Execute
