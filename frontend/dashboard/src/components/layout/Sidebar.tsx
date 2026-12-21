@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { Fragment, type ReactNode } from 'react';
 import { NavLink } from 'react-router-dom';
 import { FolderKanban, Globe, LayoutDashboard, Search, Server, ShieldCheck, X } from 'lucide-react';
 
@@ -6,12 +6,14 @@ export interface NavItem {
   label: string;
   to: string;
   icon: ReactNode;
+  /** Heading shown above the first item of a group, in the looks that show headings. */
+  group?: string;
 }
 
 export const SIDEBAR_NAV_ITEMS: NavItem[] = [
-  { label: 'Dashboard', to: '/', icon: <LayoutDashboard className="h-4 w-4" /> },
+  { label: 'Dashboard', to: '/', group: 'Workspace', icon: <LayoutDashboard className="h-4 w-4" /> },
   { label: 'Projects', to: '/projects', icon: <FolderKanban className="h-4 w-4" /> },
-  { label: 'Frontend Testing', to: '/frontend-testing', icon: <Globe className="h-4 w-4" /> },
+  { label: 'Frontend Testing', to: '/frontend-testing', group: 'Testing', icon: <Globe className="h-4 w-4" /> },
   { label: 'Backend Testing', to: '/backend-testing', icon: <Server className="h-4 w-4" /> },
   { label: 'SEO Testing', to: '/seo-testing', icon: <Search className="h-4 w-4" /> },
 ];
@@ -23,19 +25,15 @@ export interface SidebarProps {
 
 export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
   const navContent = (
-    <div className="flex h-full flex-col bg-slate-900">
-      <div className="flex h-14 items-center justify-between border-b border-white/10 px-4">
+    <div className="wt-sidebar flex h-full flex-col bg-slate-900">
+      <div className="wt-sidebar-head flex h-14 items-center justify-between border-b border-white/10 px-4">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white shadow-xs">
+          <div className="wt-brand-mark flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white shadow-xs">
             <ShieldCheck className="h-4 w-4" />
           </div>
           <div>
-            <span className="block text-sm font-semibold text-white leading-tight">
-              WebTester AI
-            </span>
-            <span className="block text-[11px] text-slate-400 leading-tight">
-              QA Automation
-            </span>
+            <span className="block text-sm font-semibold text-white leading-tight">WebTester AI</span>
+            <span className="block text-[11px] text-slate-400 leading-tight">QA Automation</span>
           </div>
         </div>
         <button
@@ -50,22 +48,28 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
 
       <nav aria-label="Sidebar Navigation" className="flex-1 space-y-1 overflow-y-auto px-3 py-4">
         {SIDEBAR_NAV_ITEMS.map((item) => (
-          <NavLink
-            key={item.to}
-            to={item.to}
-            end={item.to === '/'}
-            onClick={onCloseMobile}
-            className={({ isActive }) =>
-              `flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
-                isActive
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
-              }`
-            }
-          >
-            {item.icon}
-            <span>{item.label}</span>
-          </NavLink>
+          <Fragment key={item.to}>
+            {item.group && (
+              <p className="wt-nav-group px-3 pb-1 pt-3 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-400">
+                {item.group}
+              </p>
+            )}
+            <NavLink
+              to={item.to}
+              end={item.to === '/'}
+              onClick={onCloseMobile}
+              className={({ isActive }) =>
+                `wt-nav-link flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+                  isActive
+                    ? 'wt-nav-active bg-blue-600 text-white shadow-sm'
+                    : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                }`
+              }
+            >
+              {item.icon}
+              <span>{item.label}</span>
+            </NavLink>
+          </Fragment>
         ))}
       </nav>
 
@@ -79,7 +83,7 @@ export function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
   return (
     <>
       {/* Desktop fixed sidebar */}
-      <aside className="hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-30 lg:block lg:w-60">
+      <aside className="wt-sidebar-frame hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-30 lg:block lg:w-60">
         {navContent}
       </aside>
 

@@ -12,15 +12,11 @@ export interface PageHeaderProps {
 export function PageHeader({ title, description, badge, actions, section = false }: PageHeaderProps) {
   const Heading = section ? 'h2' : 'h1';
   return (
-    <div
-      className={`flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between ${
-        section ? 'mb-4' : 'mb-5'
-      }`}
-    >
+    <div className={`flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between ${section ? 'mb-4' : 'mb-5'}`}>
       <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
           <Heading
-            className={`font-semibold tracking-tight text-slate-900 ${
+            className={`wt-page-title font-semibold tracking-tight text-slate-900 ${
               section ? 'text-lg' : 'text-xl sm:text-[1.6rem] sm:leading-8'
             }`}
           >

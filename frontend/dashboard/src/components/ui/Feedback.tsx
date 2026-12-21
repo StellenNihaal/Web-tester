@@ -62,16 +62,10 @@ const BADGE_STYLES: Record<BadgeTone, string> = {
   red: 'bg-red-50 text-red-700 border-red-200',
 };
 
-export function Badge({
-  children,
-  tone = 'neutral',
-}: {
-  children: ReactNode;
-  tone?: BadgeTone;
-}) {
+export function Badge({ children, tone = 'neutral' }: { children: ReactNode; tone?: BadgeTone }) {
   return (
     <span
-      className={`inline-flex items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-xs font-medium ${BADGE_STYLES[tone]}`}
+      className={`wt-badge inline-flex items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-xs font-medium ${BADGE_STYLES[tone]}`}
     >
       {children}
     </span>

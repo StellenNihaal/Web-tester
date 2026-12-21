@@ -1,4 +1,5 @@
 import { useEffect, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { Button } from './Button';
 
@@ -12,15 +13,7 @@ export interface ModalProps {
   maxWidthClass?: string;
 }
 
-export function Modal({
-  open,
-  onClose,
-  title,
-  description,
-  children,
-  footer,
-  maxWidthClass = 'max-w-lg',
-}: ModalProps) {
+export function Modal({ open, onClose, title, description, children, footer, maxWidthClass = 'max-w-lg' }: ModalProps) {
   useEffect(() => {
     if (!open) return;
     const handleKey = (e: KeyboardEvent) => {
@@ -38,16 +31,17 @@ export function Modal({
 
   if (!open) return null;
 
-  return (
+  // On top of the whole page: a frosted panel around it would otherwise hold it inside the panel.
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-2 backdrop-blur-[2px] sm:p-4"
+      className="wt-modal-overlay fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-2 backdrop-blur-[2px] sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label={title}
       onClick={onClose}
     >
       <div
-        className={`flex max-h-[94vh] w-full ${maxWidthClass} flex-col rounded-xl bg-white shadow-2xl`}
+        className={`wt-modal flex max-h-[94vh] w-full ${maxWidthClass} flex-col rounded-xl bg-white shadow-2xl`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-100 px-5 py-4">
@@ -71,7 +65,8 @@ export function Modal({
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -109,11 +104,7 @@ export function ConfirmDialog({
           <Button variant="secondary" onClick={onClose} disabled={loading}>
             {cancelLabel}
           </Button>
-          <Button
-            variant={danger ? 'danger' : 'primary'}
-            onClick={onConfirm}
-            loading={loading}
-          >
+          <Button variant={danger ? 'danger' : 'primary'} onClick={onConfirm} loading={loading}>
             {confirmLabel}
           </Button>
         </>

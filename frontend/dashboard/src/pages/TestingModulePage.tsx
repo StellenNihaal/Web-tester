@@ -39,8 +39,8 @@ function TabLink({ to, active, children }: { to: string; active: boolean; childr
     <Link
       to={to}
       aria-current={active ? 'page' : undefined}
-      className={`whitespace-nowrap rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
-        active ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+      className={`wt-segment whitespace-nowrap rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+        active ? 'wt-segment-active bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
       }`}
     >
       {children}
@@ -66,12 +66,12 @@ function StepLink({
       to={to}
       aria-label={`${number}. ${label}`}
       aria-current={active ? 'step' : undefined}
-      className={`flex min-w-max flex-1 items-center gap-3 rounded-lg px-3 py-2 transition-colors ${
-        active ? 'bg-blue-50' : 'hover:bg-slate-50'
+      className={`wt-segment wt-step flex min-w-max flex-1 items-center gap-3 rounded-lg px-3 py-2 transition-colors ${
+        active ? 'wt-segment-active bg-blue-50' : 'hover:bg-slate-50'
       }`}
     >
       <span
-        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${
+        className={`wt-step-number flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${
           active ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-600'
         }`}
       >
@@ -138,11 +138,11 @@ export function TestingModulePage({ module }: { module: TestingModule }) {
         <>
           <nav
             aria-label={`${text.title} steps`}
-            className="mb-5 flex items-center gap-1 overflow-x-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-sm shadow-slate-200/50"
+            className="wt-segmented wt-steps mb-5 flex items-center gap-1 overflow-x-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-sm shadow-slate-200/50"
           >
             {steps.map((s, index) => (
               <Fragment key={s.step}>
-                {index > 0 && <ChevronRight className="h-4 w-4 shrink-0 text-slate-300" />}
+                {index > 0 && <ChevronRight className="wt-step-arrow h-4 w-4 shrink-0 text-slate-300" />}
                 <StepLink
                   to={testingPath(module, s.step, { projectId })}
                   active={s.step === step || (s.step === 'reports' && isReports)}
@@ -155,7 +155,7 @@ export function TestingModulePage({ module }: { module: TestingModule }) {
           </nav>
 
           {isReports && !recordId && (
-            <nav aria-label="Report types" className="mb-4 inline-flex gap-1 rounded-lg bg-slate-200/60 p-1">
+            <nav aria-label="Report types" className="wt-segmented mb-4 inline-flex gap-1 rounded-lg bg-slate-200/60 p-1">
               <TabLink to={testingPath(module, 'reports', { projectId })} active={step === 'reports'}>
                 Execution Reports
               </TabLink>

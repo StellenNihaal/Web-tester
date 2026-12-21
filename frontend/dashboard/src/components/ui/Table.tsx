@@ -32,12 +32,12 @@ export function DataTable<T>({
 
   return (
     <div
-      className={`overflow-x-auto bg-white ${
+      className={`wt-table-box overflow-x-auto bg-white ${
         flush ? 'rounded-b-xl' : 'rounded-xl border border-slate-200 shadow-sm shadow-slate-200/50'
       }`}
     >
       <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
-        <thead className="bg-slate-50/80">
+        <thead className="wt-table-head bg-slate-50/80">
           <tr>
             {columns.map((col) => (
               <th
@@ -52,7 +52,7 @@ export function DataTable<T>({
         </thead>
         <tbody className="divide-y divide-slate-100 bg-white">
           {data.map((row) => (
-            <tr key={rowKey(row)} className="hover:bg-slate-50/80 transition-colors">
+            <tr key={rowKey(row)} className="wt-table-row hover:bg-slate-50/80 transition-colors">
               {columns.map((col) => (
                 <td key={col.key} className={`px-4 py-2.5 text-slate-700 ${col.className ?? ''}`}>
                   {col.render(row)}

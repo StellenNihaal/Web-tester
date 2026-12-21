@@ -1,15 +1,24 @@
 import { useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { ChevronDown, ChevronRight, ListTodo, Loader2, LogOut, Menu, Settings, User, XCircle } from 'lucide-react';
-import { useAuth } from '../../auth/AuthContext';
 import {
-  formatJobTypeLabel,
-  useBackgroundJobs,
-} from '../../context/BackgroundJobsContext';
+  ChevronDown,
+  ChevronRight,
+  ListTodo,
+  Loader2,
+  LogOut,
+  Menu,
+  Palette,
+  Settings,
+  User,
+  XCircle,
+} from 'lucide-react';
+import { useAuth } from '../../auth/AuthContext';
+import { formatJobTypeLabel, useBackgroundJobs } from '../../context/BackgroundJobsContext';
 import { testBatchName } from '../testing/grouping';
 import { testingPath, type TestingStep } from '../testing/testingPaths';
 import { Badge, type BadgeTone } from '../ui/Feedback';
 import { Button } from '../ui/Button';
+import { THEMES, useTheme, type ThemeName } from '../../theme';
 
 export interface TopBarProps {
   onOpenMobileMenu: () => void;
@@ -69,6 +78,7 @@ export function TopBar({ onOpenMobileMenu, apiHealthy }: TopBarProps) {
   const { pathname } = useLocation();
   const trail = pageTrail(pathname);
   const [jobsOpen, setJobsOpen] = useState(false);
+  const [theme, setTheme] = useTheme();
 
   const handleLogout = () => {
     logout();
@@ -76,13 +86,10 @@ export function TopBar({ onOpenMobileMenu, apiHealthy }: TopBarProps) {
   };
 
   const activeIdSet = new Set(activeJobs.map((j) => j.id));
-  const combinedJobs = [
-    ...activeJobs,
-    ...recentJobs.filter((j) => !activeIdSet.has(j.id)),
-  ].slice(0, 8);
+  const combinedJobs = [...activeJobs, ...recentJobs.filter((j) => !activeIdSet.has(j.id))].slice(0, 8);
 
   return (
-    <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-3 border-b border-slate-200 bg-white/95 px-4 backdrop-blur-xs sm:px-6 lg:px-8">
+    <header className="wt-topbar sticky top-0 z-20 flex h-14 items-center justify-between gap-3 border-b border-slate-200 bg-white/95 px-4 backdrop-blur-xs sm:px-6 lg:px-8">
       <div className="flex items-center gap-3">
         <button
           type="button"
@@ -139,7 +146,7 @@ export function TopBar({ onOpenMobileMenu, apiHealthy }: TopBarProps) {
             <div
               role="region"
               aria-label="Background Jobs Panel"
-              className="absolute right-0 z-40 mt-2 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 bg-white shadow-xl sm:w-96"
+              className="wt-popover absolute right-0 z-40 mt-2 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 bg-white shadow-xl sm:w-96"
             >
               <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2.5">
                 <span className="text-xs font-semibold text-slate-900">
@@ -155,13 +162,10 @@ export function TopBar({ onOpenMobileMenu, apiHealthy }: TopBarProps) {
               </div>
               <div className="max-h-96 divide-y divide-slate-100 overflow-y-auto">
                 {combinedJobs.length === 0 ? (
-                  <p className="px-4 py-6 text-center text-xs text-slate-500">
-                    No active or recent background jobs.
-                  </p>
+                  <p className="px-4 py-6 text-center text-xs text-slate-500">No active or recent background jobs.</p>
                 ) : (
                   combinedJobs.map((job) => {
-                    const projectName =
-                      projectNamesById[job.project_id] ?? `Project #${job.project_id}`;
+                    const projectName = projectNamesById[job.project_id] ?? `Project #${job.project_id}`;
                     const isActive = job.status === 'queued' || job.status === 'running';
                     return (
                       <div key={job.id} className="px-4 py-3 text-xs space-y-1.5">
@@ -191,7 +195,7 @@ export function TopBar({ onOpenMobileMenu, apiHealthy }: TopBarProps) {
                         <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
                           <span className="truncate">
                             {job.status === 'failed'
-                              ? job.error_details ?? 'Job failed'
+                              ? (job.error_details ?? 'Job failed')
                               : `${job.progress_percent}% · ${job.current_step ?? job.status}`}
                           </span>
                           {isActive && (
@@ -225,6 +229,26 @@ export function TopBar({ onOpenMobileMenu, apiHealthy }: TopBarProps) {
             {apiHealthy === true ? 'API Connected' : apiHealthy === false ? 'API Offline' : 'Checking API'}
           </span>
         </div>
+
+        <label
+          title="Change the look of the dashboard"
+          className="wt-look flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-slate-600 hover:bg-slate-100"
+        >
+          <Palette className="h-3.5 w-3.5" aria-hidden />
+          <span className="sr-only">Look</span>
+          <select
+            aria-label="Look"
+            value={theme}
+            onChange={(e) => setTheme(e.target.value as ThemeName)}
+            className="cursor-pointer bg-transparent text-xs font-medium text-slate-700 focus:outline-none"
+          >
+            {THEMES.map((t) => (
+              <option key={t.name} value={t.name}>
+                {t.label}
+              </option>
+            ))}
+          </select>
+        </label>
 
         <Link
           to="/settings"

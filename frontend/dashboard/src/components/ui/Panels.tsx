@@ -187,7 +187,7 @@ export function ChoiceTabs<T extends string>({ label, value, options, onChange }
     <div
       role="group"
       aria-label={label}
-      className="inline-flex max-w-full flex-wrap gap-1 rounded-lg bg-slate-100 p-1"
+      className="wt-segmented inline-flex max-w-full flex-wrap gap-1 rounded-lg bg-slate-100 p-1"
     >
       {options.map((o) => (
         <button
@@ -195,9 +195,9 @@ export function ChoiceTabs<T extends string>({ label, value, options, onChange }
           type="button"
           aria-pressed={o.value === value}
           onClick={() => onChange(o.value)}
-          className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+          className={`wt-segment inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
             o.value === value
-              ? 'bg-white text-blue-700 shadow-sm'
+              ? 'wt-segment-active bg-white text-blue-700 shadow-sm'
               : 'text-slate-600 hover:text-slate-900'
           }`}
         >
@@ -221,7 +221,7 @@ export function GroupSection({ label, count, defaultOpen = true, children }: Gro
   const [open, setOpen] = useState(defaultOpen);
   const contentId = useId();
   return (
-    <div role="group" aria-label={label} className="rounded-xl border border-slate-200 bg-white">
+    <div role="group" aria-label={label} className="wt-card rounded-xl border border-slate-200 bg-white">
       <button
         type="button"
         aria-expanded={open}

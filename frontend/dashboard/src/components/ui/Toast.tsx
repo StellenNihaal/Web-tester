@@ -1,10 +1,4 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useState,
-  type ReactNode,
-} from 'react';
+import { createContext, useCallback, useContext, useState, type ReactNode } from 'react';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 
 export type ToastVariant = 'success' | 'error' | 'info' | 'warning';
@@ -66,7 +60,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           <div
             key={t.id}
             role="status"
-            className={`pointer-events-auto flex items-start gap-3 rounded-xl border p-3.5 shadow-lg ${VARIANT_STYLES[t.variant]}`}
+            className={`wt-toast pointer-events-auto flex items-start gap-3 rounded-xl border p-3.5 shadow-lg ${VARIANT_STYLES[t.variant]}`}
           >
             <div className="mt-0.5">{VARIANT_ICONS[t.variant]}</div>
             <div className="flex-1 text-sm">
