@@ -9,7 +9,7 @@ from typing import Any
 
 from app.models.discovery import DiscoveredPage
 from app.schemas.test_generation import FrontendActionStep, FrontendGeneratedCase
-from app.services.setting_tests import _elements
+from app.services.setting_tests import _elements, _opener, reachable
 
 _FIELD_ACTIONS = frozenset(
     {"fill", "type", "clear", "select", "select_option", "check", "uncheck", "toggle", "assert_value", "restore_value"}
@@ -46,7 +46,7 @@ def _one(found: list[str]) -> str | None:
 
 
 def _crawled_field(step: FrontendActionStep, fields: dict[str, dict[str, Any]]) -> str | None:
-    shown = {s: f for s, f in fields.items() if f.get("visible") is not False and not f.get("in_menu")}
+    shown = {s: f for s, f in fields.items() if reachable(f) and not f.get("in_menu")}
     keys = _keys(step.selector or "")
     if keys:
         found = _same_field([s for s, f in shown.items() if keys & (_keys(s) | {str(f.get(k) or "").casefold() for k in ("name", "id")})], shown)
@@ -67,7 +67,7 @@ def _same_field(selectors: list[str], fields: dict[str, dict[str, Any]]) -> str 
 
 
 def _crawled_button(step: FrontendActionStep, buttons: dict[str, dict[str, Any]]) -> str | None:
-    shown = {s: b for s, b in buttons.items() if b.get("visible") is not False and not b.get("in_menu")}
+    shown = {s: b for s, b in buttons.items() if reachable(b) and not b.get("in_menu")}
     wanted = _words(step.target_description or step.text or step.accessible_name)
     if wanted:
         named = [s for s, b in shown.items() if _words(b.get("text") or b.get("aria_label") or b.get("title")) == wanted]
@@ -98,3 +98,27 @@ def use_crawled_selectors(case: FrontendGeneratedCase, pages: dict[str, Discover
                     changed = True
         steps.append(step)
     return case.model_copy(update={"steps": steps}) if changed else case
+
+
+def click_openers_first(case: FrontendGeneratedCase, pages: dict[str, DiscoveredPage], route_of: Any) -> FrontendGeneratedCase:
+    """A field or button that a panel, tab or pop-up shows (`opened_by`) is hidden until its button is clicked:
+    when the case uses it without opening it first, a click on that button is put before the step."""
+    page = pages.get(route_of(case.target_route))
+    opened: set[str] = set()
+    steps: list[FrontendActionStep] = []
+    for step in case.steps:
+        if step.action == "navigate" and step.url:
+            page = pages.get(route_of(step.url))
+            opened = set()
+        if page is not None and step.selector:
+            fields, buttons = _elements(page)
+            element = fields.get(step.selector) or buttons.get(step.selector)
+            opener = _opener(element) if element and element.get("visible") is False else None
+            if opener and opener not in opened and opener != step.selector:
+                name = str((element.get("opened_by") or {}).get("text") or "").strip() or "panel"
+                steps.append(FrontendActionStep(action="click", selector=opener, target_description=f"{name[:60]} (opens the form)"))
+                opened.add(opener)
+        if step.action in _BUTTON_ACTIONS and step.selector:
+            opened.add(step.selector)
+        steps.append(step)
+    return case.model_copy(update={"steps": steps}) if len(steps) != len(case.steps) else case

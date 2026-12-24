@@ -28,9 +28,7 @@ export function ProjectPicker({ projects, project, onSelect }: ProjectPickerProp
     }
   };
 
-  const visibleProjects = projects.filter(
-    (p) => !envFilter || p.environment_type === envFilter || p.id === project.id,
-  );
+  const visibleProjects = projects.filter((p) => !envFilter || p.environment_type === envFilter || p.id === project.id);
 
   return (
     <>
@@ -49,7 +47,8 @@ export function ProjectPicker({ projects, project, onSelect }: ProjectPickerProp
           onChange={(e) => onSelect(Number(e.target.value))}
           options={visibleProjects.map((p) => ({
             value: String(p.id),
-            label: `${p.name} (${p.environment_type})`,
+            // "voiceagent (staging)" already says it: no "(staging) (staging)".
+            label: p.name.toLowerCase().includes(p.environment_type) ? p.name : `${p.name} (${p.environment_type})`,
           }))}
         />
       </div>

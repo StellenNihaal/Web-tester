@@ -14,7 +14,7 @@ from app.schemas.test_generation import (
     FrontendGeneratedCase,
     FrontendGenerationOutput,
 )
-from app.services.selector_grounding import use_crawled_selectors
+from app.services.selector_grounding import click_openers_first, use_crawled_selectors
 from app.services.setting_tests import choose_required_lists, put_back_for_real, saves_data, strengthen, unclear_click
 from app.services.website_analyzer import password_form
 
@@ -220,6 +220,7 @@ def validate_frontend_generation(
         problem = _undiscovered_route(case, allowed_routes) or _why_not_runnable(case, discovered_pages[0].url)
         if problem is None:
             case = use_crawled_selectors(case, pages_by_route, normalize_route)
+            case = click_openers_first(case, pages_by_route, normalize_route)
         if problem is None and _only_opens_auth_page(case, auth_routes):
             problem = "it opens a login or sign-up page without submitting the form"
         problem = problem or unclear_click(case, pages_by_route, normalize_route)

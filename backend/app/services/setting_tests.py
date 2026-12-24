@@ -64,6 +64,16 @@ def _elements(page: DiscoveredPage) -> tuple[dict[str, dict[str, Any]], dict[str
     return fields, buttons
 
 
+def reachable(element: dict[str, Any]) -> bool:
+    """Shown when the page loads, or shown by a button of the page (`opened_by`, noted by the crawl)."""
+    return element.get("visible") is not False or bool(element.get("opened_by"))
+
+
+def _opener(element: dict[str, Any]) -> str | None:
+    opener = element.get("opened_by")
+    return str(opener.get("selector")) if isinstance(opener, dict) and opener.get("selector") else None
+
+
 def _name_of(element: dict[str, Any], keys: tuple[str, ...] = _NAME_KEYS) -> str:
     return next((str(element[k]).strip() for k in keys if str(element.get(k) or "").strip()), "")
 
@@ -99,7 +109,7 @@ def _save_button(buttons: dict[str, dict[str, Any]], names: re.Pattern[str] = _S
     found = [
         selector
         for selector, b in buttons.items()
-        if b.get("visible") is not False
+        if reachable(b)
         and not b.get("in_menu")
         and names.match(_name_of(b, ("text", "aria_label", "title")))
     ]
@@ -122,13 +132,15 @@ def choose_required_lists(case: FrontendGeneratedCase, pages: dict[str, Discover
     ):
         return case
     used = {id(fields[s.selector]) for s in case.steps[:save] if s.selector in fields}
+    panel = _opener(buttons[create])  # only the fields of the form that this button sends
     missing: list[FrontendActionStep] = []
     for selector, field in fields.items():
         options = [o for o in field.get("options") or [] if isinstance(o, dict) and o.get("value") and o.get("text")]
         kind = field.get("type") or field.get("tag")
         if (
             id(field) in used
-            or field.get("visible") is False
+            or not reachable(field)
+            or _opener(field) != panel
             or field.get("in_menu")
             or not _prune_element(field).get("required")
             or (field.get("tag") == "select" and not options)

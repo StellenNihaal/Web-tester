@@ -43,7 +43,7 @@ STRICT RULES:
 6. To log in to an existing account, use symbolic placeholders {{AUTH_USERNAME}} and {{AUTH_PASSWORD}}. For signup forms and for invalid-login tests, use made-up test data instead. If the focus gives an email address, use exactly that one; otherwise use one at example.com.
 7. NEVER generate assert_visible, click, or fill steps for elements marked "visible": false (such as hidden multi-step form buttons or mobile-only menu buttons on desktop viewports) unless an earlier step reveals them or check_responsive switches to a mobile viewport.
 8. Every test case MUST contain at least one assert_* step that checks the expected_result. A case without one is reported as inconclusive, never as passed.
-9. A form's fields are listed in forms[].inputs with the selector to use. A test of a form MUST include a fill, select or check step for every visible required field before it clicks the submit button, unless the test is about leaving that field empty or invalid. Fill an optional field only when the focus asks for it.
+9. A form's fields are listed in forms[].inputs with the selector to use. A field or button with "opened_by" is hidden until that button is clicked (a panel, tab or pop-up of the page): click the opened_by selector first, after each navigate. A field with "visible": false and no opened_by cannot be reached: never use it. A test of a form MUST include a fill, select or check step for every visible required field before it clicks the submit button, unless the test is about leaving that field empty or invalid. Fill an optional field only when the focus asks for it.
 10. After a submit, NEVER guess a success message or a page that is not in discovered_pages. When a submit must be rejected, assert_url on the form's own route shows that it was. When a submit must create or change something, prove it: navigate to the discovered page that lists such records, search for the new name if the page has a search field, and assert_text with selector "body" and the new name. An assertion that would also hold if the action did nothing (a menu, the theme button, the field just filled) proves nothing: NEVER use one as the only check. assert_text reads the text of the page, not what is typed inside a field.
 11. Pages with "access": "authenticated" open only for a signed-in user. Their tests start already signed in ("session": "authenticated"): do NOT log in again in their steps. Tests of login and sign-up pages, of logging out, and of what visitors can see use "session": "anonymous"; a logout test must first log in with the placeholders from rule 6.
 12. NEVER generate a test that only opens a login or sign-up page. Each test of such a page must submit its form.
@@ -175,6 +175,10 @@ def _prune_element(item: Any) -> Any:
         pruned["required"] = True  # marked with a star for the user, but not in the page's code
     if item.get("visible") is False:
         pruned["visible"] = False
+        opener = item.get("opened_by")
+        if isinstance(opener, dict) and opener.get("selector"):
+            # Hidden until this button is clicked: a test clicks it first (see rule 9).
+            pruned["opened_by"] = {"selector": opener["selector"], "text": str(opener.get("text") or "")[:60]}
     elif isinstance(item.get("options"), list) and item["options"]:
         pruned["options"] = [o.get("text") or o.get("value") for o in item["options"][:10] if isinstance(o, dict)]
     if isinstance(item.get("fields"), list):
@@ -186,7 +190,10 @@ def _prune_element(item: Any) -> Any:
 
 def _shown_last(item: Any) -> tuple[bool, bool]:
     """Sort key: what a user sees on the page itself, then its menus, then hidden elements."""
-    return (item.get("visible") is False, bool(item.get("in_menu"))) if isinstance(item, dict) else (False, False)
+    if not isinstance(item, dict):
+        return (False, False)
+    # A field that a button of the page shows comes before one that nothing shows.
+    return (item.get("visible") is False and not item.get("opened_by"), bool(item.get("in_menu")))
 
 
 def _is_usable_button(button: Any) -> bool:

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowRight, Eye, History, KeyRound, Play, RefreshCw, Search } from 'lucide-react';
+import { ArrowRight, History, KeyRound, Play, RefreshCw, Search } from 'lucide-react';
 import {
   listDiscoveredPages,
   listFrontendAuthProfiles,
@@ -9,19 +9,15 @@ import {
   type FrontendAuthProfileSummary,
 } from '../api/frontendDiscovery';
 import { listCrawlBatches, type CrawlBatch } from '../api/crawlBatches';
-import {
-  enqueueCrawlJob,
-  listProjectJobs,
-  type BackgroundJob,
-  type CrawlAuthentication,
-} from '../api/jobsApi';
+import { enqueueCrawlJob, listProjectJobs, type BackgroundJob, type CrawlAuthentication } from '../api/jobsApi';
 import type { Project } from '../api/projects';
 import { testingPath } from '../components/testing/testingPaths';
 import { useBackgroundJobs } from '../context/BackgroundJobsContext';
 import { ProjectLogins, type SaveTypedLogin } from '../components/projects/ProjectLogins';
 import { formatDateTime } from '../components/dateTime';
 import { PageHeader } from '../components/layout/PageHeader';
-import { groupByCategory, pageCategoryLabel, statusLabel } from '../components/testing/grouping';
+import { statusLabel } from '../components/testing/grouping';
+import { DiscoveredPageList } from '../components/testing/DiscoveredPageList';
 import { BatchSelect } from '../components/testing/TestCaseGroups';
 import {
   Badge,
@@ -31,17 +27,15 @@ import {
   CardHeader,
   ChoiceTabs,
   CollapsibleCard,
-  DataTable,
   EmptyState,
-  GroupSection,
   MoreOptions,
   Input,
   JobProgress,
   Modal,
   Notice,
   Select,
+  StatStrip,
   useToast,
-  type TableColumn,
 } from '../components/ui';
 
 interface DiscoveryHistoryEntry {
@@ -131,9 +125,7 @@ export function FrontendTestingPage({ project, onProjectUpdated }: FrontendTesti
       setPages(discovered);
       setAuthProfiles(profiles);
       const lastCrawl = recentJobs.find((j) => j.job_type === 'website_crawl');
-      setAuthResult(
-        (lastCrawl?.result_reference?.authentication as CrawlAuthentication | undefined) ?? null,
-      );
+      setAuthResult((lastCrawl?.result_reference?.authentication as CrawlAuthentication | undefined) ?? null);
       const crawlHistory: DiscoveryHistoryEntry[] = recentJobs
         .filter((j) => j.job_type === 'website_crawl')
         .map((j) => ({
@@ -168,17 +160,10 @@ export function FrontendTestingPage({ project, onProjectUpdated }: FrontendTesti
     void loadProjectDiscoveryData(projectId);
   }, [projectId, loadProjectDiscoveryData]);
 
-  const activeCrawlJob =
-    activeJobs.find(
-      (j) => j.project_id === projectId && j.job_type === 'website_crawl',
-    ) ?? null;
+  const activeCrawlJob = activeJobs.find((j) => j.project_id === projectId && j.job_type === 'website_crawl') ?? null;
 
   useEffect(() => {
-    if (
-      lastFinishedJob &&
-      lastFinishedJob.project_id === projectId &&
-      lastFinishedJob.job_type === 'website_crawl'
-    ) {
+    if (lastFinishedJob && lastFinishedJob.project_id === projectId && lastFinishedJob.job_type === 'website_crawl') {
       if (lastFinishedJob.status === 'failed' && lastFinishedJob.error_details) {
         setError(lastFinishedJob.error_details);
       }
@@ -261,76 +246,14 @@ export function FrontendTestingPage({ project, onProjectUpdated }: FrontendTesti
       (p) =>
         (accessFilter === 'all' || needsLogin(p) === (accessFilter === 'login')) &&
         (p.url.toLowerCase().includes(q) ||
-        p.route_path.toLowerCase().includes(q) ||
-        (p.title ?? '').toLowerCase().includes(q)),
+          p.route_path.toLowerCase().includes(q) ||
+          (p.title ?? '').toLowerCase().includes(q)),
     );
   }, [pages, pageSearch, accessFilter]);
   const pagesNarrowed = pageSearch.trim() !== '' || accessFilter !== 'all';
   const signedIn = authResult?.status === 'signed_in' || authResult?.status === 'signed_up';
   const loginPageCount = pages.filter(needsLogin).length;
-
-  const pageColumns: TableColumn<DiscoveredPage>[] = [
-    {
-      key: 'url',
-      header: 'Page',
-      render: (p) => (
-        <div title={p.url}>
-          <div className="break-all font-medium text-slate-900">{p.route_path}</div>
-          <div className="text-xs text-slate-500">{p.title ?? 'Untitled'}</div>
-        </div>
-      ),
-    },
-    {
-      key: 'http_status',
-      header: 'Opened',
-      render: (p) =>
-        p.http_status ? (
-          <Badge tone={p.http_status < 400 ? 'green' : 'red'}>
-            {p.http_status < 400 ? 'OK' : `Error ${p.http_status}`}
-          </Badge>
-        ) : (
-          <Badge tone="neutral">—</Badge>
-        ),
-    },
-    {
-      key: 'auth',
-      header: 'Access',
-      render: (p) => (
-        <Badge tone={needsLogin(p) ? 'amber' : 'blue'}>
-          {needsLogin(p) ? 'Needs login' : 'Public'}
-        </Badge>
-      ),
-    },
-    {
-      key: 'elements',
-      header: 'On the page',
-      render: (p) => {
-        const forms = p.interactive_elements?.forms?.length ?? 0;
-        const buttons = p.interactive_elements?.buttons?.length ?? 0;
-        const links = p.navigation_links?.length ?? 0;
-        return (
-          <span className="whitespace-nowrap text-xs text-slate-600">
-            {forms} forms · {buttons} buttons · {links} links
-          </span>
-        );
-      },
-    },
-    {
-      key: 'actions',
-      header: '',
-      className: 'text-right',
-      render: (p) => (
-        <Button
-          variant="ghost"
-          size="sm"
-          icon={<Eye className="h-3.5 w-3.5" />}
-          onClick={() => setSelectedPage(p)}
-        >
-          Inspect
-        </Button>
-      ),
-    },
-  ];
+  const lastCrawlAt = history.find((h) => h.status === 'completed')?.timestamp ?? null;
 
   return (
     <>
@@ -356,7 +279,7 @@ export function FrontendTestingPage({ project, onProjectUpdated }: FrontendTesti
             </Button>
             {pages.length > 0 && (
               <Button
-                variant="secondary"
+                variant="primary"
                 size="sm"
                 icon={<ArrowRight className="h-3.5 w-3.5" />}
                 onClick={() => navigate(testingPath('frontend', 'test-cases', { projectId }))}
@@ -369,6 +292,20 @@ export function FrontendTestingPage({ project, onProjectUpdated }: FrontendTesti
       />
 
       <div className="space-y-5">
+        {pages.length > 0 && (
+          <StatStrip
+            items={[
+              { label: 'Pages found', value: pages.length },
+              { label: 'Behind the login', value: loginPageCount, tone: 'amber' },
+              { label: 'Public', value: pages.length - loginPageCount },
+              {
+                label: 'Last crawl',
+                value: <span className="text-base">{lastCrawlAt ? formatDateTime(lastCrawlAt) : '—'}</span>,
+                hint: authResult ? (signedIn ? 'signed in' : 'public pages only') : undefined,
+              },
+            ]}
+          />
+        )}
         <CollapsibleCard
           title="Website login"
           icon={<KeyRound className="h-4 w-4" />}
@@ -392,10 +329,7 @@ export function FrontendTestingPage({ project, onProjectUpdated }: FrontendTesti
         </CollapsibleCard>
 
         <Card>
-          <CardHeader
-            title="Crawl the website"
-            description="Opens the pages of this website and lists them below."
-          />
+          <CardHeader title="Crawl the website" description="Opens the pages of this website and lists them below." />
           <CardBody className="space-y-4">
             {error && <Notice tone="error">{error}</Notice>}
 
@@ -448,7 +382,7 @@ export function FrontendTestingPage({ project, onProjectUpdated }: FrontendTesti
               </Button>
             </div>
 
-            <label className="flex items-start gap-2.5 text-sm text-slate-700">
+            <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-slate-200 bg-slate-50/60 px-3.5 py-3 text-sm text-slate-700 hover:border-blue-200 hover:bg-blue-50/40">
               <input
                 type="checkbox"
                 className="mt-0.5 shrink-0"
@@ -456,7 +390,10 @@ export function FrontendTestingPage({ project, onProjectUpdated }: FrontendTesti
                 onChange={(e) => setGenerateTests(e.target.checked)}
                 disabled={discovering}
               />
-              Generate tests for every page afterwards (they run only when you click Execute)
+              <span>
+                <span className="block font-medium text-slate-800">Generate tests for every page afterwards</span>
+                <span className="block text-xs text-slate-500">They run only when you click Execute.</span>
+              </span>
             </label>
             {mayConfirmSignup && (
               <label className="flex items-start gap-2.5 text-sm text-amber-800">
@@ -468,8 +405,7 @@ export function FrontendTestingPage({ project, onProjectUpdated }: FrontendTesti
                   disabled={discovering}
                 />
                 <span>
-                  This is a production site: allow this crawl to create one real account with{' '}
-                  {project.signup_email}
+                  This is a production site: allow this crawl to create one real account with {project.signup_email}
                 </span>
               </label>
             )}
@@ -576,11 +512,7 @@ export function FrontendTestingPage({ project, onProjectUpdated }: FrontendTesti
             action={
               batches.length > 0 && (
                 <div className="w-full sm:w-72">
-                  <BatchSelect
-                    batches={batches}
-                    value={batchId}
-                    onChange={(value) => void showBatch(value)}
-                  />
+                  <BatchSelect batches={batches} value={batchId} onChange={(value) => void showBatch(value)} />
                 </div>
               )
             }
@@ -618,17 +550,12 @@ export function FrontendTestingPage({ project, onProjectUpdated }: FrontendTesti
                 }
               />
             )}
-            {groupByCategory(filteredPages, (p) => p.category ?? 'other').map((group) => (
-              <GroupSection
-                // Long lists start folded; searching or filtering unfolds what was found.
-                key={`${batchId}-${group.category}-${pagesNarrowed}`}
-                label={pageCategoryLabel(group.category)}
-                count={group.items.length}
-                defaultOpen={pagesNarrowed || pages.length <= 12}
-              >
-                <DataTable flush columns={pageColumns} data={group.items} rowKey={(p) => p.id} />
-              </GroupSection>
-            ))}
+            <DiscoveredPageList
+              pages={filteredPages}
+              unfolded={pagesNarrowed || pages.length <= 12}
+              listKey={`${batchId}-${pagesNarrowed}`}
+              onInspect={setSelectedPage}
+            />
           </CardBody>
         </Card>
 
@@ -651,10 +578,8 @@ export function FrontendTestingPage({ project, onProjectUpdated }: FrontendTesti
                     <span className="min-w-0 break-words text-slate-700">{item.startUrl}</span>
                   </div>
                   <div className="text-slate-500">
-                    {item.status === 'completed'
-                      ? `${item.pagesCount} page(s) discovered`
-                      : item.errorMessage}{' '}
-                    · {formatDateTime(item.timestamp)}
+                    {item.status === 'completed' ? `${item.pagesCount} page(s) discovered` : item.errorMessage} ·{' '}
+                    {formatDateTime(item.timestamp)}
                   </div>
                 </div>
               ))}

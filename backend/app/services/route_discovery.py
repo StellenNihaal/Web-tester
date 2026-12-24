@@ -24,6 +24,7 @@ from app.security.credential_vault import decrypt_credentials
 from app.security.execution_policy import DomainRateLimiter
 from app.security.target_validation import TargetValidationError, is_domain_allowed, validate_target_url
 from app.services.page_classifier import classify_page
+from app.services.page_panels import explore_panels, mark_opened_fields
 from app.services.website_analyzer import AnalyzedPage, analyze_page, normalize_link
 
 logger = logging.getLogger(__name__)
@@ -85,6 +86,8 @@ class CrawlConfig:
     skip_repeated_pages: bool = False
     max_visitor_pages: int | None = None  # the part of max_pages for the crawl without the login
     max_visitor_duration_s: int | None = None  # for that crawl, and again for checking which pages need the login
+    # Open the panels, tabs and pop-ups of a page to see the fields they hold (see page_panels). Changes nothing.
+    explore_panels: bool = True
 
     @classmethod
     def automatic(cls, **options: Any) -> "CrawlConfig":
@@ -313,6 +316,13 @@ class RouteDiscoveryService:
             if crashed:
                 raise RuntimeError("Page crashed during DOM analysis.")
 
+            panels: list[dict[str, Any]] = []
+            if cfg.explore_panels and http_status is not None and http_status < 400:
+                try:
+                    panels = explore_panels(page, final_url_raw, snapshot.interactive_elements, timeout_ms=cfg.timeout_ms)
+                except Exception as exc:  # noqa: BLE001 - looking inside only adds to what was found
+                    logger.warning("Could not look inside the panels of %s: %s", norm_current, exc)
+
             classified_net = self._classify_network_errors(
                 page_network_errors, project.allowed_domains
             )
@@ -354,6 +364,8 @@ class RouteDiscoveryService:
                     "failure_details": failure_details,
                 }
             )
+            if panels:
+                mark_opened_fields(enriched, panels)
 
             entry = _CrawlEntry(
                 original_url=norm_current,
