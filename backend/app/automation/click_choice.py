@@ -94,6 +94,13 @@ def name_of(locator: Locator) -> str:
         return ""
 
 
+# "Login With Gmail" is another way to sign in: never the button a test means by "Login".
+_OTHER_SIGN_IN_RE = re.compile(
+    r"\b(g-?mail|google|facebook|apple|microsoft|azure|outlook|github|gitlab|linkedin|twitter|x\.com|okta|sso|saml|otp|magic link)\b",
+    re.I,
+)
+
+
 def find_by_name(root: Page | Frame, wanted: str) -> tuple[Locator, str] | None:
     """The only element that a user would call `wanted`, or None when there is none or more than one."""
     words = _words(wanted)
@@ -108,6 +115,8 @@ def find_by_name(root: Page | Frame, wanted: str) -> tuple[Locator, str] | None:
     for candidate in candidates:
         extra = len(_words(candidate["name"]) - words)
         if words <= _words(candidate["name"]) and extra <= 2:
+            if _OTHER_SIGN_IN_RE.search(candidate["name"]) and not _OTHER_SIGN_IN_RE.search(wanted):
+                continue
             if not RISKY_RE.search(candidate["name"]) or RISKY_RE.search(wanted):
                 fitting.append((extra, candidate))
     closest = [c for extra, c in fitting if extra == min(e for e, _ in fitting)]
@@ -124,7 +133,7 @@ def choose(root: Page | Frame, step: dict[str, Any], found: Locator) -> tuple[Lo
     words, shown = _words(wanted), _words(actual)
     if not words or RISKY_RE.search(wanted):
         return found, None
-    risky = bool(RISKY_RE.search(actual))
+    risky = bool(RISKY_RE.search(actual)) or bool(_OTHER_SIGN_IN_RE.search(actual) and not _OTHER_SIGN_IN_RE.search(wanted))
     # "Save" fits "Save settings" and the other way round; "Discard changes" does not fit "Save changes".
     if not risky and shown and (words <= shown or shown <= words):
         return found, None

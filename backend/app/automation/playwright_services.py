@@ -33,6 +33,7 @@ from app.automation.setting_fields import (
 )
 from app.automation.choice_pages import pass_choice_page
 from app.automation.confirm_dialogs import answer_confirmation
+from app.automation.menus import menu_note, open_menu_for
 from app.automation.required_fields import asked_for, complete_required_fields, is_save_click, should_complete
 from app.automation.click_choice import RiskyClickError, choose, close_pop_up, dialogs_open, find_by_name, wanted_name
 from app.automation.styled_controls import choose_option, is_styled, set_ticked
@@ -1097,6 +1098,13 @@ class ActionExecutor:
         try:
             found = LocatorService.prepare_actionable_locator(page, step, ctx, require_enabled=True)
         except BlockedTestError:
+            hidden = (ctx.get("element_diagnostics") or {}).get("state") == "hidden"
+            if hidden and step.get("selector"):
+                opened = open_menu_for(page, root.locator(str(step["selector"])).first)
+                if opened is not None:
+                    ctx.pop("element_diagnostics", None)
+                    _note(ctx, menu_note(opened, wanted_name(step)))
+                    return LocatorService.prepare_actionable_locator(page, step, ctx, require_enabled=True)
             # Not there, hidden, greyed out or several of them: is there one that has the wanted name?
             other = find_by_name(root, wanted_name(step)) if may_search else None
             if other is None or (ctx.get("element_diagnostics") or {}).get("state") in ("disabled", "covered"):

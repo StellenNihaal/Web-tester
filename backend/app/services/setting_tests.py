@@ -40,6 +40,7 @@ _REFUSED_RE = re.compile(
     r"|too (long|short)|not (be )?(saved|accepted|created))",
     re.I,
 )
+_TEXT_TYPES = frozenset({"text", "textarea", "email", "number", "tel"})
 _NAME_KEYS = ("text", "label", "aria_label", "title", "placeholder", "name", "id")
 
 
@@ -106,7 +107,8 @@ def _save_button(buttons: dict[str, dict[str, Any]], names: re.Pattern[str] = _S
 
 
 def choose_required_lists(case: FrontendGeneratedCase, pages: dict[str, DiscoveredPage], route_of: Any) -> FrontendGeneratedCase:
-    """Choose something in each required list that a "create" test forgot; the website would refuse the form without it."""
+    """Fill in each required field that a "create" test forgot (a list: its first choice; a text: a test value);
+    the website would refuse the form without it. Passwords are left to the run, which makes one up."""
     from app.services.prompt_templates import _prune_element
 
     page = pages.get(route_of(case.target_route))
@@ -123,23 +125,46 @@ def choose_required_lists(case: FrontendGeneratedCase, pages: dict[str, Discover
     missing: list[FrontendActionStep] = []
     for selector, field in fields.items():
         options = [o for o in field.get("options") or [] if isinstance(o, dict) and o.get("value") and o.get("text")]
+        kind = field.get("type") or field.get("tag")
         if (
             id(field) in used
-            or field.get("tag") != "select"
             or field.get("visible") is False
             or field.get("in_menu")
-            or not options
             or not _prune_element(field).get("required")
+            or (field.get("tag") == "select" and not options)
+            or (field.get("tag") != "select" and kind not in _TEXT_TYPES)
         ):
             continue
         used.add(id(field))
-        name = re.sub(r"[\s*]+$", "", str(field.get("label") or field.get("near_text") or "required"))
-        missing.append(
-            FrontendActionStep(action="select", selector=selector, value=options[0]["text"], target_description=f"{name} list")
-        )
+        name = re.sub(r"[\s*]+$", "", str(field.get("label") or field.get("near_text") or field.get("placeholder") or "required"))
+        if field.get("tag") == "select":
+            step = FrontendActionStep(action="select", selector=selector, value=options[0]["text"], target_description=f"{name} list")
+        else:
+            value = {"email": "qa{{UNIQUE}}@example.com", "number": "1", "tel": "5550100"}.get(kind, f"QA {name[:30]} {{{{UNIQUE}}}}")
+            step = FrontendActionStep(action="fill", selector=selector, value=value, target_description=f"{name} field")
+        missing.append(step)
     if not missing:
         return case
     return case.model_copy(update={"steps": [*case.steps[:save], *missing, *case.steps[save:]]})
+
+
+_MADE_UP_OLD_VALUE_RE = re.compile(r"^\W*(original|previous|old|initial|default)\b", re.I)
+
+
+def put_back_for_real(case: FrontendGeneratedCase) -> FrontendGeneratedCase:
+    """An edit test that "puts the old value back" by typing "Original Name" renames the record for good.
+    The tool knows the value the field had before the test, so it puts back that one (restore_value)."""
+    changed: set[str] = set()
+    steps: list[FrontendActionStep] = []
+    for step in case.steps:
+        if step.action == "fill" and step.selector in changed and _MADE_UP_OLD_VALUE_RE.match(str(step.value or "")):
+            step = FrontendActionStep(action="restore_value", selector=step.selector, target_description=step.target_description)
+        elif step.action in CHANGING_ACTIONS and step.selector:
+            changed.add(step.selector)
+        steps.append(step)
+    if all(a is b for a, b in zip(steps, case.steps)):
+        return case
+    return case.model_copy(update={"steps": steps})
 
 
 def unclear_click(case: FrontendGeneratedCase, pages: dict[str, DiscoveredPage], route_of: Any) -> str | None:

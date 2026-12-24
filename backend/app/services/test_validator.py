@@ -15,7 +15,7 @@ from app.schemas.test_generation import (
     FrontendGenerationOutput,
 )
 from app.services.selector_grounding import use_crawled_selectors
-from app.services.setting_tests import choose_required_lists, saves_data, strengthen, unclear_click
+from app.services.setting_tests import choose_required_lists, put_back_for_real, saves_data, strengthen, unclear_click
 from app.services.website_analyzer import password_form
 
 logger = logging.getLogger(__name__)
@@ -225,6 +225,7 @@ def validate_frontend_generation(
         problem = problem or unclear_click(case, pages_by_route, normalize_route)
         if problem is None:
             case = choose_required_lists(case, pages_by_route, normalize_route)
+            case = put_back_for_real(case)
             case = strengthen(case, pages_by_route, normalize_route, may_change_data=may_change_data)
             if not may_change_data and (case.is_destructive or saves_data(case.title, case.steps)):
                 problem = "it changes data, which is not allowed on a production website"

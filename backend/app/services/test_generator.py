@@ -7,6 +7,7 @@ from collections.abc import Callable
 from typing import Any, Protocol
 
 import httpx
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.automation.auth_manager import find_project_profile
@@ -26,6 +27,7 @@ from app.services.baseline_tests import (
     page_opens_case,
 )
 from app.services.openrouter_client import OpenRouterClient, OpenRouterError
+from app.services.site_lessons import lessons_for
 from app.services.prompt_templates import (
     BACKEND_SYSTEM_PROMPT,
     FRONTEND_SYSTEM_PROMPT,
@@ -426,6 +428,7 @@ class GeminiClient:
 # More in one request takes the AI so long that the request can time out, and then nothing is left.
 # Fewer, larger requests: the AI's daily limit counts requests, not tests.
 _TESTS_PER_REQUEST = 15
+_CODE_RE = re.compile(r"^\[[A-Z]+-\d+\]\s*")  # "[FE-004] " before a stored title
 _FEWEST_TESTS_PER_REQUEST = 4  # an answer cut off for length is asked again with half as many tests, down to this
 _AI_TIME_BUDGET_S = 2700  # for all page groups of one job, so its results are saved before the job's time limit
 
@@ -619,6 +622,8 @@ class TestGeneratorService:
         if cover_all_pages:
             return self._generate_for_every_page(project, pages, auth_summaries, focus, progress_cb)
         rag_result = self._frontend_knowledge(project, pages, focus)
+        lessons = self._lessons(project)
+        earlier = self._earlier_tests(project)  # tests of other batches: new ones should not repeat them
         cases: list[FrontendGeneratedCase] = []
         stored: list[TestCase] = []  # each part is saved when it is written, so its tests show while the rest is written
         size = _TESTS_PER_REQUEST  # smaller when an answer comes back cut off for being too long
@@ -646,7 +651,8 @@ class TestGeneratorService:
                     max_cases=wanted,
                     focus=focus,
                     rag_chunks=rag_result.chunks if rag_result else None,
-                    already_covered=[f"{c.title} ({c.target_route})" for c in cases] or None,
+                    already_covered=[*earlier, *(f"{c.title} ({c.target_route})" for c in cases)] or None,
+                    lessons=lessons,
                 )
                 try:
                     with _WhileAIWrites(progress_cb, slice_start, slice_end, say):
@@ -681,6 +687,26 @@ class TestGeneratorService:
         if progress_cb:
             progress_cb(90, f"{len(stored)} test(s) saved")
         return stored
+
+    def _lessons(self, project: Project) -> list[str]:
+        """What earlier runs on this website taught, see site_lessons. Never a reason to stop writing tests."""
+        try:
+            return lessons_for(self.db, project.id)
+        except Exception:  # noqa: BLE001 - the lessons only help
+            logger.warning("The lessons from earlier runs could not be read", exc_info=True)
+            return []
+
+    def _earlier_tests(self, project: Project, limit: int = 40) -> list[str]:
+        try:
+            rows = self.db.execute(
+                select(TestCase.title, TestCase.target_identifier)
+                .where(TestCase.project_id == project.id, TestCase.module_type == "frontend")
+                .order_by(TestCase.id.desc())
+                .limit(limit)
+            ).all()
+        except Exception:  # noqa: BLE001
+            return []
+        return [f"{_CODE_RE.sub('', str(title))} ({target})" for title, target in rows]
 
     def _frontend_knowledge(self, project: Project, pages: list[DiscoveredPage], focus: str | None) -> Any:
         return self._retrieve_qa_knowledge(
@@ -759,6 +785,7 @@ class TestGeneratorService:
         if not pages:
             raise ValueError("None of the discovered pages could be opened. Run frontend discovery again.")
         baseline = self._auth_baseline(project, pages)
+        lessons = self._lessons(project)
         covered_titles = [f"{c.title} ({c.target_route})" for c in baseline]
         ai_cases: list[FrontendGeneratedCase] = []
         answers: list[tuple[list[FrontendGeneratedCase], Any]] = []  # the cases of each group and the knowledge used
@@ -783,6 +810,7 @@ class TestGeneratorService:
                 rag_chunks=rag_result.chunks if rag_result else None,
                 cover_each_page=True,
                 already_covered=covered_titles,
+                lessons=lessons,
             )
             try:
                 raw_json = self.llm_client.generate_json(FRONTEND_SYSTEM_PROMPT, prompt)
