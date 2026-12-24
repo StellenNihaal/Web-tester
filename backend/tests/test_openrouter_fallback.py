@@ -129,7 +129,34 @@ def test_only_the_prompt_and_the_key_are_sent(services: Services, monkeypatch: p
     assert services.headers[-1] == {"Authorization": "Bearer openrouter-key"}
     assert [m["content"] for m in services.bodies[-1]["messages"]] == ["system", "user"]
     assert services.bodies[-1]["provider"] == {"data_collection": "deny"}
+    assert services.bodies[-1]["reasoning"] == {"effort": "low"}
 
     monkeypatch.setattr(settings, "OPENROUTER_MODEL", "z-ai/glm-5.3:free")
     ask()
     assert services.bodies[-1]["model"] == "z-ai/glm-5.3:free" and "provider" not in services.bodies[-1]
+    assert "models" not in services.bodies[-1]
+    assert services.bodies[-1]["reasoning"] == {"enabled": False}  # thinking could use up the whole answer
+
+
+def test_several_free_models_are_tried_in_turn(services: Services, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "OPENROUTER_MODEL", "z-ai/glm-5.3:free, nvidia/nemotron-3.5-super-vl:free")
+    services.gemini = (429, DAILY_LIMIT)
+    assert "openrouter" in ask()
+    body = services.bodies[-1]
+    assert body["model"] == "z-ai/glm-5.3:free"
+    assert body["models"] == ["z-ai/glm-5.3:free", "nvidia/nemotron-3.5-super-vl:free"]
+    assert "provider" not in body
+
+
+@pytest.mark.parametrize(
+    ("message", "reason"),
+    [
+        ("Provider returned error", "free OpenRouter models are busy right now"),
+        ("Rate limit exceeded: free-models-per-day. Add 10 credits", "free OpenRouter requests are used up"),
+    ],
+)
+def test_busy_and_used_up_free_models_are_told_apart(services: Services, message: str, reason: str) -> None:
+    services.gemini, services.openrouter = (429, DAILY_LIMIT), (429, {"error": {"code": 429, "message": message}})
+    with pytest.raises(GeminiAPIError) as failure:
+        ask()
+    assert reason in failure.value.detail and failure.value.status_code == 429

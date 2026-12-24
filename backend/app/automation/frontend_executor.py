@@ -39,7 +39,8 @@ from app.automation.playwright_services import (
     LocatorService,
     NavigationService,
 )
-from app.automation.confirm_dialogs import close_leftover_message
+from app.automation.required_fields import EXPECTS_REFUSAL_RE
+from app.automation.confirm_dialogs import close_late_messages, close_leftover_message
 from app.automation.setting_fields import remembered_fields
 from app.automation.step_review import (
     SHORT_TIMEOUT_MS,
@@ -1015,8 +1016,12 @@ class FrontendExecutor:
                     "expects_homepage": scenario.expects_homepage,
                     # May answer "Yes" to the website's "Are you sure?": only for an approved data-changing test.
                     "may_change_data": bool(test_case.is_destructive) and project.environment_type != "production",
+                    # A test of a refused form expects "… is required": then the tool never fills the field in.
+                    "expects_refusal": bool(EXPECTS_REFUSAL_RE.search(test_case.title or "")),
                     "next_step": None,
+                    "current_step": None,
                 }
+                close_late_messages(page, exec_ctx, _ACTS_ON_PAGE)
 
                 if scenario.start_url:
                     t_nav = time.monotonic()
@@ -1054,6 +1059,7 @@ class FrontendExecutor:
 
                     action = step.get("action")
                     exec_ctx["next_step"] = steps_list[idx] if idx < len(steps_list) else None
+                    exec_ctx["current_step"] = step
                     current_action = str(action) if action else None
                     current_selector = (
                         step.get("selector")

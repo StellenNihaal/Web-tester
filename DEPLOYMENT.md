@@ -12,7 +12,7 @@
      ```
    - `SECRET_KEY` — strong random 64-character secret
    - `GEMINI_API_KEY` — Google Gemini API key
-   - `OPENROUTER_API_KEY` (optional) — second AI service, asked only when Gemini fails or its limit is reached. `OPENROUTER_MODEL` chooses the model. The same prompts (addresses, titles and forms of the crawled pages, never passwords) then go to OpenRouter; models that end in `:free` may keep them for training. Knowledge search (RAG) always needs the Gemini key
+   - `OPENROUTER_API_KEY` (optional) — second AI service, asked only when Gemini fails or its limit is reached. `OPENROUTER_MODEL` chooses the model, or several separated by commas: OpenRouter then tries the next when one is busy or down (useful for `:free` models, which work with a zero balance, about 50 requests a day). The same prompts (addresses, titles and forms of the crawled pages, never passwords) then go to OpenRouter; models that end in `:free` may keep them for training, and are asked without thinking time (Nemotron otherwise spent its whole answer thinking and wrote no tests). An answer cut off for length is asked again for fewer tests at a time (15, 7, then 4). Knowledge search (RAG) always needs the Gemini key
    - `DATABASE_URL` — MySQL connection string (`mysql+pymysql://user:pass@host:3306/web_tester`)
 
 ---

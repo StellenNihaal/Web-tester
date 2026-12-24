@@ -27,6 +27,10 @@ def _error(code: object, message: object) -> OpenRouterError:
     status = code if isinstance(code, int) else 502
     text = str(redact_sensitive_data(str(message or "")))[:200]
     detail = _REASONS.get(status) or f"OpenRouter error {status}{f': {text}' if text else ''}"
+    if status == 429 and "free-models-per-day" in text:
+        detail = "Today's free OpenRouter requests are used up"
+    elif status == 429 and "provider returned error" in text.lower():
+        detail = "The free OpenRouter models are busy right now. Try again in a few minutes"
     return OpenRouterError(429 if status == 429 else 502, detail)
 
 
@@ -35,12 +39,14 @@ class OpenRouterClient:
 
     def __init__(self, api_key: str | None = None, model: str | None = None, timeout_s: float = 240.0) -> None:
         self.api_key = (api_key if api_key is not None else settings.OPENROUTER_API_KEY).strip()
-        self.model = (model if model is not None else settings.OPENROUTER_MODEL).strip()
+        # One model, or several separated by commas: OpenRouter tries the next when one is busy or down.
+        self.models = [m.strip() for m in (model if model is not None else settings.OPENROUTER_MODEL).split(",") if m.strip()]
+        self.model = ", ".join(self.models)
         self.timeout_s = timeout_s
 
     def generate_json(self, system_prompt: str, user_prompt: str) -> str:
         body: dict[str, Any] = {
-            "model": self.model,
+            "model": self.models[0] if self.models else "",
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
@@ -50,7 +56,12 @@ class OpenRouterClient:
             "max_tokens": 16384,
             "reasoning": {"effort": "low"},
         }
-        if not self.model.endswith(":free"):
+        if len(self.models) > 1:
+            body["models"] = self.models
+        if any(m.endswith(":free") for m in self.models):
+            # Free models can spend the whole answer length on thinking and write nothing (seen with Nemotron).
+            body["reasoning"] = {"enabled": False}
+        else:
             # The prompt describes pages behind a login: only providers that do not keep it for training.
             # Free models are mostly offered by providers that do, so there it would leave none.
             body["provider"] = {"data_collection": "deny"}

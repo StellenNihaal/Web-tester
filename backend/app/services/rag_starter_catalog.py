@@ -97,7 +97,120 @@ STARTER_QA_KNOWLEDGE_CATALOG: list[dict[str, Any]] = [
             "# API Contract & Negative Testing\n"
             "- Verify expected 2xx status codes, Content-Type headers, and required JSON response keys on valid requests.\n"
             "- Test missing required fields, invalid types, and constraint violations expecting 400 or 422 validation responses.\n"
-            "- Treat HTTP 409 or explicit duplicate messages as duplicate-resource rejection; treat 5xx errors as server/inconclusive failures."
+            "- Treat HTTP 409 or explicit duplicate messages as duplicate-resource rejection; treat 5xx errors as server/inconclusive failures.\n"
+            "- Base every request on an endpoint that was discovered: its method, path, parameters and an example body of the right shape.\n"
+            "- For each important endpoint write one valid request first, then the most likely negative ones (missing field, no token)."
+        ),
+    },
+    {
+        "title": "API Status Codes: What Each Response Means for a Test",
+        "category": "expected_outcomes",
+        "source_name": "WebTester QA Knowledge Base",
+        "source_ref": "WT-KB-API-02",
+        "version": "1.0",
+        "applicable_scope": "backend",
+        "trust_level": "curated_official",
+        "tags": ["api", "status_codes", "expected_status_codes", "200", "201", "204", "400", "401", "403", "404", "405", "409", "422", "429", "500"],
+        "content": (
+            "# Choosing expected_status_codes\n"
+            "- GET of an existing resource or list: 200. A list that is empty is still 200 with an empty array, not 404.\n"
+            "- POST that creates something: 201 (some APIs answer 200). List both [200, 201] unless the API documents one.\n"
+            "- DELETE or an update without a body in the answer: 204 or 200. PUT/PATCH that returns the record: 200.\n"
+            "- Malformed JSON, missing required fields or wrong types: 400 or 422. List both when the framework is unknown.\n"
+            "- No token, expired token or wrong token: 401. Signed in but not allowed: 403. Some APIs hide forbidden records with 404.\n"
+            "- Unknown id in the path: 404. Wrong HTTP method on a known path: 405.\n"
+            "- Duplicate unique value (email, code, name): 409, or 400/422 with a message naming the duplicate.\n"
+            "- Too many requests: 429 with a Retry-After header. Do not send bursts to provoke it.\n"
+            "- Any 5xx on a valid or invalid request is a server problem: an API should answer bad input with 4xx, never 500.\n"
+            "- A 3xx redirect to a login page on an API call usually means the session was not sent; it is not a pass."
+        ),
+    },
+    {
+        "title": "API Response Checks: Body, Schema, Headers and Speed",
+        "category": "testing_techniques",
+        "source_name": "WebTester QA Knowledge Base",
+        "source_ref": "WT-KB-API-03",
+        "version": "1.0",
+        "applicable_scope": "backend",
+        "trust_level": "curated_official",
+        "tags": ["api", "json", "schema", "required_json_keys", "json_schema", "expected_json", "content_type", "headers", "response_time"],
+        "content": (
+            "# Checking more than the status code\n"
+            "- A 200 with the wrong body is still a bug: check required_json_keys for the fields a client needs (id, name, status, created_at).\n"
+            "- Use json_schema to check types: ids are integers or strings, dates are strings, lists are arrays, money is a number.\n"
+            "- Use expected_json only for values the request decides (the name just sent, the id in the path, a status filter).\n"
+            "  Never expect values that change by themselves: timestamps, generated ids, counts of live data, tokens.\n"
+            "- JSON endpoints should answer Content-Type application/json. HTML in an API answer often means an error page or a login redirect.\n"
+            "- Paginated lists: check page size limits, that page 2 differs from page 1, and the total/next fields.\n"
+            "- Error answers should carry a readable message or error field, and never a stack trace, SQL text, file paths or secrets.\n"
+            "- Response time: simple reads usually under 1000 ms, searches and reports under 3000 ms. Use max_response_time_ms for slow-endpoint checks.\n"
+            "- Security headers worth checking on API answers: X-Content-Type-Options: nosniff, and no Server header version details."
+        ),
+    },
+    {
+        "title": "API Input Validation and Negative Test Ideas",
+        "category": "edge_cases",
+        "source_name": "WebTester QA Knowledge Base",
+        "source_ref": "WT-KB-API-04",
+        "version": "1.0",
+        "applicable_scope": "backend",
+        "trust_level": "curated_official",
+        "tags": ["api", "negative", "validation", "boundaries", "400", "422", "empty", "null", "types", "length"],
+        "content": (
+            "# Negative and boundary requests\n"
+            "- One wrong thing per test, so a failure points at one field.\n"
+            "- Missing required field; field sent as null; empty string; only spaces.\n"
+            "- Wrong type: text where a number is expected, a number where text is expected, an object where a list is expected.\n"
+            "- Lengths: exactly the maximum, one over the maximum, very long text (a few thousand characters).\n"
+            "- Numbers: 0, negative, decimal where whole numbers are expected, very large values.\n"
+            "- Dates: invalid date (2026-02-30), wrong format, end before start, far past and far future.\n"
+            "- Email and phone fields: missing @, spaces, invalid country code.\n"
+            "- Enumerations (status, role, type): a value that is not in the allowed list, and different letter case.\n"
+            "- Unknown extra fields should be ignored or rejected, never stored or allowed to change protected fields (role, is_admin, owner_id).\n"
+            "- Query parameters: page=0, page=-1, limit=100000, sort by an unknown field, search text with quotes and special characters.\n"
+            "- Expected: 400 or 422 with a message naming the field, and nothing saved. A 500 or a 200 that saves bad data is a bug."
+        ),
+    },
+    {
+        "title": "API Authentication and Access Control Checks (Safe)",
+        "category": "owasp_wstg",
+        "source_name": "WebTester Curated OWASP API Security Summary",
+        "source_ref": "OWASP-API-Security-Top-10-2023 API1-API5 (Original QA Summary)",
+        "version": "1.0",
+        "applicable_scope": "backend",
+        "trust_level": "curated_official",
+        "tags": ["api", "security", "authentication", "authorization", "bola", "idor", "401", "403", "token", "mass_assignment"],
+        "content": (
+            "# Access checks that use only the tester's own authorised account\n"
+            "- Each protected endpoint without any token or cookie: expect 401 (or 403), and no data in the body.\n"
+            "- With an obviously invalid token (random text): expect 401, never 200 and never 500.\n"
+            "- Object access: ask for an id that does not exist (very large number) and expect 404, not a 500 or someone's data.\n"
+            "- Do not guess or walk through other users' ids, and do not try to break or bypass login, CAPTCHA, OTP or MFA.\n"
+            "- Mass assignment: on create or update, send an extra protected field (role, is_admin, balance) and check it is not applied.\n"
+            "- Answers must never contain passwords, password hashes, tokens, secret keys or other users' personal data.\n"
+            "- Login endpoint: wrong password and unknown user should give the same message, so users cannot be discovered.\n"
+            "- A public endpoint that returns private data without a token is a critical finding."
+        ),
+    },
+    {
+        "title": "API Workflow, Side Effects and Destructive Requests",
+        "category": "testing_fundamentals",
+        "source_name": "WebTester QA Knowledge Base",
+        "source_ref": "WT-KB-API-05",
+        "version": "1.0",
+        "applicable_scope": "backend",
+        "trust_level": "curated_official",
+        "tags": ["api", "crud", "destructive", "is_destructive", "idempotency", "delete", "post", "put", "patch", "priority"],
+        "content": (
+            "# Which API tests change data, and what to test first\n"
+            "- GET, HEAD and OPTIONS read only. POST, PUT, PATCH and DELETE change data: mark them is_destructive true,\n"
+            "  except POST calls that only read (search, filter, login, validate, calculate, preview).\n"
+            "- Destructive tests run only after approval and never against production; prefer test data the team created for testing.\n"
+            "- Idempotency: the same PUT twice gives the same result; a second DELETE of the same id gives 404 or 204, never 500.\n"
+            "- A create followed by a read should return what was sent; an update should change only the fields sent.\n"
+            "- Highest priority first: sign in, listing and reading the main business records (bookings, orders, queues, customers),\n"
+            "  access without a token, validation of the main create endpoints, then reports, settings and rarely used endpoints.\n"
+            "- Endpoints that send email, SMS or payments are critical and destructive; never call them with real customer details."
         ),
     },
     {

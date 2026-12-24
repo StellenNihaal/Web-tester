@@ -25,6 +25,7 @@ import {
 import { Severity } from '../components/testing/Severity';
 import { ResultWindow } from '../components/testing/ResultWindow';
 import { useBackgroundJobs } from '../context/BackgroundJobsContext';
+import { RunningNow, runningRuns } from '../components/testing/RunningNow';
 import { moduleFromPath, testingPath } from '../components/testing/testingPaths';
 import {
   Badge,
@@ -62,7 +63,7 @@ export function ExecutionDetailPage() {
   const [inspectedId, setInspectedId] = useState<number | null>(null);
   /** A test was started again from its result window; the page keeps looking until it is done. */
   const [rerunJobId, setRerunJobId] = useState<number | null>(null);
-  const { lastFinishedJob } = useBackgroundJobs();
+  const { activeJobs, lastFinishedJob } = useBackgroundJobs();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const loadRunData = useCallback(async () => {
@@ -132,6 +133,9 @@ export function ExecutionDetailPage() {
   const shownResults = severityFilter
     ? newestFirst.filter((r) => testCases[r.test_case_id]?.severity === severityFilter)
     : newestFirst;
+
+  // The tests of this page's runs that are still going, and how far each run is.
+  const goingOn = runningRuns(activeJobs, isBatch ? activeRunIds : run ? [run.id] : [], results);
 
   const running =
     rerunJobId !== null || (isBatch ? activeRunIds.length > 0 : run?.status === 'queued' || run?.status === 'running');
@@ -368,6 +372,8 @@ export function ExecutionDetailPage() {
           </>
         }
       />
+
+      <RunningNow runs={goingOn} titles={Object.fromEntries(Object.values(testCases).map((tc) => [tc.id, tc.title]))} />
 
       <div className="mb-5">
         <StatStrip

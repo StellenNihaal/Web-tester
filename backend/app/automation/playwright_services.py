@@ -4,7 +4,7 @@ import random
 import time
 from dataclasses import dataclass
 from typing import Any, Callable
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 from playwright.sync_api import (
     Error as PlaywrightError,
@@ -31,7 +31,9 @@ from app.automation.setting_fields import (
     state_in_words,
     visible_messages,
 )
+from app.automation.choice_pages import pass_choice_page
 from app.automation.confirm_dialogs import answer_confirmation
+from app.automation.required_fields import asked_for, complete_required_fields, is_save_click, should_complete
 from app.automation.click_choice import RiskyClickError, choose, close_pop_up, dialogs_open, find_by_name, wanted_name
 from app.automation.styled_controls import choose_option, is_styled, set_ticked
 from app.config import settings
@@ -553,6 +555,25 @@ _VISIBILITY_ACTIONS = frozenset({"assert_visible", "wait_for_selector"})
 _SELECT_ACTIONS = frozenset({"select", "select_option"})
 
 
+_NAMED_FIELD_RE = re.compile(r"""^(input|select|textarea)?\[name=["']([\w.-]+)["']\]$""")
+
+
+def _same_field_selectors(selector: str) -> list[str]:
+    """Other ways websites name the field `input[name="x"]`: Livewire, Alpine, Vue, Angular, or its id."""
+    match = _NAMED_FIELD_RE.match(selector.strip())
+    if not match:
+        return []
+    tag, key = match.group(1) or "", match.group(2)
+    escaped = key.replace(".", "\\.")
+    models = [f'{tag}[{attr}="{key}"]' for attr in ("x-model", "v-model", "ng-model", "formcontrolname")]
+    return [
+        f'{tag}[wire\\:model="{key}"]',
+        *(f'{tag}[wire\\:model\\.{mod}="{key}"]' for mod in ("live", "defer", "lazy", "blur")),
+        *models,
+        f"{tag}#{escaped}",
+    ]
+
+
 def _short_list(texts: list[str], limit: int = 3) -> str:
     """The first few distinct messages in one readable line."""
     distinct = list(dict.fromkeys(t.strip()[:300] for t in texts))
@@ -759,6 +780,14 @@ class LocatorService:
             alt_loc = root.locator(str(alt))
             if alt_loc.count() > 0:
                 return cls._select_unique_match(alt_loc, str(alt), step), str(alt)
+
+        for same in _same_field_selectors(str(step.get("selector") or "")):
+            same_loc = root.locator(same)
+            if same_loc.count() > 0:
+                healing_log = ctx.get("healing_log")
+                if isinstance(healing_log, list):
+                    healing_log.append({"action": step.get("action"), "original_locator": desc, "healed_locator": same, "confidence": 1.0})
+                return cls._select_unique_match(same_loc, same, step), same
 
         for frame in page.frames:
             if frame == page.main_frame:
@@ -993,10 +1022,19 @@ class ActionExecutor:
                 retry_log=ctx.get("retry_log"),
             )
 
-        if ctx.get("remember"):  # the saved values may come in a moment later, and they must be read correctly
-            run_and_wait_for_server(page, open_target)
-        else:
-            open_target()
+        def open_and_read() -> None:
+            if ctx.get("remember"):  # the saved values may come in a moment later, and they must be read correctly
+                run_and_wait_for_server(page, open_target)
+            else:
+                open_target()
+
+        open_and_read()
+        # "Please select location": choose like a person would, then open the wanted page again.
+        said = pass_choice_page(page, ctx, timeout_ms=cls._timeout(step, ctx, "navigation_timeout_ms", 30000))
+        if said:
+            _note(ctx, said)
+            if urlparse(page.url).path.rstrip("/") != urlparse(target).path.rstrip("/"):
+                open_and_read()
         cls.verify_landing(page, target, ctx)
 
     @staticmethod
@@ -1018,9 +1056,34 @@ class ActionExecutor:
         ctx["may_be_saved"] = bool(ctx.get("fields"))
         before, dialogs = visible_messages(page), dialogs_open(page)
         # Going on at once can leave the page before the website has saved anything.
-        run_and_wait_for_server(page, lambda: locator.click(timeout=timeout))
+        def do_click() -> None:
+            locator.click(timeout=timeout)
+            ctx["clicked"] = True
+
+        run_and_wait_for_server(page, do_click)
         ctx["page_messages"] = [m for m in visible_messages(page) if m not in before]
         cls._answer(page, ctx)
+        if should_complete(step, ctx) and asked_for(ctx["page_messages"]):
+            # "The role field is required.": the test left out a field; fill it in as a tester would and save again.
+            filled = complete_required_fields(page, ctx)
+            if filled:
+                ctx["completed_form"] = True
+                _note(
+                    ctx,
+                    f"The website asked for {', '.join(asked_for(ctx['page_messages']))}, which the test had not filled in. "
+                    f"The tool filled in {'; '.join(filled)} and clicked “{wanted_name(step)}” again.",
+                )
+                run_and_wait_for_server(page, lambda: locator.click(timeout=timeout))
+                ctx["page_messages"] = [m for m in visible_messages(page) if m not in before]
+                cls._answer(page, ctx)
+        still_asked = asked_for(ctx["page_messages"]) if is_save_click(step) and not ctx.get("expects_refusal") else []
+        if still_asked:
+            # The website did its job; the test is incomplete. Saying "failed" would blame the website.
+            raise BlockedTestError(
+                f"The website did not save the form because it needs {', '.join(still_asked)}, which this test does not fill in"
+                f"{'' if ctx.get('may_change_data') else ' (the tool fills such fields in only in a test that may change data)'}. "
+                "This is a gap in the test, not a bug in the website: add those fields to the test, or generate the test again."
+            )
         if _ADDS_TO_FIELD_RE.search(" ".join(str(step.get(k) or "") for k in ("target_description", "text", "name", "selector"))):
             cls._take_added_text(page, step, ctx)
         still_open = dialogs_open(page)
@@ -1528,6 +1591,7 @@ class ExecutionRecoveryService:
         )
         attempt = 0
         while True:
+            exec_ctx["clicked"] = False
             try:
                 handler(page, step, exec_ctx)
                 if attempt > 0:
@@ -1548,6 +1612,8 @@ class ExecutionRecoveryService:
                 can_retry = (
                     attempt < max_retries
                     and action != "navigate"
+                    # A click that happened already may have saved something: clicking again could save it twice.
+                    and not exec_ctx.get("clicked")
                     and not is_viewport_mismatch
                     and classified.is_transient
                     and not classified.is_infrastructure

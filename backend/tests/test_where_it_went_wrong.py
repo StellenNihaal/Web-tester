@@ -106,6 +106,7 @@ LATE_MESSAGE = """
 <div class="swal2-container" style="position:fixed;inset:0;background:rgba(0,0,0,.4)">
   <div class="swal2-popup" role="dialog"><h2 class="swal2-title">Saved Successfully</h2>
   <div class="swal2-html-container">Updated Successfully</div>
+  <input class="swal2-input" style="display:none"><textarea class="swal2-textarea" style="display:none"></textarea>
   <button class="swal2-confirm" onclick="document.querySelector('.swal2-container').remove()">OK</button></div>
 </div>
 """
@@ -131,3 +132,62 @@ def test_a_question_is_never_closed_as_a_leftover(page) -> None:
     page.click("#allow")
     assert close_leftover_message(page, {}, {"action": "click", "selector": "#next"}) is False
     assert page.locator(".swal2-popup").count() == 1
+
+
+LATE_DURING_CLICK = """
+<button id="next" onclick="this.textContent='clicked'">Next</button>
+<script>
+  setTimeout(() => {
+    const c = document.createElement('div');
+    c.className = 'swal2-container';
+    c.style = 'position:fixed;inset:0;background:rgba(0,0,0,.4)';
+    // Like SweetAlert2: every pop-up keeps hidden fields and a hidden Cancel button.
+    c.innerHTML = '<div class="swal2-popup" role="dialog"><h2 class="swal2-title">Saved Successfully</h2>'
+      + '<input class="swal2-input" style="display:none"><select class="swal2-select" style="display:none"></select>'
+      + '<textarea class="swal2-textarea" style="display:none"></textarea>'
+      + '<button class="swal2-confirm">OK</button><button class="swal2-cancel" style="display:none">Cancel</button></div>';
+    c.querySelector('button').onclick = () => c.remove();
+    document.body.appendChild(c);
+  }, 300);
+</script>
+"""
+
+
+def test_a_message_that_comes_up_while_a_click_waits_is_closed(browser_page_factory) -> None:
+    from app.automation.confirm_dialogs import close_late_messages
+
+    pg = browser_page_factory()
+    ctx: dict = {"current_step": {"action": "restore_value", "selector": "#next"}}
+    close_late_messages(pg, ctx, frozenset({"restore_value", "click"}))
+    pg.set_content(LATE_DURING_CLICK)
+    pg.wait_for_timeout(600)  # the message is up and covers the button
+    pg.click("#next", timeout=5000)
+    assert pg.inner_text("#next") == "clicked"
+    assert "came up over the page" in ctx["notes"][-1]
+
+
+def test_a_check_step_leaves_the_message_open(browser_page_factory) -> None:
+    from app.automation.confirm_dialogs import close_late_messages
+
+    pg = browser_page_factory()
+    ctx: dict = {"current_step": {"action": "assert_text", "expected_text": "Saved Successfully"}}
+    close_late_messages(pg, ctx, frozenset({"restore_value", "click"}))
+    pg.set_content(LATE_DURING_CLICK)
+    pg.wait_for_selector(".swal2-popup")
+    with pytest.raises(Exception):
+        pg.click("#next", timeout=1500)
+    assert pg.locator(".swal2-popup").count() == 1
+
+
+@pytest.fixture
+def browser_page_factory(page):
+    """Fresh pages from the same browser: a handler stays on the page it was added to."""
+    made = []
+
+    def make():
+        made.append(page.context.browser.new_page())
+        return made[-1]
+
+    yield make
+    for pg in made:
+        pg.close()

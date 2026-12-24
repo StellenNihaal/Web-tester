@@ -75,6 +75,7 @@ describe('AI Test Case Generation Interface', () => {
           project_id: 1,
           module_type: 'frontend',
           title: '[FE-001] Valid login',
+          generation_job_id: 81, // the job that wrote it: its test batch
           description: 'Tests login form',
           category: 'authentication',
           severity: 'critical',
@@ -118,6 +119,7 @@ describe('AI Test Case Generation Interface', () => {
           project_id: 1,
           module_type: 'backend',
           title: '[BE-001] List users 200',
+          generation_job_id: 82,
           description: 'Tests GET /users',
           category: 'functional',
           severity: 'high',
@@ -460,5 +462,79 @@ describe('AI Test Case Generation Interface', () => {
     expect(within(busy.closest('tr') as HTMLElement).getByText('Running')).toBeTruthy();
     expect((screen.getByLabelText('Select [FE-201] Test 201') as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'Execute FE-202' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('opens the batch the AI is writing and shows its tests while more come', async () => {
+    const writing = {
+      id: 77,
+      project_id: 1,
+      user_id: 1,
+      job_type: 'frontend_test_generation',
+      status: 'running',
+      progress_percent: 60,
+      current_step: "Writing tests 16–30 of 30 (part 2 of 2): waiting for the AI's answer · 0:31",
+      test_case_ids: [],
+      created_at: '2026-12-23T10:00:00Z',
+      updated_at: '2026-12-23T10:01:00Z',
+    };
+    const written = {
+      id: 301,
+      project_id: 1,
+      module_type: 'frontend',
+      title: '[FE-001] Save booking settings',
+      description: 'd',
+      category: 'ui_interaction',
+      severity: 'critical',
+      target_identifier: '/booking-settings',
+      is_destructive: false,
+      structured_definition: { test_case_id: 'FE-001', priority: 'P0', steps: [] },
+      expected_result: 'ok',
+      approval_status: 'pending',
+      version: 1,
+      created_by_ai: true,
+      generation_job_id: 77,
+      crawl_batch_id: null,
+      created_at: '2026-12-23T10:01:00Z',
+      updated_at: '2026-12-23T10:01:00Z',
+    };
+    const older = { ...written, id: 300, title: '[FE-001] Older test', generation_job_id: 50 };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      const body = url.endsWith('/v1/jobs/active')
+        ? [writing]
+        : url.includes('/test-batches')
+          ? [{ id: 50, number: 3, crawl_batch_id: null, test_case_count: 1, created_at: '2026-12-20T10:00:00Z' }]
+          : url.includes('/projects/1/test-cases')
+            ? [older, written]
+            : url.endsWith('/v1/projects')
+              ? [
+                  {
+                    id: 1,
+                    name: 'App',
+                    base_url: 'https://a.example.com',
+                    environment_type: 'staging',
+                    allowed_domains: [],
+                  },
+                ]
+              : [];
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => body,
+      } as Response;
+    });
+    render(
+      <MemoryRouter initialEntries={['/frontend-testing/test-cases?project=1']}>
+        <App />
+      </MemoryRouter>,
+    );
+    const picker = (await screen.findByRole('combobox', { name: 'Test batch' })) as HTMLSelectElement;
+    await waitFor(() => expect(picker.value).toBe('77'));
+    expect(picker.selectedOptions[0].textContent).toContain('Test batch 4');
+    expect(picker.selectedOptions[0].textContent).toContain('being written');
+    expect(await screen.findByText('Save booking settings')).toBeTruthy();
+    expect(screen.queryByText('Older test')).toBeNull();
+    expect(screen.getByText(/1 test\(s\) written so far\. More are coming: Writing tests 16–30 of 30/)).toBeTruthy();
   });
 });

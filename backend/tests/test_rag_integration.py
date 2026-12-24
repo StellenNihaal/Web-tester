@@ -1,5 +1,6 @@
 import json
 import uuid
+import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -539,9 +540,16 @@ def test_many_tests_are_asked_for_in_rounds_and_a_late_failure_keeps_the_earlier
     late = [GeminiAPIError(504, "timed out"), GeminiAPIError(504, "timed out again")]
     llm.generate_json.side_effect = [answer("First", 15), answer("Second", 17), *late]
     service = TestGeneratorService(db_session, llm_client=llm, rag_enabled=False)
-    cases = service.generate_frontend_tests(project, max_cases=34)
+    said: list[tuple[int, str]] = []
+    cases = service.generate_frontend_tests(project, max_cases=34, progress_cb=lambda pct, step: said.append((pct, step)))
 
     assert [c.structured_definition["test_case_id"] for c in cases] == [f"FE-{n:03d}" for n in range(1, 31)]
+    # The status says which tests are being written and how many are done, in plain words.
+    steps = [s for _, s in said]
+    assert "Writing tests 1–15 of 34 (part 1 of 3): waiting for the AI's answer · 0:00" in steps
+    assert "15 of 34 tests written" in steps and "30 of 34 tests written" in steps
+    assert "Writing tests 31–34 of 34 (part 3 of 3): waiting for the AI's answer · 0:00" in steps
+    assert any(s.startswith("The AI's answer could not be used, asking again (part 3 of 3)") for s in steps)
     assert service.generation_note == (
         "Only 30 of 34 tests were written: the AI took too long to answer, twice. "
         "Try again, or ask for fewer tests at a time"
@@ -554,6 +562,38 @@ def test_many_tests_are_asked_for_in_rounds_and_a_late_failure_keeps_the_earlier
     llm.generate_json.side_effect = GeminiAPIError(504, "timed out")
     with pytest.raises(GeminiAPIError):
         service.generate_frontend_tests(project, max_cases=24)
+
+
+def test_an_answer_cut_off_for_length_is_asked_again_with_fewer_tests(db_session) -> None:
+    project = _make_project_with_discovery(db_session, suffix="toolong")
+    case = {
+        "description": "Verify /login", "category": "functional", "priority": "P2", "severity": "medium",
+        "target_route": "/login", "steps": [{"action": "navigate", "url": "/login"}], "expected_result": "It works",
+    }
+
+    def answer(count: int) -> str:
+        return json.dumps({"test_cases": [{**case, "test_case_id": "FE-001", "title": f"Test {n}"} for n in range(count)]})
+
+    cut_off = GeminiAPIError(502, "The answer from OpenRouter was cut off because it was too long. Gemini: busy")
+    llm = MagicMock()
+    llm.generate_json.side_effect = [cut_off, answer(7), answer(7), answer(1)]
+    service = TestGeneratorService(db_session, llm_client=llm, rag_enabled=False)
+    said: list[str] = []
+    cases = service.generate_frontend_tests(project, max_cases=15, progress_cb=lambda pct, step: said.append(step))
+
+    assert len(cases) == 15 and service.generation_note is None
+    prompts = [call.args[1] for call in llm.generate_json.call_args_list]
+    assert '"max_cases":15' in prompts[0] and '"max_cases":7' in prompts[1] and '"max_cases":1' in prompts[3]
+    assert any(s.startswith("The AI's answer was too long, asking for 7 tests at a time (part 1 of 3)") for s in said)
+
+    # Still too long with a few tests at a time: the tests written so far are kept and the reason is given.
+    llm.generate_json.side_effect = [answer(15), cut_off, cut_off, cut_off]
+    cases = service.generate_frontend_tests(project, max_cases=30)
+    assert len(cases) == 15 and llm.generate_json.call_count == 8
+    assert '"max_cases":4' in llm.generate_json.call_args_list[-1].args[1]
+    assert service.generation_note == (
+        "Only 15 of 30 tests were written: the AI's answers were too long even for a few tests at a time. Try again later"
+    )
 
 
 def test_a_round_that_fails_once_is_asked_again(db_session) -> None:
@@ -588,3 +628,23 @@ def test_a_round_that_fails_once_is_asked_again(db_session) -> None:
     assert llm.generate_json.call_count - calls_before == 2
     assert service.generation_note.startswith("Only 1 of 16 tests were written: no AI requests are left for now (")
     assert "daily Gemini limit of 20 requests" in service.generation_note
+
+
+def test_the_percentage_moves_while_the_ai_writes() -> None:
+    from app.services.test_generator import _WhileAIWrites
+
+    said: list[tuple[int, str]] = []
+    with _WhileAIWrites(lambda pct, step: said.append((pct, step)), 45, 65, "Waiting for the AI", every_s=0.05):
+        time.sleep(0.4)
+    count = len(said)
+    time.sleep(0.2)
+    assert len(said) == count  # it stops when the answer is in
+    percents = [pct for pct, _ in said]
+    assert percents[0] == 45 and percents == sorted(percents) and max(percents) < 65
+    assert said[0][1] == "Waiting for the AI · 0:00"
+
+    def broken(pct: int, step: str) -> None:
+        raise RuntimeError("database away")
+
+    with _WhileAIWrites(broken, 45, 65, "x", every_s=0.05):  # a status that cannot be saved never stops the work
+        time.sleep(0.15)

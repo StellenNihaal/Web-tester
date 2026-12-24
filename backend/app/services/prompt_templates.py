@@ -34,7 +34,7 @@ STRICT RULES:
    }
 2. Every test case MUST include ALL of: test_case_id, title, description, category, priority, severity, target_route, preconditions, steps, expected_result. "session" and "is_destructive" are optional.
 3. Use ONLY routes, forms, inputs, and buttons present in the provided discovered_pages data. target_route MUST match a route_path from discovered_pages.
-4. NEVER invent routes, selectors, credentials, or unsupported expected results.
+4. NEVER invent routes, selectors, credentials, or unsupported expected results. A page listed without "interactive_elements" is only there so you know it exists: in a test on such a page use only navigate, assert_url and assert_title, never a selector. Test forms, buttons and fields only on pages whose interactive_elements list them.
 5. NEVER output Python, JavaScript, or HTML code. Each step's "action" MUST be one of:
    navigate, click, fill, select, check, uncheck, toggle, press, wait_for_selector, restore_value,
    assert_visible, assert_text, assert_url, assert_title, assert_value, check_responsive.
@@ -482,7 +482,14 @@ def build_frontend_prompt(
     already_covered: list[str] | None = None,
 ) -> str:
     focus_terms = [t.strip().lower() for t in (focus or "").replace(",", " ").split() if len(t.strip()) > 2]
-    ordered_pages = sorted(pages, key=lambda p: _page_priority_score(p, focus_terms), reverse=True)
+    # In later parts, pages that have tests already give their place among the detailed pages to the others.
+    covered = Counter(re.sub(r"[?#].*$", "", m).rstrip("/") or "/" for c in already_covered or [] for m in re.findall(r"\(([^()]*)\)\s*$", c))
+
+    def rank(p: DiscoveredPage) -> tuple[int, ...]:
+        focus_hits, forms, auth = _page_priority_score(p, focus_terms)
+        return (focus_hits, int(forms > 0), -covered[(p.route_path or "/").rstrip("/") or "/"], forms, auth)
+
+    ordered_pages = sorted(pages, key=rank, reverse=True)
 
     seen_buttons: set[str] = set()
     link_counts = Counter(link for p in pages for link in set(p.navigation_links or []))

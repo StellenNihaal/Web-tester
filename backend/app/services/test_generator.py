@@ -70,6 +70,12 @@ def no_ai_requests_left(exc: Exception) -> bool:
     return isinstance(exc, GeminiAPIError) and (code in (402, 429) or bool(_NO_REQUESTS_LEFT_RE.search(exc.detail or "")))
 
 
+def answer_was_too_long(exc: Exception) -> bool:
+    """Whether the AI stopped writing because its answer reached the length limit."""
+    text = str(exc)
+    return "cut off because it was too long" in text or "MAX_TOKENS" in text
+
+
 def why_ai_round_failed(exc: Exception) -> str:
     """The reason a round of test writing failed, in plain words."""
     if no_ai_requests_left(exc):
@@ -80,6 +86,8 @@ def why_ai_round_failed(exc: Exception) -> str:
     code = getattr(exc, "status_code", None)
     if code == 429:
         return "the AI's usage limit was reached. Try again later"
+    if answer_was_too_long(exc):
+        return "the AI's answers were too long even for a few tests at a time. Try again later"
     if code == 504:
         return "the AI took too long to answer, twice. Try again, or ask for fewer tests at a time"
     return "the AI service gave an error twice. Try again later"
@@ -106,6 +114,43 @@ class GeminiAnswerError(GeminiAPIError):
 def ai_is_configured() -> bool:
     """Whether at least one AI service can be asked."""
     return bool(settings.GEMINI_API_KEY.strip() or settings.OPENROUTER_API_KEY.strip())
+
+
+class _WhileAIWrites:
+    """While one AI answer is awaited (often a minute or two), the job keeps moving: the percentage creeps from
+    `start` towards `end` without reaching it, and the status shows how long it has been waiting."""
+
+    def __init__(self, progress_cb: Callable[[int, str], None] | None, start: int, end: int, say: str, every_s: float = 3.0) -> None:
+        self.progress_cb, self.start, self.end, self.say, self.every_s = progress_cb, start, end, say, every_s
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _report(self, elapsed: float) -> None:
+        if self.progress_cb is None:
+            return
+        share = elapsed / (elapsed + 60.0)  # half way after a minute, never all the way
+        minutes, seconds = divmod(int(elapsed), 60)
+        try:
+            self.progress_cb(self.start + int((self.end - self.start) * share), f"{self.say} · {minutes}:{seconds:02d}")
+        except Exception:  # the status is a courtesy: it must never stop the work
+            logger.debug("Progress update failed", exc_info=True)
+
+    def _tick(self) -> None:
+        began = time.monotonic()
+        while not self._stop.wait(self.every_s):
+            self._report(time.monotonic() - began)
+
+    def __enter__(self) -> "_WhileAIWrites":
+        self._report(0.0)
+        if self.progress_cb is not None:
+            self._thread = threading.Thread(target=self._tick, name="ai-progress", daemon=True)
+            self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=5)
 
 
 class LLMClientProtocol(Protocol):
@@ -381,6 +426,7 @@ class GeminiClient:
 # More in one request takes the AI so long that the request can time out, and then nothing is left.
 # Fewer, larger requests: the AI's daily limit counts requests, not tests.
 _TESTS_PER_REQUEST = 15
+_FEWEST_TESTS_PER_REQUEST = 4  # an answer cut off for length is asked again with half as many tests, down to this
 _AI_TIME_BUDGET_S = 2700  # for all page groups of one job, so its results are saved before the job's time limit
 
 
@@ -561,48 +607,71 @@ class TestGeneratorService:
         progress_cb: Callable[[int, str], None] | None = None,
     ) -> list[TestCase]:
         if progress_cb:
-            progress_cb(15, "Loading discovered frontend pages")
+            progress_cb(15, "Reading the pages of this crawl")
         # Only this crawl's pages reach the prompt and the validator, so no test can target another crawl's page.
         pages = pages_of_batch(self.db, project.id, crawl_batch_id)
         if not pages:
             raise ValueError("No discovered frontend pages found. Run frontend discovery first.")
 
         if progress_cb:
-            progress_cb(35, f"Building AI prompt from {len(pages)} discovered page(s)")
+            progress_cb(35, f"Preparing what the AI needs to know about {len(pages)} page(s)")
         auth_summaries = self._get_auth_summaries(project.id, "frontend")
         if cover_all_pages:
             return self._generate_for_every_page(project, pages, auth_summaries, focus, progress_cb)
         rag_result = self._frontend_knowledge(project, pages, focus)
         cases: list[FrontendGeneratedCase] = []
-        rounds = math.ceil(max_cases / _TESTS_PER_REQUEST)
-        for number in range(rounds):
-            wanted = min(_TESTS_PER_REQUEST, max_cases - len(cases))
-            if progress_cb:
-                part = f" ({number + 1}/{rounds})" if rounds > 1 else ""
-                progress_cb(45 + int(40 * number / rounds), f"Generating structured frontend test cases via Gemini AI{part}")
-            user_prompt = build_frontend_prompt(
-                project,
-                pages,
-                auth_summaries,
-                max_cases=wanted,
-                focus=focus,
-                rag_chunks=rag_result.chunks if rag_result else None,
-                already_covered=[f"{c.title} ({c.target_route})" for c in cases] or None,
-            )
+        stored: list[TestCase] = []  # each part is saved when it is written, so its tests show while the rest is written
+        size = _TESTS_PER_REQUEST  # smaller when an answer comes back cut off for being too long
+        number = asked = 0  # asked: tests asked for in answered parts; a part may bring fewer
+        while asked < max_cases:
+            number += 1
             failure: Exception | None = None
-            for attempt in range(2):  # one bad answer or slow moment should not end the whole batch
+            for attempt in range(3):  # one bad answer or slow moment should not end the whole batch
+                wanted = min(size, max_cases - asked)
+                rounds = number - 1 + math.ceil((max_cases - asked) / size)
+                part = f" (part {number} of {rounds})" if rounds > 1 else ""
+                first = len(cases) + 1
+                slice_start = 45 + int(40 * asked / max_cases)
+                slice_end = 45 + int(40 * (asked + wanted) / max_cases)
+                if attempt == 0:
+                    say = f"Writing tests {first}–{len(cases) + wanted} of {max_cases}{part}: waiting for the AI's answer"
+                elif failure is not None and answer_was_too_long(failure):
+                    say = f"The AI's answer was too long, asking for {wanted} tests at a time{part}"
+                else:
+                    say = f"The AI's answer could not be used, asking again{part}"
+                user_prompt = build_frontend_prompt(
+                    project,
+                    pages,
+                    auth_summaries,
+                    max_cases=wanted,
+                    focus=focus,
+                    rag_chunks=rag_result.chunks if rag_result else None,
+                    already_covered=[f"{c.title} ({c.target_route})" for c in cases] or None,
+                )
                 try:
-                    raw_json = self.llm_client.generate_json(FRONTEND_SYSTEM_PROMPT, user_prompt)
-                    cases += validate_frontend_generation(raw_json, pages, environment=project.environment_type)[:wanted]
+                    with _WhileAIWrites(progress_cb, slice_start, slice_end, say):
+                        raw_json = self.llm_client.generate_json(FRONTEND_SYSTEM_PROMPT, user_prompt)
+                    new = validate_frontend_generation(raw_json, pages, environment=project.environment_type)[:wanted]
+                    for offset, case in enumerate(new, start=len(cases) + 1):  # every part starts counting at FE-001
+                        case.test_case_id = f"FE-{offset:03d}"
+                    cases += new
+                    asked += wanted
+                    stored += self._store_frontend_cases(project, pages, new, rag_result)
                     failure = None
+                    if progress_cb:
+                        progress_cb(slice_end, f"{len(cases)} of {max_cases} tests written")
                     break
                 except (GeminiAPIError, TestValidationError) as exc:
                     failure = exc
                     logger.warning(
-                        "Round %s of %s, try %s failed: %s", number + 1, rounds, attempt + 1, redact_sensitive_data(str(exc))
+                        "Round %s of %s, try %s failed: %s", number, rounds, attempt + 1, redact_sensitive_data(str(exc))
                     )
                     if no_ai_requests_left(exc):
                         break
+                    if answer_was_too_long(exc) and size > _FEWEST_TESTS_PER_REQUEST:
+                        size = max(_FEWEST_TESTS_PER_REQUEST, size // 2)
+                    elif attempt == 1:
+                        break  # asked twice the same way
             if failure is not None:
                 if not cases:
                     raise failure
@@ -610,11 +679,8 @@ class TestGeneratorService:
                 self.generation_note = f"Only {len(cases)} of {max_cases} tests were written: {why_ai_round_failed(failure)}"
                 break
         if progress_cb:
-            progress_cb(85, "Validating and saving generated test cases")
-        if rounds > 1:  # every round starts counting at FE-001
-            for number, case in enumerate(cases, start=1):
-                case.test_case_id = f"FE-{number:03d}"
-        return self._store_frontend_cases(project, pages, cases, rag_result)
+            progress_cb(90, f"{len(stored)} test(s) saved")
+        return stored
 
     def _frontend_knowledge(self, project: Project, pages: list[DiscoveredPage], focus: str | None) -> Any:
         return self._retrieve_qa_knowledge(
@@ -705,7 +771,7 @@ class TestGeneratorService:
                 errors.append("The AI took too long")
                 break
             if progress_cb:
-                progress_cb(35 + int(50 * (number - 1) / len(groups)), f"Generating tests ({number}/{len(groups)})")
+                progress_cb(35 + int(50 * (number - 1) / len(groups)), f"Writing tests for page group {number} of {len(groups)}")
             # Looked up per group: knowledge about bookings helps the booking pages, not the staff list.
             rag_result = self._frontend_knowledge(project, group, focus)
             prompt = build_frontend_prompt(
@@ -787,7 +853,7 @@ class TestGeneratorService:
         progress_cb: Callable[[int, str], None] | None = None,
     ) -> list[TestCase]:
         if progress_cb:
-            progress_cb(15, "Loading discovered API endpoints")
+            progress_cb(15, "Reading the API endpoints found")
         endpoints = (
             self.db.query(DiscoveredEndpoint)
             .filter(DiscoveredEndpoint.project_id == project.id)
@@ -798,7 +864,7 @@ class TestGeneratorService:
             raise ValueError("No discovered API endpoints found. Run API discovery first.")
 
         if progress_cb:
-            progress_cb(35, f"Building AI prompt from {len(endpoints)} endpoint(s)")
+            progress_cb(35, f"Preparing what the AI needs to know about {len(endpoints)} endpoint(s)")
         auth_summaries = self._get_auth_summaries(project.id, "backend")
         rag_result = self._retrieve_qa_knowledge(
             query=self._build_backend_rag_query(endpoints, focus),
@@ -814,11 +880,10 @@ class TestGeneratorService:
             focus=focus,
             rag_chunks=rag_result.chunks if rag_result else None,
         )
+        with _WhileAIWrites(progress_cb, 45, 85, f"Writing {max_cases} API test(s): waiting for the AI's answer"):
+            raw_json = self.llm_client.generate_json(BACKEND_SYSTEM_PROMPT, user_prompt)
         if progress_cb:
-            progress_cb(55, "Generating structured backend API test cases via Gemini AI")
-        raw_json = self.llm_client.generate_json(BACKEND_SYSTEM_PROMPT, user_prompt)
-        if progress_cb:
-            progress_cb(85, "Validating and saving generated test cases")
+            progress_cb(85, "Checking and saving the tests")
         validated_cases = validate_backend_generation(raw_json, endpoints)
 
         stored: list[TestCase] = []

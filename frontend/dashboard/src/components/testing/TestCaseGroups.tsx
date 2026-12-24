@@ -40,9 +40,11 @@ export interface TestBatchSelectProps {
   /** Batch id, or '' for all batches. */
   value: string;
   onChange: (value: string) => void;
+  /** The batch the AI is writing now: it is named as such. */
+  writingId?: number | null;
 }
 
-export function TestBatchSelect({ testBatches, value, onChange }: TestBatchSelectProps) {
+export function TestBatchSelect({ testBatches, value, onChange, writingId = null }: TestBatchSelectProps) {
   return (
     <Select
       aria-label="Test batch"
@@ -52,7 +54,10 @@ export function TestBatchSelect({ testBatches, value, onChange }: TestBatchSelec
         { value: '', label: 'All test batches' },
         ...testBatches.map((b) => ({
           value: String(b.id),
-          label: `${testBatchLabel(b)} · ${b.test_case_count} test(s)`,
+          label:
+            b.id === writingId
+              ? `${testBatchLabel(b)} · being written… ${b.test_case_count} test(s) so far`
+              : `${testBatchLabel(b)} · ${b.test_case_count} test(s)`,
         })),
       ]}
     />
@@ -72,13 +77,7 @@ export interface TestCaseGroupsProps {
  * Test cases per crawl batch, then per test batch, then per category. API tests have no crawl batch.
  * A name is written out only where it tells groups apart; the lists above the tests show the rest.
  */
-export function TestCaseGroups({
-  module,
-  cases,
-  batches,
-  testBatches,
-  renderCases,
-}: TestCaseGroupsProps) {
+export function TestCaseGroups({ module, cases, batches, testBatches, renderCases }: TestCaseGroupsProps) {
   const groups = module === 'frontend' ? groupByBatch(cases, batches) : [{ batch: null, cases }];
   return (
     <div className="space-y-6">

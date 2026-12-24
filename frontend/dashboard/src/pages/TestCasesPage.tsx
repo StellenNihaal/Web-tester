@@ -219,8 +219,28 @@ export function TestCasesPage({ module, project }: TestCasesPageProps) {
 
   const batch = batches.find((b) => b.id === chosenBatchId) ?? batches[0] ?? null;
   const crawlCases = batch ? cases.filter((tc) => tc.crawl_batch_id === batch.id) : cases;
-  const ownTestBatches = batch ? testBatches.filter((b) => b.crawl_batch_id === batch.id) : testBatches;
-  const testBatchId = chosenTestBatch ?? String(ownTestBatches[0]?.id ?? '');
+  // The batch the AI is writing now is shown at once, and fills up part by part (its id is the job's id).
+  const writingJob =
+    activeJobs.find(
+      (j) =>
+        j.project_id === projectId && j.job_type === text.jobType && (j.status === 'running' || j.status === 'queued'),
+    ) ?? null;
+  const writingBatch: TestBatch | null =
+    writingJob && !testBatches.some((b) => b.id === writingJob.id)
+      ? {
+          id: writingJob.id,
+          number: Math.max(0, ...testBatches.map((b) => b.number)) + 1,
+          crawl_batch_id: batch?.id ?? null,
+          test_case_count: 0,
+          created_at: writingJob.created_at,
+        }
+      : null;
+  const allTestBatches = writingBatch ? [writingBatch, ...testBatches] : testBatches;
+  const ownTestBatches = batch
+    ? allTestBatches.filter((b) => b.crawl_batch_id === batch.id || b.id === writingJob?.id)
+    : allTestBatches;
+  const testBatchId = chosenTestBatch ?? String(writingJob?.id ?? ownTestBatches[0]?.id ?? '');
+  const showsWritingBatch = writingJob !== null && testBatchId === String(writingJob.id);
   const batchCases = testBatchId
     ? crawlCases.filter((tc) => String(tc.generation_job_id) === testBatchId)
     : // "All" also shows tests that belong to no crawl; they are offered nowhere else.
@@ -240,6 +260,23 @@ export function TestCasesPage({ module, project }: TestCasesPageProps) {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  // While the AI writes, its tests appear part by part. Only the tests are read again: what is typed stays.
+  const writingJobId = writingJob?.id ?? null;
+  useEffect(() => {
+    if (writingJobId === null) return;
+    const timer = window.setInterval(() => {
+      void Promise.all([listProjectTestCases(projectId, module), listTestBatches(module, projectId)])
+        .then(([caseList, testBatchList]) => {
+          setCases(caseList);
+          setTestBatches(testBatchList);
+        })
+        .catch(() => {
+          // The next look, or the end of the job, brings them.
+        });
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [writingJobId, projectId, module]);
 
   useEffect(() => {
     fetchAuthProfiles(projectId)
@@ -292,7 +329,7 @@ export function TestCasesPage({ module, project }: TestCasesPageProps) {
         ...(batch ? { crawl_batch_id: batch.id } : {}),
       });
       setGenerateOpen(false);
-      setChosenTestBatch(null); // show the new tests when they are ready
+      setChosenTestBatch(String(job.id)); // the new batch, which fills up while the AI writes
       trackJob(job);
       showToast({
         title: `${text.name} AI Job #${job.id} queued`,
@@ -482,7 +519,12 @@ export function TestCasesPage({ module, project }: TestCasesPageProps) {
   const testBatchList = (
     <div>
       <p className="mb-1.5 text-xs font-medium text-slate-700">Tests from</p>
-      <TestBatchSelect testBatches={ownTestBatches} value={testBatchId} onChange={setChosenTestBatch} />
+      <TestBatchSelect
+        testBatches={ownTestBatches}
+        value={testBatchId}
+        onChange={setChosenTestBatch}
+        writingId={writingJob?.id ?? null}
+      />
     </div>
   );
 
@@ -722,7 +764,18 @@ export function TestCasesPage({ module, project }: TestCasesPageProps) {
           </div>
         )}
 
-        {batchCases.length > 0 && shownCases.length === 0 ? (
+        {showsWritingBatch && batchCases.length > 0 && (
+          <Notice tone="info" className="mb-4">
+            {`${batchCases.length} test(s) written so far. More are coming: ${writingJob?.current_step ?? 'the AI is writing'}.`}
+          </Notice>
+        )}
+
+        {showsWritingBatch && batchCases.length === 0 ? (
+          <EmptyState
+            title="The AI is writing the tests of this batch"
+            description={`They appear here as soon as the first part is written, usually within 1–2 minutes. ${writingJob?.current_step ?? ''}`}
+          />
+        ) : batchCases.length > 0 && shownCases.length === 0 ? (
           <EmptyState title="No test matches your search" description="Clear the search field." />
         ) : shownCases.length === 0 ? (
           <EmptyState
