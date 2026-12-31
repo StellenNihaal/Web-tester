@@ -118,12 +118,12 @@ describe('Frontend Website Discovery Module', () => {
           json: async () => created,
         } as Response;
       }
-      if (url.endsWith('/auth-profiles/5/manual-login')) {
+      if (url.endsWith('/projects/1/live-login')) {
         return {
           ok: true,
           status: 200,
           headers: new Headers({ 'content-type': 'application/json' }),
-          json: async () => ({ success: true, message: 'Login saved. Crawls use it.' }),
+          json: async () => ({ id: 'x', state: 'saved', message: 'Logged in to https://shop.com/account', url: '', signed_in: true, version: 1, width: 1280, height: 800, picture: null }),
         } as Response;
       }
       if (url.includes('/auth-profiles')) {
@@ -300,9 +300,9 @@ describe('Frontend Website Discovery Module', () => {
     expect(screen.queryByText('/orders')).toBeNull();
 
     // Behind a CAPTCHA a person logs in, in a window of its own.
-    fireEvent.click(screen.getAllByRole('button', { name: 'Log in by hand' })[0]);
-    expect(screen.getByText(/When you see your account, close that window/)).toBeTruthy();
-    expect(await screen.findByText('Login saved. Crawls use it.')).toBeTruthy();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Open Live Browser' })[0]);
+    expect(await screen.findByText('Login captured')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
 
     // Open Page Details modal
     fireEvent.click(screen.getByRole('button', { name: 'Inspect' }));

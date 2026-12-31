@@ -12,8 +12,8 @@ class FrontendDiscoverRequest(BaseModel):
     # Crawl until no new kind of page is left; the three limits above are then ignored.
     auto_limits: bool = False
     browser: Literal["chromium"] = "chromium"
-    viewport_width: int = Field(default=1280, ge=320, le=3840)
-    viewport_height: int = Field(default=720, ge=240, le=2160)
+    viewport_width: Optional[int] = Field(default=None, ge=320, le=3840)  # the device of the project
+    viewport_height: Optional[int] = Field(default=None, ge=240, le=2160)
     # auto: sign in first (saved login, or one new test account) and crawl public and signed-in pages.
     auth_mode: Literal["none", "auto"] = "none"
     auth_profile_id: Optional[int] = Field(default=None, ge=1)
@@ -22,6 +22,7 @@ class FrontendDiscoverRequest(BaseModel):
     # Continue with an SEO check of the found pages; suggest_texts as in SeoCheckRequest.
     check_seo: bool = False
     suggest_texts: bool = False
+    live_view: bool = False  # keep a small picture of the page the crawler is on
 
 
     @model_validator(mode="after")

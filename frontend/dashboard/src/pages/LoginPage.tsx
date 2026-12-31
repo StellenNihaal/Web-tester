@@ -19,12 +19,13 @@ export function LoginPage() {
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
-  if (isAuthenticated) {
-    return <Navigate to="/" replace />;
-  }
+  // Back to the page that was asked for, with its ?project=.
+  const from = (location.state as { from?: { pathname?: string; search?: string } } | null)?.from;
+  const fromPath = `${from?.pathname ?? '/'}${from?.search ?? ''}`;
 
-  const fromPath =
-    (location.state as { from?: { pathname?: string } } | null)?.from?.pathname || '/';
+  if (isAuthenticated) {
+    return <Navigate to={fromPath} replace />;
+  }
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -68,10 +69,10 @@ export function LoginPage() {
     <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4 py-12">
       <div className="w-full max-w-md">
         <div className="mb-6 flex flex-col items-center text-center">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-600 text-white shadow-xs">
+          <div className="wt-brand-mark flex h-11 w-11 items-center justify-center rounded-xl bg-blue-600 text-white shadow-xs">
             <ShieldCheck className="h-5 w-5" />
           </div>
-          <h1 className="mt-4 text-2xl font-semibold tracking-tight text-slate-900">
+          <h1 className="wt-serif mt-4 text-2xl font-semibold tracking-tight text-slate-900">
             {mode === 'login' ? 'Sign in to WebTester AI' : 'Create WebTester AI Account'}
           </h1>
           <p className="mt-1 text-sm text-slate-500">

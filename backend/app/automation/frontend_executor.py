@@ -3,12 +3,14 @@ import os
 import re
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
 
 from playwright.sync_api import BrowserContext, Page
 from sqlalchemy.orm import Session
 
+from app.automation.auth_manager import AuthManager
 from app.automation.browser_engine import (
     BrowserConfig,
     BrowserContextManager,
@@ -23,6 +25,7 @@ from app.automation.browser_scenario import (
     compile_browser_scenario,
     resolve_route,
 )
+from app.automation.check_strength import CheckStrength
 from app.automation.evidence_collector import EvidenceCollector
 from app.automation.telemetry import (
     TelemetryCollector,
@@ -60,9 +63,17 @@ from app.models.test_case import TestCase
 from app.security.credential_vault import decrypt_credentials
 from app.security.execution_policy import ExecutionLimits, enforce_test_execution_policy
 from app.security.redaction import redact_sensitive_data, redact_url
+from app.services import live_view
 from app.services.job_lifecycle import complete_run
 from app.services.report_generator import ReportGeneratorService
-from app.services.result_review import ResultReviewer, page_facts, reviewed_outcome, worth_asking
+from app.services.result_review import (
+    EMPTY_CHECKS,
+    ResultReviewer,
+    outcome_of_empty_checks,
+    page_facts,
+    reviewed_outcome,
+    worth_asking,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -547,6 +558,10 @@ FRONTEND_ACTION_REGISTRY: dict[str, Callable[[Page, dict[str, Any], dict[str, An
 }
 
 
+def _is_signed_in(test_case: TestCase) -> bool:
+    return (test_case.structured_definition or {}).get("session") != "anonymous"
+
+
 class FrontendExecutor:
     """Executes approved frontend test cases in isolated Playwright browser contexts."""
 
@@ -667,9 +682,9 @@ class FrontendExecutor:
         storage_state_path: str | None = None
         if auth_profile is not None:
             creds = decrypt_credentials(auth_profile.encrypted_credentials)
-            if "username" in creds:
+            if creds.get("username"):
                 secret_map["{{AUTH_USERNAME}}"] = str(creds["username"])
-            if "password" in creds:
+            if creds.get("password"):
                 secret_map["{{AUTH_PASSWORD}}"] = str(creds["password"])
             if auth_profile.storage_state_path and Path(auth_profile.storage_state_path).exists():
                 storage_state_path = auth_profile.storage_state_path
@@ -703,6 +718,9 @@ class FrontendExecutor:
                 if should_continue is not None and not should_continue():
                     break
                 ExecutionRecoveryService.recover_browser_if_needed(browser_manager)
+                # After a login that failed no other is tried: that could lock the account.
+                if storage_state_path and auth_profile is not None and not project.login_once_per_run and _is_signed_in(tc):
+                    storage_state_path = self._log_in_again(auth_profile, project, allow_local)
                 result_status = self._execute_single_test(
                     browser_manager=browser_manager,
                     test_run=test_run,
@@ -727,6 +745,17 @@ class FrontendExecutor:
             self.db.commit()
             self.db.refresh(test_run)
         return test_run
+
+    def _log_in_again(self, profile: AuthProfile, project: Project, allow_local: bool) -> str | None:
+        """A new login for the next test. None when it fails: the test is then reported as blocked."""
+        if not decrypt_credentials(profile.encrypted_credentials).get("password"):
+            return profile.storage_state_path  # made in the live browser, so only the saved session exists
+        # The browser of this run is open, and Playwright allows one per thread. This thread waits meanwhile.
+        with ThreadPoolExecutor(max_workers=1) as other:
+            result = other.submit(AuthManager(self.db).authenticate_frontend, profile, project, allow_local=allow_local).result()
+        if not result.success:
+            logger.warning("Login before a test of project %s failed: %s", project.id, result.message)
+        return result.storage_state_path if result.success else None
 
     @staticmethod
     def _capture_forensic_snapshot(
@@ -911,6 +940,8 @@ class FrontendExecutor:
         exec_ctx: dict[str, Any] = {}
         problems: list[StepProblem] = []  # steps that did not work although the test went on
         facts: dict[str, Any] = {}
+        strength: CheckStrength | None = None
+        live: live_view.Film | None = None  # somebody may watch the test while it runs
 
         def _on_page_crash() -> None:
             nonlocal page_crashed
@@ -1002,12 +1033,14 @@ class FrontendExecutor:
                 page.on("request", _on_request)
                 page.on("response", _on_response)
                 video_obj = page.video
+                live = live_view.film(page, test_case_id=test_case.id, title=test_case.title or "", steps=len(steps_list), responses=responses_log, console=console_errors)
 
                 start_url = scenario.start_url or steps_list[0]["url"]
                 full_start = resolve_route(project.base_url, start_url)
                 current_selector = full_start
 
                 exec_ctx = {
+                    "project_id": project.id,
                     "base_url": project.base_url,
                     "allowed_domains": project.allowed_domains,
                     "allow_local": allow_local,
@@ -1038,6 +1071,7 @@ class FrontendExecutor:
                     "current_step": None,
                 }
                 close_late_messages(page, exec_ctx, _ACTS_ON_PAGE)
+                strength = CheckStrength(expects_refusal=exec_ctx["expects_refusal"])
 
                 if scenario.start_url:
                     t_nav = time.monotonic()
@@ -1089,6 +1123,11 @@ class FrontendExecutor:
                     handler = FRONTEND_ACTION_REGISTRY.get(action)
                     if handler is None:
                         raise ValueError(f"Unsupported action '{action}' in controlled registry.")
+                    if live is not None:
+                        live.step(idx, _format_step_label(step))
+                        # Without a video the steps follow at once; a person who watches needs a moment for each.
+                        if not pause_ms and live.watched() and not _is_check(step):
+                            paused_s += _hold(page, settings.VIDEO_STEP_PAUSE_MS // 2)
                     if settings.ENABLE_VISUAL_INDICATORS:
                         _show_visual_indicator(
                             page,
@@ -1105,6 +1144,10 @@ class FrontendExecutor:
                         load_windows[-1][1] = t_step
                     if action == "navigate" and load_windows[-1][1] is not None:
                         load_windows.append([t_step, None])
+                    if action == "navigate":
+                        strength.page_opened()
+                    elif action in _ACTS_ON_PAGE:
+                        strength.before_action(page)
                     try:
                         self._run_step(page, idx, step, handler, exec_ctx, retry_log, max_step_retries)
                     except Exception as exc:
@@ -1121,6 +1164,8 @@ class FrontendExecutor:
                             self._note_problem(page, exc, code, idx, step, current_step, current_selector, exec_ctx,
                                                effective_config.record_screenshots and all(p.minor for p in problems), goes_on)
                         )
+                        if live is not None:
+                            live.done(idx, "failed" if isinstance(exc, AssertionError) else "error")
                         paused_s += _hold(page, pause_ms * 2)  # the red box stays in the video long enough to see
                         if goes_on:
                             _unmark_problem(page)
@@ -1155,7 +1200,10 @@ class FrontendExecutor:
                             _show_page_message(page, said)
                             paused_s += _hold(page, pause_ms * 2)  # long enough to read it
                     current_step["status"] = "passed"
+                    if live is not None:
+                        live.done(idx, "passed")
                     current_step = None
+                    strength.check_passed(page, step)
 
                     if (
                         effective_config.record_screenshots
@@ -1351,6 +1399,8 @@ class FrontendExecutor:
             _hold(page, pause_ms)  # the result stays visible at the end of the video
             if not page_crashed and page is not None:
                 facts = page_facts(page, steps_list)
+                if facts and strength is not None and strength.proves_nothing:
+                    facts["compared_with_before"] = strength.comparison(page)
             first = next((p for p in problems if not p.minor), problems[0] if problems else None)
             if first is not None and result_status != "passed" and forensic_snapshot is not None:
                 # The report shows the moment when it went wrong, not the page where the test ended.
@@ -1408,11 +1458,19 @@ class FrontendExecutor:
                     title=test_case.title, goal=test_case.expected_result or test_case.description or "",
                     steps=steps_list, states=step_results, facts=facts,
                 )
-            if review is not None:
-                forensic_snapshot["review"] = review
-                before_review = result_status
+            before_review = result_status
+            if result_status == "passed" and strength is not None and strength.proves_nothing:
+                result_status, changes = outcome_of_empty_checks(review)
+                forensic_snapshot.update(changes)
+                if changes:
+                    actual_result = EMPTY_CHECKS
+                if result_status == "error":
+                    error_desc = f"{EMPTY_CHECKS} {review['reason']}" if review else EMPTY_CHECKS
+            elif review is not None:
                 result_status, changes = reviewed_outcome(result_status, forensic_snapshot, steps_list, step_results, review)
                 forensic_snapshot.update(changes)
+            if review is not None:
+                forensic_snapshot["review"] = review
                 if result_status != before_review:
                     forensic_snapshot["status_before_review"] = before_review
             forensic_snapshot["step_results"] = step_results

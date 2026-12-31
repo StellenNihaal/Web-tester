@@ -120,6 +120,17 @@ export function TestingModulePage({ module }: { module: TestingModule }) {
         }
       />
 
+      {project && !recordId && (
+        <nav aria-label="Kind of tests" className="wt-segmented mb-4 inline-flex gap-1 rounded-lg bg-slate-200/60 p-1">
+          <TabLink to={testingPath('frontend', step, { projectId })} active={module === 'frontend'}>
+            Website
+          </TabLink>
+          <TabLink to={testingPath('backend', step, { projectId })} active={module === 'backend'}>
+            API
+          </TabLink>
+        </nav>
+      )}
+
       {error && (
         <Notice tone="error" className="mb-5">
           {error}

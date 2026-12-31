@@ -12,6 +12,7 @@ from app.models.execution import TestResult
 from app.models.test_case import TestCase
 from app.schemas.execution import TestResultResponse
 from app.security.redaction import redact_sensitive_data
+from app.services.result_review import EMPTY_CHECKS
 
 _IN_TEST = "This is most likely a mistake in the test, not in the website."
 _IN_SITE = "This looks like a problem in the website."
@@ -209,6 +210,8 @@ def _explain_warning(snapshot: dict[str, Any], steps: list[dict[str, Any]]) -> s
         return None
     states = [s for s in snapshot.get("step_results") or [] if isinstance(s, dict)]
     wrong = [i for i, s in enumerate(states) if s.get("status") in ("failed", "error")]
+    if snapshot.get("empty_checks"):
+        return EMPTY_CHECKS + _ai_opinion(snapshot, "passed")
     text = "All checks passed."
     if wrong:
         step = steps[wrong[0]] if len(steps) == len(states) else {}
@@ -251,7 +254,10 @@ def explain_failure(result: TestResult, test_case: TestCase | None) -> str | Non
     said = next((s["page_messages"] for s in reversed(states[:index or 0]) if s.get("page_messages")), None)
     message = str(result.error_description or result.actual_result or "")
     code = str(snapshot.get("error_code") or "")
-    if code == "application_javascript_error" or message.lower().startswith("server 5xx"):
+    if snapshot.get("empty_checks"):
+        happened = EMPTY_CHECKS
+        meaning = "What the page showed before and after does not look right. Watch the video, or let the test be written again with a check of the value."
+    elif code == "application_javascript_error" or message.lower().startswith("server 5xx"):
         happened, meaning = _page_errors(result, message)
     elif code == "assertion_failed" and step is not None:
         happened, meaning = _failed_check(step, steps[:index], snapshot.get("page_url"), message, said)

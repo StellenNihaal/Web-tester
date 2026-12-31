@@ -35,6 +35,13 @@ from app.schemas.reporting import (
 )
 from app.security.redaction import redact_sensitive_data
 from app.services.failure_explanation import explain_failure, step_notes, step_outcomes
+from app.services.fix_suggester import (
+    FIX_SYSTEM_PROMPT,
+    attach_fix,
+    code_for_ai,
+    read_ai_fix,
+    suggest_by_rules,
+)
 from app.services.test_generator import GeminiClient, ai_is_configured
 
 logger = logging.getLogger(__name__)
@@ -65,6 +72,26 @@ def classify_failure(test_case: TestCase, test_result: TestResult) -> str:
     if "expected http status" in err:
         return "status_code_mismatch"
     return "api_assertion_failure"
+
+
+def fix_text(details: dict[str, Any] | None) -> str:
+    """The suggested fix in one paragraph, for the exports. Empty for bugs from before there were suggestions."""
+    fix = (details or {}).get("suggested_fix")
+    if not isinstance(fix, dict):
+        return ""
+    steps = [] if fix.get("source") == "ai" else fix.get("steps") or []
+    return " ".join([str(fix.get("summary") or ""), *(f"{n}. {step}" for n, step in enumerate(steps, start=1))]).strip()
+
+
+def fix_places(details: dict[str, Any] | None) -> str:
+    fix = (details or {}).get("suggested_fix")
+    places = fix.get("places") or [] if isinstance(fix, dict) else []
+    return ", ".join(f"{p['file']}:{p['line']}" for p in places)
+
+
+def _plain_cell(text: str) -> str:
+    """Text that Excel does not take for a formula."""
+    return f"'{text}" if text.startswith(("=", "+", "-", "@")) else text
 
 
 class ReportGeneratorService:
@@ -165,6 +192,7 @@ class ReportGeneratorService:
                 details_json=details,
                 status="open",
             )
+            attach_fix(self.db, bug, tc)
             self.db.add(bug)
             created.append(bug)
 
@@ -189,20 +217,17 @@ class ReportGeneratorService:
             "validation_failure": bug.details_json.get("validation_failure"),
         }
 
+        files, places, source_code = code_for_ai(self.db, bug)
+        suggestion = suggest_by_rules(bug, places)
         explanation_text: str
         if ai_is_configured():
             try:
-                system_prompt = (
-                    "You are a Senior QA Debugging Assistant. Return JSON {\"explanation\": \"...\", \"suggested_fix\": \"...\"} "
-                    "explaining the likely root cause of this confirmed test failure."
-                )
-                raw = self.llm_client.generate_json(
-                    system_prompt, json.dumps(sanitized_context, indent=2)
-                )
-                parsed = json.loads(raw)
-                explanation_text = (
-                    f"{parsed.get('explanation', '')} Suggested fix: {parsed.get('suggested_fix', '')}"
-                ).strip()
+                prompt = f"EVIDENCE:\n{json.dumps(sanitized_context, indent=2)}"
+                if source_code:
+                    prompt += f"\n\nSOURCE_CODE:\n{source_code}"
+                raw = self.llm_client.generate_json(FIX_SYSTEM_PROMPT, prompt)
+                answer, suggestion = read_ai_fix(raw, bug, files, places)
+                explanation_text = answer.explanation.strip() or self._deterministic_explanation(bug)
             except Exception:
                 logger.warning("AI explanation fallback triggered for bug %s", bug.id, exc_info=True)
                 explanation_text = self._deterministic_explanation(bug)
@@ -211,6 +236,7 @@ class ReportGeneratorService:
 
         updated_details = dict(bug.details_json)
         updated_details["ai_assisted_explanation"] = explanation_text
+        updated_details["suggested_fix"] = suggestion
         bug.details_json = updated_details
         self.db.commit()
         self.db.refresh(bug)
@@ -239,7 +265,10 @@ class ReportGeneratorService:
         y -= 28
 
         for idx, rep in enumerate(reports, start=1):
-            if y < 100:
+            fix_lines = simpleSplit(f"Suggested fix: {fix_text(rep.details_json)}", "Helvetica", 9, width - 92)[:8]
+            if where := fix_places(rep.details_json):
+                fix_lines += simpleSplit(f"In the code: {where}", "Helvetica", 9, width - 92)[:3]
+            if y < 100 + 12 * len(fix_lines):
                 c.showPage()
                 y = height - 50
             c.setFont("Helvetica-Bold", 10)
@@ -251,6 +280,9 @@ class ReportGeneratorService:
             c.drawString(52, y, f"Expected: {rep.expected_result[:90]}")
             y -= 13
             c.drawString(52, y, f"Actual: {rep.actual_result[:90]}")
+            for line in fix_lines if fix_text(rep.details_json) else []:
+                y -= 12
+                c.drawString(52, y, line)
             y -= 20
 
         c.save()
@@ -275,6 +307,8 @@ class ReportGeneratorService:
                 "Expected Result",
                 "Actual Result",
                 "Created At",
+                "Suggested Fix",
+                "Where In The Code",
             ]
         )
         for rep in reports:
@@ -291,6 +325,8 @@ class ReportGeneratorService:
                     rep.expected_result,
                     rep.actual_result,
                     rep.created_at.isoformat(),
+                    _plain_cell(fix_text(rep.details_json)),
+                    _plain_cell(fix_places(rep.details_json)),
                 ]
             )
 
@@ -735,6 +771,8 @@ class ReportGeneratorService:
                             actual_behavior=bug.actual_result,
                             failure_reason=res.error_description,
                             explanation=explanation,
+                            suggested_fix=fix_text(bug.details_json) or None,
+                            code_places=fix_places(bug.details_json) or None,
                             related_target=bug.route_or_endpoint,
                             status=bug.status,
                         )
@@ -1083,6 +1121,10 @@ class ReportGeneratorService:
                 )
                 if bug.failure_reason or bug.actual_behavior:
                     draw_wrapped(f"Details: {bug.failure_reason or bug.actual_behavior}", indent=22)
+                if bug.suggested_fix:
+                    draw_wrapped(f"Suggested fix: {bug.suggested_fix}", indent=22)
+                if bug.code_places:
+                    draw_wrapped(f"In the code: {bug.code_places}", indent=22)
         if bf.suspected_failures:
             draw_wrapped("Suspected Failures (Pending Triage):", bold=True, indent=6)
             for sf in bf.suspected_failures:

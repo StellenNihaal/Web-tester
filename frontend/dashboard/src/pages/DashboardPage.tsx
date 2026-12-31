@@ -168,7 +168,7 @@ export function DashboardPage({
   return (
     <>
       <PageHeader
-        title="Dashboard"
+        title="Home"
         description="How your websites are doing, and where to continue."
         actions={
           <>
@@ -176,7 +176,7 @@ export function DashboardPage({
               variant="primary"
               size="sm"
               icon={<Plus className="h-3.5 w-3.5" />}
-              onClick={() => navigate('/projects', { state: { create: true } })}
+              onClick={() => navigate('/')}
             >
               New Project
             </Button>

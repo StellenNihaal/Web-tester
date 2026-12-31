@@ -78,6 +78,19 @@ export function testCategoryLabel(category: string): string {
   return (words.charAt(0).toUpperCase() + words.slice(1)).replace(/^(ui|api)\b/i, (w) => w.toUpperCase());
 }
 
+type Named = Pick<TestCaseRecord, 'id' | 'category' | 'module_type'>;
+
+/** What a test is about, for a list of tests of both kinds. */
+export function useCaseOf(test: Named): string {
+  return `${test.module_type === 'backend' ? 'API: ' : ''}${testCategoryLabel(test.category)}`;
+}
+
+/** A short name for a test that stays the same, such as "CHECKOUT-011". */
+export function testCode(test: Named): string {
+  const words = test.category.toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') || 'TEST';
+  return `${test.module_type === 'backend' && !words.startsWith('API') ? 'API-' : ''}${words}-${String(test.id).padStart(3, '0')}`;
+}
+
 /** "PASSED_WITH_WARNINGS" -> "Passed with warnings" */
 export function statusLabel(status: string): string {
   return testCategoryLabel(status.toLowerCase());

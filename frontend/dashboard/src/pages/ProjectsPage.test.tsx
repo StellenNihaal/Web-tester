@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AUTH_STORAGE_KEY } from '../api/client';
@@ -102,14 +102,14 @@ describe('Projects Module', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('Storefront Staging')).toBeTruthy();
-      expect(screen.getByText('Admin QA')).toBeTruthy();
+      expect(within(screen.getByRole('main')).getByText('Storefront Staging')).toBeTruthy();
+      expect(within(screen.getByRole('main')).getByText('Admin QA')).toBeTruthy();
     });
 
     // Filter by search
     fireEvent.change(screen.getByLabelText('Search projects'), { target: { value: 'Admin' } });
-    expect(screen.queryByText('Storefront Staging')).toBeNull();
-    expect(screen.getByText('Admin QA')).toBeTruthy();
+    expect(within(screen.getByRole('main')).queryByText('Storefront Staging')).toBeNull();
+    expect(within(screen.getByRole('main')).getByText('Admin QA')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Search projects'), { target: { value: '' } });
 
     // Open New Project modal and check validation
@@ -135,7 +135,7 @@ describe('Projects Module', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete Project' }));
 
     await waitFor(() => {
-      expect(screen.queryByText('Admin QA')).toBeNull();
+      expect(within(screen.getByRole('main')).queryByText('Admin QA')).toBeNull();
     });
   }, 15000);
 });

@@ -69,7 +69,10 @@ Web tester/
 │   │   │   ├── backend_tests.py
 │   │   │   ├── authentication.py
 │   │   │   ├── reports.py
-│   │   │   └── seo.py
+│   │   │   ├── seo.py
+│   │   │   ├── code_analysis.py
+│   │   │   ├── chat.py, schedules.py
+│   │   │   └── project_home.py, uploads.py
 │   │   │
 │   │   ├── services/        # Business logic & orchestration
 │   │   │   ├── website_analyzer.py
@@ -78,7 +81,12 @@ Web tester/
 │   │   │   ├── test_generator.py
 │   │   │   ├── test_validator.py
 │   │   │   ├── report_generator.py
-│   │   │   └── seo_checker.py, seo_rules.py, seo_export.py
+│   │   │   ├── seo_checker.py, seo_rules.py, seo_export.py
+│   │   │   ├── code_source.py, code_routes.py, code_rules.py, code_analyzer.py
+│   │   │   ├── fix_suggester.py
+│   │   │   ├── chat_agent.py, failure_triage.py, requirement_documents.py, live_view.py
+│   │   │   ├── test_schedules.py
+│   │   │   └── project_overview.py, project_context.py, site_brief.py, github_source.py, test_files.py, activity.py
 │   │   │
 │   │   ├── automation/      # Playwright & HTTP execution primitives
 │   │   │   ├── browser_engine.py
@@ -132,6 +140,18 @@ Web tester/
 8. **Evidence Manager (`automation/evidence_collector.py`)**: Saves screenshots, `.webm` recordings, `.zip` Playwright traces, and redacted console/network logs to `storage/` and registers paths in MySQL.
 9. **Reporting Engine (`services/report_generator.py`)**: Aggregates `test_results` and `evidence_artifacts` into structured `bug_reports` with severity classification and exportable formats (JSON/HTML/Markdown).
 10. **SEO Check (`services/seo_checker.py`, `services/seo_rules.py`, `services/seo_export.py`)**: Opens the public pages of one crawl batch in a phone-sized browser without a login, reads them, `robots.txt`, the sitemap and the links, and saves an `seo_reports` row. `seo_rules.py` is plain Python without browser or AI and alone decides what is a problem and how the score is counted. The AI can only add suggested titles and descriptions. The module shares crawl batches with Frontend Testing and nothing else: no test cases, runs or bug reports.
+
+11. **Code Analysis (`services/code_source.py`, `code_routes.py`, `code_rules.py`, `code_analyzer.py`)**: Reads a project's source code from a ZIP file or an allowed folder, always as text: it is never unpacked, imported, installed or run. Secrets are masked while reading. Fixed rules find addresses and likely bugs; with the user's permission the AI adds problems, which count only when the code they quote is in the file. The API endpoints found become `codebase` endpoints, so the existing test generator, approval and auto-run rules apply to them unchanged. Details: [CODE_ANALYSIS.md](docs/CODE_ANALYSIS.md).
+12. **Suggested Fixes (`services/fix_suggester.py`)**: Every new bug report gets steps by fixed rules and, when code was analysed, the places in it. "AI Explanation" can add a change of the code, which is only shown, never applied.
+13. **Conversations (`services/chat_agent.py`)**: One place to go from an address to explained results. The order of the steps is fixed in code and every step calls the same function as its own page does, so policy, approval and destructive-test checks stay the same. The AI only turns a free message into one of a few fixed actions (`ChatDecision`), names forms and screens from the fixed list of `chat_screens.py` that the page shows inside the answer, and judges failures (`failure_triage.py`). A plan is approved only by the user's click on the ticked tests. Details: [CHAT_WORKFLOW.md](docs/CHAT_WORKFLOW.md).
+14. **Schedules (`services/test_schedules.py`)**: A thread of the Celery worker starts the approved tests of a project at the planned times. Tests that change data are left out.
+15. **Project Page (`api/project_home.py`, `services/project_overview.py`)**: One answer with the counts and states the sidebar and the project page show. Requirement documents and the AI's brief of the website (`site_brief.py`) belong to the project and go into every prompt that writes tests (`project_context.py`). Code can come from a public GitHub repository (`github_source.py`) and then takes the same way as a ZIP file. Upload tests may only use the files a user added to the project (`test_files.py`), by name. `activity.py` turns the audit log into sentences.
+16. **Sharing (`project_members`)**: The owner can share a project with other users of this installation. Members can do everything except share or delete it; `verify_project_access` and `verify_project_owner` in `security/access_control.py` decide that for every endpoint.
+17. **Runs from CI (`api/ci.py`, `services/ci_runs.py`)**: A key of a project lets a workflow, such as a GitHub Action, start the approved tests and read the result. It uses the same function as the schedules, so the same tests are left out.
+18. **Live view (`services/live_view.py`)**: While a website test runs, the runner stores a small picture about once a second and the steps, requests and console errors so far. The conversation shows them; they are gone when the job ends. The video and the result stay.
+19. **Exploration notes (`services/exploration_notes.py`)**: The newest exploration in words, made by fixed rules from the stored pages. The AI's explanation (`site_brief.py`) stands beside it and is marked as such.
+20. **Settings of a project**: `services/environments.py` keeps further addresses of the same website and swaps one with the project's own when it becomes the default, so every other part still reads one address from the project. `services/devices.py` gives runs and explorations their browser size. Extra instructions and the notes on test files reach the AI only through `project_context.py`, `site_brief.py` and the chat; they never change what may run.
+20. **Checks that prove nothing (`automation/check_strength.py`)**: The runner compares each check with the page before the test acted. When every check was already true then, the test is no clean pass: the AI gets what changed and what stayed the same. Its "yes" keeps the pass, its "no" makes the result inconclusive (never a bug by itself), and without an answer the pass gets a warning.
 
 ---
 

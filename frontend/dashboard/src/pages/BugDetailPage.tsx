@@ -10,6 +10,7 @@ import {
 } from '../api/reportsApi';
 import { PageHeader } from '../components/layout/PageHeader';
 import { plainTitle, statusLabel } from '../components/testing/grouping';
+import { SuggestedFixCard } from '../components/testing/SuggestedFixCard';
 import { moduleFromPath, testingPath } from '../components/testing/testingPaths';
 import {
   Badge,
@@ -248,6 +249,8 @@ export function BugDetailPage() {
             )}
           </CardBody>
         </Card>
+
+        {d.suggested_fix && <SuggestedFixCard fix={d.suggested_fix} />}
 
         {report.module_type === 'frontend' && (
           <Card>

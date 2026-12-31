@@ -14,6 +14,7 @@ from app.schemas.execution import (
 )
 from app.security.access_control import get_current_user, verify_project_access
 from app.security.execution_policy import enforce_test_execution_policy
+from app.services.devices import with_size
 from app.services.failure_explanation import result_responses
 from app.services.job_lifecycle import cancel_execution, publish
 from app.services.test_batches import add_batch_numbers
@@ -117,6 +118,7 @@ def run_combined_tests(
         enforce_test_execution_policy(
             project, fe_cases, confirm_destructive=payload.confirm_destructive
         )
+        payload = with_size(payload, project)
         fe_run = TestRun(
             project_id=project_id,
             module_type="frontend",

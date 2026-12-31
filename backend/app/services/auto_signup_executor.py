@@ -24,6 +24,7 @@ from app.schemas.auto_signup import (
     SignupFormSchema,
     TenantRedirectInfo,
 )
+from app.security.access_control import may_use_project
 from app.security.execution_policy import ExecutionLimits, ExecutionPolicyError
 from app.security.redaction import redact_sensitive_data, redact_url
 from app.security.target_validation import TargetValidationError, extract_hostname, is_domain_allowed, validate_target_url
@@ -263,9 +264,9 @@ class AutoSignupExecutor:
                 raise AutoSignupAuthorizationError(
                     f"Approval belongs to user {approval.requested_by_user_id}, not requesting user {requesting_user_id}."
                 )
-            if not is_admin and project.owner_id != requesting_user_id:
+            if not is_admin and not may_use_project(project, requesting_user_id):
                 raise AutoSignupAuthorizationError(
-                    f"User {requesting_user_id} does not own project {project.id}."
+                    f"User {requesting_user_id} may not use project {project.id}."
                 )
         if project.environment_type == "production" or approval.environment_type == "production":
             raise AutoSignupAuthorizationError(

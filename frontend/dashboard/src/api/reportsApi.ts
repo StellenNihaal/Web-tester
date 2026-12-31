@@ -1,5 +1,14 @@
 import { apiRequest } from './client';
 
+export interface SuggestedFix {
+  /** "rules" needs no AI; "ai" comes from the AI Explanation. */
+  source: 'rules' | 'ai';
+  summary: string;
+  steps: string[];
+  places: { file: string; line: number; reason: string }[];
+  change: { file: string; line: number; original: string; fixed: string; diff: string } | null;
+}
+
 export interface BugReportRecord {
   id: number;
   project_id: number;
@@ -29,6 +38,7 @@ export interface BugReportRecord {
     validation_failure?: string | null;
     response_time_ms?: number | null;
     ai_assisted_explanation?: string;
+    suggested_fix?: SuggestedFix;
   };
   status: 'open' | 'acknowledged' | 'resolved';
   /** Why it is a confirmed bug; null while it is only a possible one. */

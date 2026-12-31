@@ -2665,6 +2665,7 @@ def test_migration_downgrade_refuses_history_deletion_and_legacy_null_compatibil
     from sqlalchemy import text
 
     from app.database.session import engine
+    from app.models.project_extras import ProjectDocument
 
     db = SessionLocal()
     project_id = None
@@ -2698,8 +2699,8 @@ def test_migration_downgrade_refuses_history_deletion_and_legacy_null_compatibil
         j2 = BackgroundJob(project_id=proj.id, user_id=user.id, job_type="website_crawl", status="completed", idempotency_key=None)
         j3 = BackgroundJob(project_id=proj.id, user_id=user.id, job_type="website_crawl", status="completed", idempotency_key="crawl-same")
         j4 = BackgroundJob(project_id=proj.id, user_id=user.id, job_type="website_crawl", status="completed", idempotency_key="crawl-same")
-        # Of the type the newest migration added, so that its guard stops the downgrade below.
-        newest = BackgroundJob(project_id=proj.id, user_id=user.id, job_type="seo_check", status="completed")
+        # In a table the newest migration added, so that its guard stops the downgrade below.
+        newest = ProjectDocument(project_id=proj.id, kind="requirement", name="kept.md", text="Kept")
         db.add_all([j1, j2, j3, j4, newest])
         db.commit()
 
@@ -2719,7 +2720,7 @@ def test_migration_downgrade_refuses_history_deletion_and_legacy_null_compatibil
         alembic_cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
         try:
             # The newest migration refuses first, so no table is touched.
-            with pytest.raises(RuntimeError, match="Refusing to downgrade: .* 'seo_check'"):
+            with pytest.raises(RuntimeError, match=r"Refusing to downgrade: \d+ document"):
                 command.downgrade(alembic_cfg, "c3a1f8e2b910")
             # The older guard for Auto Signup jobs still refuses as well.
             guarded = ScriptDirectory.from_config(alembic_cfg).get_revision("d4e2a9c1f702").module

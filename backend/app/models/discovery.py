@@ -52,7 +52,7 @@ class DiscoveredPage(Base):
 
 
 class DiscoveredEndpoint(Base):
-    """API endpoint discovered from OpenAPI, browser network, Postman, or manual entry."""
+    """API endpoint discovered from OpenAPI, browser network, Postman, manual entry, or the source code."""
 
     __tablename__ = "discovered_endpoints"
     __table_args__ = (
@@ -70,7 +70,7 @@ class DiscoveredEndpoint(Base):
         UnsignedBigInt, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
     )
     source: Mapped[str] = mapped_column(
-        Enum("openapi", "browser_network", "postman", "manual", name="endpoint_source_enum"),
+        Enum("openapi", "browser_network", "postman", "manual", "codebase", name="endpoint_source_enum"),
         nullable=False,
     )
     method: Mapped[str] = mapped_column(

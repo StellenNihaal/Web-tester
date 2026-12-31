@@ -23,6 +23,7 @@ from app.schemas.test_generation import (
 from app.security.access_control import get_current_user, verify_project_access
 from app.security.execution_policy import enforce_test_execution_policy
 from app.services.crawl_batches import list_batches, pages_of_batch
+from app.services.devices import with_size
 from app.services.job_lifecycle import publish
 from app.services.test_batches import add_batch_numbers
 from app.services.test_review import TestReviewService
@@ -131,6 +132,7 @@ def start_frontend_run(
         project, cases, confirm_destructive=payload.confirm_destructive
     )
 
+    payload = with_size(payload, project)
     run = TestRun(
         project_id=project.id,
         module_type="frontend",

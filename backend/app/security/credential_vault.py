@@ -79,6 +79,7 @@ def build_ai_safe_auth_summary(
     module_type: str,
     auth_type: str,
     login_url: str | None = None,
+    has_password: bool = True,
 ) -> dict[str, Any]:
     """Build symbolic auth metadata for AI prompts without exposing any secrets."""
     summary: dict[str, Any] = {
@@ -89,7 +90,8 @@ def build_ai_safe_auth_summary(
     }
     if module_type == "frontend":
         summary["login_url"] = login_url
-        summary["secret_references"] = ["{{AUTH_USERNAME}}", "{{AUTH_PASSWORD}}"]
+        # A login made in the live browser has a session, but nothing to type.
+        summary["secret_references"] = ["{{AUTH_USERNAME}}", "{{AUTH_PASSWORD}}"] if has_password else []
     elif auth_type == "bearer":
         summary["secret_references"] = ["{{AUTH_BEARER_TOKEN}}"]
     elif auth_type == "basic":

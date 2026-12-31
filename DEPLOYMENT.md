@@ -121,6 +121,15 @@ One Always Free Ampere server (Ubuntu 24.04, `VM.Standard.A1.Flex`, up to 4 OCPU
 
 Oracle may take back an Always Free server that stays almost idle for 7 days. Upgrading the account to Pay As You Go stops that and still costs nothing within the free limits.
 
+## 4c. Hostinger VPS
+
+Shared and cloud web hosting do not fit: Docker needs root access. Take a VPS with Ubuntu 24.04 (KVM 4 with 4 vCPU and 16 GB is recommended, KVM 2 with 8 GB is the estimated minimum).
+
+1. In the firewall of the VPS allow TCP 22, 80 and 443 only. Point a domain, such as `tester.example.com`, to the address of the server.
+2. Follow steps 2 to 6 of section 4b with that domain as `<address>`. Hostinger needs none of the `iptables` commands of step 1.
+3. Jobs at a time: two by default, one in each worker. With 8 GB or less set `BACKEND_WORKER_REPLICAS=0` in `.env`; then one runs at a time. `WORKER_CONCURRENCY` raises the number for each worker; every job may open a browser.
+4. Start only one `backend` container: the live login keeps its browser there.
+
 ## 5. Database Backup & Restore Strategy
 
 Run the PowerShell backup script (retains 14 days of timestamped SQL dumps):

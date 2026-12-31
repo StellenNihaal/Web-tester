@@ -49,6 +49,10 @@
 - `target_verified` and `verification_token` are ignored if sent by a client.
 - `signup_email` (optional) is the project's test inbox. `null` or an empty string turns automatic sign-up off.
 - `auto_run_new_tests` (default `false`, set with `PATCH`): when a frontend or backend generation job finishes, up to 20 of its new tests that are critical or high, or change data, are approved and queued as one run (`services/auto_run.py`): most severe first, data-changing first at the same severity, with `confirm_destructive` set by the switch. On a `production` project data-changing tests never run. Medium and low tests wait for a click. The generation job's `result_reference.auto_run` holds `{job_id, run_id, test_count, waiting_for_click, changes_data}`, or `{error}`. Switching it is audit-logged as `project.auto_run_new_tests`.
+- `extra_instructions` (at most 4000 characters, `null` clears them): facts and wishes that go into every prompt that writes tests, explains the website or answers in the chat. Passwords are masked before they are saved.
+- `login_once_per_run` (default `true`): `false` makes every signed-in test log in again. A login made in the live browser has no password, so its saved session is used either way. After a failed login no other is tried in that run.
+- `device` (`full_hd`, `laptop`, `hd`, `tablet`, `phone`; default `full_hd`): the browser size of runs and explorations. A request that names `viewport_width` and `viewport_height` wins.
+- `environment_name` (default `default`): the name of the default environment, see 2.16.
 
 ### 2.3 Authentication Profiles (`app/api/authentication.py`)
 | Method | Path | Description |
@@ -241,3 +245,99 @@ Cases saved from functional scenarios use the same step fields alongside their o
 - **References.** A backend authentication profile is applied automatically and also provides `{{AUTH_HEADER}}`, `{{AUTH_BEARER_TOKEN}}`, `{{AUTH_USERNAME}}`, `{{AUTH_PASSWORD}}`, `{{AUTH_API_KEY}}`, `{{AUTH_OAUTH2_TOKEN}}` or `{{AUTH_COOKIES}}`, depending on its type. They are resolved only while sending; stored requests, responses and errors are redacted.
 - **Functional scenarios.** One `api_request` step is stored in this form. Several steps stay in `steps` and run in order in one session: `target` is the path, `endpoint_method` the method, `input_data` holds the other request fields, and `assertions` uses the fields above. The expected results apply to the last response. The first step that fails ends that scenario, not the run.
 - **Evidence.** `response_snapshot` holds `step_results` with each assertion's outcome, and `scenario` with the scenario, capability and plan IDs.
+
+### 2.10 Code Analysis (`app/api/code_analysis.py`)
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/v1/projects/{project_id}/code/options` | `folders_allowed`, `ai_available`, `ai_may_keep_code` (the backup AI uses `:free` models), `max_upload_bytes` |
+| `POST` | `/api/v1/projects/{project_id}/code/upload` | The ZIP file is the request body (`application/zip`, at most 50 MB, else 413). Returns `upload_id` |
+| `POST` | `/api/v1/projects/{project_id}/jobs/code-analysis` | Queue a `code_analysis` job: either `upload_id` or `folder`, `source_name`, `use_ai` (default `false`: the AI may read parts of the code), `generate_tests` (default `false`: continue with a `backend_test_generation` job), `max_cases` |
+| `GET` | `/api/v1/projects/{project_id}/code/analyses` | The newest 50 results, without their findings |
+| `GET` | `/api/v1/code/analyses/{analysis_id}` | One result with `results` (`languages`, `frameworks`, `findings`, `routes`, `notes`) |
+| `DELETE` | `/api/v1/code/analyses/{analysis_id}` | Delete the result and the stored code. Endpoints, tests and bug reports stay |
+
+`result_reference` of a finished job is `{module_type: "code", code_analysis_id, generation_job_id?}`. A cancelled analysis saves nothing.
+
+**Suggested fixes**: `details_json.suggested_fix` of a bug report is `{source: "rules" | "ai", summary, steps, places: [{file, line, reason}], change: {file, line, original, fixed, diff} | null}`. New bug reports have it from fixed rules; `POST /api/v1/reports/{report_id}/explain` replaces it with the AI's answer. The exports and the execution report (`suggested_fix`, `code_places`) contain it too.
+
+### 2.11 Conversations (`app/api/chat.py`)
+A conversation belongs to one user; others get 404. Every change answers with the whole conversation: `messages` (`role`, `text`, `card`), `status` (`working`, `waiting`, `idle`), `waiting_for` (`setup`, `account`, `plan`), `draft`, `jobs`, `proposed_ids`, `run_ids`, `failed_count`, `documents`. A refusal is 409 with a sentence for the user.
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/v1/chat/sessions?project_id&limit` | Newest first, without messages |
+| `POST` | `/api/v1/chat/sessions` | Start with `text` and an optional `project_id`. `text` can be left out when there is a `project_id` |
+| `GET` / `DELETE` | `/api/v1/chat/sessions/{id}` | Read, or delete the conversation only. The project and its tests stay |
+| `POST` | `/api/v1/chat/sessions/{id}/messages` | A message, or `/setup` (write the brief of the website), `/explore`, `/plan`, `/run`, `/rerun`, `/failures`, `/help`. Runs only approved tests that change no data |
+| `POST` | `/api/v1/chat/sessions/{id}/create-project` | Create the proposed project: `name`, `base_url`, `api_base_url`, `environment_type`, `sign_in`, `focus` |
+| `POST` | `/api/v1/chat/sessions/{id}/account?added=` | Go on after a login was saved with the auth-profile endpoints, or without one |
+| `POST` | `/api/v1/chat/sessions/{id}/login` | A login was saved with the auth-profile endpoints: log in with it and go on with what waited for it (`explore`, `add_tests`, `run`, `rerun_failed`). 409 when none is saved |
+| `POST` / `DELETE` | `/api/v1/chat/sessions/{id}/plan` | Approve `test_case_ids` and `run` them (`confirm_destructive` for tests that change data; never on production), or leave the plan as it is |
+| `POST` / `DELETE` | `/api/v1/chat/sessions/{id}/run` | `/run`, `/rerun` and a request in words only make a run ready (`waiting_for: run`, `ready_ids`). This starts it, or leaves it. Answering "yes" starts it too |
+| `POST` | `/api/v1/chat/sessions/{id}/stop` | Stop the answer that is being written. Jobs go on |
+| `POST` | `/api/v1/chat/sessions/{id}/failures` | Judge each failure: `app`, `test`, `blocked` or `unclear` |
+| `POST` | `/api/v1/chat/sessions/{id}/code` | Analyse an uploaded ZIP file (`upload_id` of 2.10, `source_name`, `use_ai`) |
+| `POST` | `/api/v1/chat/sessions/{id}/documents?name=` | The body is the file: `.txt`, `.md` or `.docx`, at most 5 MB |
+| `GET` | `/api/v1/chat/jobs/{job_id}/live-view` | What the crawler or the running test sees, as a JPEG |
+| `GET` | `/api/v1/chat/jobs/{job_id}/live-step` | The running test: `test_case_id`, `step`, `steps`, `label`, `url`, `seconds`, `log` (finished steps), `network`, `console`. `null` between two tests |
+
+A card of type `choices` holds `options` (messages to send) and `screens`: forms and screens the page shows inside the answer. The names are fixed (`Screen` in `schemas/chat.py`): `add_login`, `live_login`, `attach_code`, `attach_document`, `schedule`, `share`, `plan`, `run`, `exploration`, `tests`, `runs`, `insights`, `sources`, `general`, `environment`, `behavior`, `files`, `github`.
+
+A conversation also has `activity`: what is going on in a few words. A job card keeps `steps` (`text`, `state`: `ok` or `wrong`) after the job has ended.
+
+### 2.12 Schedules (`app/api/schedules.py`)
+Body: `name`, `frequency` (`hourly`, `daily`, `weekly`, `monthly`), `hour`, `minute`, `weekday` (0 is Monday), `day` (1 to 28), `timezone`, `is_active`.
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/v1/schedules` | Of all projects the user may see, with `next_run_at`, `last_run_at`, `last_run_ids`, `last_note` |
+| `POST` | `/api/v1/projects/{project_id}/schedules` | Create |
+| `PUT` / `DELETE` | `/api/v1/schedules/{id}` | Change or delete |
+| `POST` | `/api/v1/schedules/{id}/run` | Run now, besides the planned times |
+
+### 2.13 Project page (`app/api/project_home.py`)
+All paths start with `/api/v1/projects/{project_id}`. Owner, members and admins may use them; "owner" means owner or admin.
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/overview` | Counts (`pages`, `endpoints`, `tests`, `approved_tests`, `runs`, `schedules`), `last_results`, `login` (`ok`, `failed`, `unknown`), `code_source`, `documents`, `test_files`, `outputs`, `may_share` |
+| `GET` | `/latest-results` | The newest result of every test that has run: `test_case_id`, `run_id`, `status`, `executed_at`, `result_id`, `cause`, `at_login`, `change` (`broke`, `recovered`) |
+| `GET` | `/test-cases/{id}/results?limit` | How one test ended in its last runs, newest first |
+| `GET` | `/exploration-notes` | What the newest exploration found, in sections; `by_ai` marks explanations of the AI. `null` before the first exploration |
+| `GET` | `/activity?before_id&limit` | Who did what, newest first; the same thing done many times at once is one entry |
+| `POST` | `/documents?name=` | The body is the file: `.txt`, `.md` or `.docx`, at most 5 MB |
+| `GET` / `DELETE` | `/documents/{id}` | Read or delete a document or the brief |
+| `POST` / `DELETE` | `/test-files?name=` | A file that upload tests can use, at most 10 MB |
+| `PATCH` | `/test-files?name=` | `{note}`: what the file is, at most 200 characters; an empty note removes it |
+| `POST` | `/code/github` | `{address}` of a public repository. Returns `upload_id` like the ZIP upload of 2.10 |
+| `GET` / `POST` | `/members` | List; add with `{email}` of a user who has an account (owner) |
+| `DELETE` | `/members/{user_id}` | Remove a member (owner), or leave |
+
+### 2.14 Live login (`app/api/live_login.py`)
+A person logs in to the website in a browser of the server. All paths start with `/api/v1/projects/{project_id}/live-login`.
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `` | Open the browser; `profile_id` renews a saved login |
+| `GET` / `DELETE` | `/{id}` | The newest picture and state, or close the browser |
+| `POST` | `/{id}/events` | Clicks, keys and text for the website. Never logged or stored |
+| `POST` | `/{id}/save` | Keep the finished login, encrypted |
+
+### 2.15 Runs from CI (`app/api/ci.py`)
+| Method | Path | Description |
+|---|---|---|
+| `GET` / `POST` | `/api/v1/projects/{project_id}/ci-keys` | List; make one with `{name}`. The `key` comes only with this answer; at most 10 for a project |
+| `DELETE` | `/api/v1/projects/{project_id}/ci-keys/{id}` | Delete a key |
+| `POST` | `/api/v1/ci/runs` | Start the approved tests that change no data. Answers `202` with `run_ids`; `409` when there is nothing to run |
+| `GET` | `/api/v1/ci/runs?ids=1,2` | `status` (`running`, `passed`, `failed`), counts, `failures` and a Markdown `summary` |
+
+Both take `format=text` for shell scripts: the ids with commas, and the status on the first line with the summary below it.
+`GET` also takes `format=comment`: `{"body": "…"}` as GitHub wants it for a comment under a pull request. `page` is the address of this app, for the link to the report.
+The last two take `Authorization: Bearer <key>` instead of the session cookie. No other endpoint accepts a key.
+
+### 2.16 Environments (`app/api/environments.py`)
+Under `/api/v1/projects/{project_id}/environments`. A project can have 10. Everything runs on the default one, whose addresses are those of the project.
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | (none) | The default one first, with `id: null`. `login` is `password`, `live` (made by hand in the live browser) or `null` |
+| `POST` | (none) | Add one: `name`, `base_url`, `environment_type`, optional `api_base_url`, `swagger_url`, `allowed_domains`. Answers the new list |
+| `PATCH` | `/{id}` | Change one; the default one is changed with `PATCH /projects/{id}` |
+| `POST` | `/{id}/default` | Make it the default: addresses, kind of site and logins are swapped. `409` while something runs. Answers the project |
+| `DELETE` | `/{id}` | Delete it with its logins |

@@ -88,7 +88,7 @@ def update_test_case(
 ) -> TestCase:
     tc = _get_test_case_or_404(test_case_id, db)
     verify_project_access(_get_project_or_404(tc.project_id, db), current_user)
-    return TestReviewService(db).update_test_case(tc, payload)
+    return TestReviewService(db, current_user.id).update_test_case(tc, payload)
 
 
 @router.post("/api/v1/test-cases/{test_case_id}/approve", response_model=TestCaseResponse)
@@ -101,7 +101,7 @@ def approve_test_case(
     tc = _get_test_case_or_404(test_case_id, db)
     verify_project_access(_get_project_or_404(tc.project_id, db), current_user)
     try:
-        return TestReviewService(db).approve_test_case(
+        return TestReviewService(db, current_user.id).approve_test_case(
             tc, confirm_destructive=payload.confirm_destructive
         )
     except ValueError as exc:
@@ -117,7 +117,7 @@ def reject_test_case(
 ) -> TestCase:
     tc = _get_test_case_or_404(test_case_id, db)
     verify_project_access(_get_project_or_404(tc.project_id, db), current_user)
-    return TestReviewService(db).reject_test_case(tc, reason=payload.reason)
+    return TestReviewService(db, current_user.id).reject_test_case(tc, reason=payload.reason)
 
 
 @router.post(
@@ -133,7 +133,7 @@ def batch_approve_test_cases(
     project = _get_project_or_404(project_id, db)
     verify_project_access(project, current_user)
     try:
-        approved = TestReviewService(db).batch_approve(
+        approved = TestReviewService(db, current_user.id).batch_approve(
             project_id,
             payload.test_case_ids,
             confirm_destructive=payload.confirm_destructive,

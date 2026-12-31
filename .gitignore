@@ -9,4 +9,7 @@ storage/screenshots/*
 storage/recordings/*
 storage/traces/*
 storage/reports/*
+storage/code/
+storage/live/
+storage/test-files/
 !storage/**/.gitkeep

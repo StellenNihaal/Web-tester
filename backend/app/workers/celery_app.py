@@ -1,6 +1,7 @@
 import time
 import redis
 from celery import Celery, Task
+from celery.signals import worker_ready
 from kombu.exceptions import OperationalError as BrokerUnavailableError
 from kombu.transport.redis import Channel as _KombuRedisChannel
 from kombu.transport.redis import QoS as _KombuRedisQoS
@@ -155,3 +156,10 @@ celery_app.conf.update(
     task_soft_time_limit=max(60, settings.MAX_EXECUTION_DURATION_S - 60),
     worker_enable_remote_control=False,
 )
+
+
+@worker_ready.connect
+def _start_test_schedules(**_kwargs) -> None:
+    from app.services.test_schedules import start_ticking
+
+    start_ticking()

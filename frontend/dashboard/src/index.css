@@ -315,6 +315,9 @@ html[data-theme='glass'] .wt-brand-mark {
   background: linear-gradient(135deg, #a5b4fc 0%, #818cf8 45%, #c084fc 100%);
   box-shadow: 0 8px 22px -6px rgba(165, 180, 252, 0.8);
 }
+html[data-theme='glass'] .wt-sidebar .text-slate-400 {
+  color: rgba(226, 228, 255, 0.72);
+}
 html[data-theme='glass'] .wt-nav-group {
   display: block;
   color: rgba(199, 205, 254, 0.55);
@@ -856,4 +859,157 @@ html[data-theme='soft'] .wt-badge {
 html[data-theme='glass'] .wt-sticky-col {
   background: rgba(244, 243, 251, 0.97);
   backdrop-filter: blur(8px);
+}
+
+/* ───────────────────────── Studio ─────────────────────────
+   Near-black sidebar, warm paper, white cards with hairlines, serif titles and black
+   main buttons. Deep teal is the only accent. */
+html[data-theme='studio'] {
+  --color-blue-50: #eef6f5;
+  --color-blue-100: #dbecea;
+  --color-blue-200: #b9d9d6;
+  --color-blue-300: #8bbfbb;
+  --color-blue-400: #559a96;
+  --color-blue-500: #327f7c;
+  --color-blue-600: #1f6b68;
+  --color-blue-700: #195654;
+  --color-blue-800: #164645;
+  --color-blue-900: #133a39;
+  --color-blue-950: #0a2322;
+
+  --color-slate-50: #f8f8f5;
+  --color-slate-100: #f0f0ec;
+  --color-slate-200: #e4e4df;
+  --color-slate-300: #d2d2cc;
+  --color-slate-400: #97978f;
+  --color-slate-500: #6b6b65;
+  --color-slate-600: #51514c;
+  --color-slate-700: #3b3b37;
+  --color-slate-800: #272725;
+  --color-slate-900: #181817;
+  --color-slate-950: #0f0f0e;
+
+  --studio-paper: #fbfbf9;
+  --studio-line: #e8e8e3;
+  --studio-ink: #1b1b1a;
+  --studio-serif: 'Iowan Old Style', 'Palatino Linotype', Palatino, 'Source Serif Pro', Georgia, serif;
+  font-family: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  color: var(--studio-ink);
+  background-color: var(--studio-paper);
+}
+html[data-theme='studio'] body {
+  color: var(--studio-ink);
+  background: var(--studio-paper);
+}
+html[data-theme='studio'] ::selection {
+  background: #b9d9d6;
+}
+html[data-theme='studio'] input[type='checkbox'] {
+  accent-color: var(--studio-ink);
+}
+html[data-theme='studio'] :is(a, button, summary, input[type='checkbox']):focus-visible {
+  outline-color: #1f6b68;
+}
+
+html[data-theme='studio'] :is(.wt-page-title, .wt-serif) {
+  font-family: var(--studio-serif);
+  font-weight: 500;
+  letter-spacing: -0.012em;
+  color: var(--studio-ink);
+}
+html[data-theme='studio'] h1.wt-page-title {
+  font-size: 1.85rem;
+  line-height: 2.3rem;
+}
+html[data-theme='studio'] .wt-main {
+  padding-top: 1.75rem;
+  padding-bottom: 3rem;
+}
+
+html[data-theme='studio'] .wt-sidebar {
+  background: #131313;
+}
+html[data-theme='studio'] .wt-sidebar .text-slate-400 {
+  color: #92928c;
+}
+html[data-theme='studio'] .wt-brand-mark {
+  background: #2a9d7c;
+  box-shadow: none;
+}
+html[data-theme='studio'] .wt-nav-link {
+  font-weight: 450;
+  color: #d9d9d4;
+}
+html[data-theme='studio'] .wt-nav-link:hover {
+  background: #1f2121;
+  color: #fff;
+}
+html[data-theme='studio'] .wt-nav-link.wt-nav-active {
+  background: #252928;
+  color: #fff;
+  box-shadow: none;
+}
+html[data-theme='studio'] .wt-nav-group {
+  display: block;
+  font-size: 0.75rem;
+  font-weight: 450;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+html[data-theme='studio'] .wt-topbar {
+  background: rgba(251, 251, 249, 0.94);
+  border-bottom-color: var(--studio-line);
+}
+
+html[data-theme='studio'] :is(.wt-card, .wt-table-box) {
+  border-radius: 1rem;
+  border-color: var(--studio-line);
+  box-shadow: 0 1px 2px rgba(27, 27, 26, 0.03);
+}
+html[data-theme='studio'] .wt-table-box.rounded-b-xl {
+  border-radius: 0 0 1rem 1rem;
+  box-shadow: none;
+}
+html[data-theme='studio'] .wt-table-head th {
+  font-weight: 450;
+  color: #6b6b65;
+  background: var(--studio-paper);
+}
+html[data-theme='studio'] .wt-table-row:hover {
+  background: var(--studio-paper);
+}
+html[data-theme='studio'] .wt-modal {
+  border-radius: 1.1rem;
+}
+html[data-theme='studio'] .wt-popover {
+  border-color: var(--studio-line);
+}
+
+html[data-theme='studio'] .wt-btn {
+  border-radius: 0.6rem;
+}
+html[data-theme='studio'] .wt-btn-primary {
+  background: var(--studio-ink);
+}
+html[data-theme='studio'] .wt-btn-primary:hover:not(:disabled) {
+  background: #3b3b37;
+}
+html[data-theme='studio'] .wt-btn.bg-white {
+  border-color: var(--studio-line);
+}
+html[data-theme='studio'] .wt-segmented {
+  border-color: transparent;
+  background: #f0f0ec;
+  box-shadow: none;
+}
+html[data-theme='studio'] .wt-segment.wt-segment-active {
+  color: var(--studio-ink);
+  background: #fff;
+}
+html[data-theme='studio'] .wt-segment-active .wt-step-number {
+  background: var(--studio-ink);
+}
+html[data-theme='studio'] .wt-segment-active .text-blue-800 {
+  color: var(--studio-ink);
 }

@@ -322,7 +322,7 @@ describe('Test Execution Module', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Back' }));
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Test Execution' })).toBeTruthy());
 
-    fireEvent.click(screen.getByRole('link', { name: 'Backend Testing' }));
+    fireEvent.click(screen.getByRole('link', { name: 'API' }));
     fireEvent.click(await screen.findByRole('link', { name: '3. Execution' }));
     expect(await screen.findByText('Tests without a batch')).toBeTruthy();
     expect(screen.queryByText('Test batch 2')).toBeNull();

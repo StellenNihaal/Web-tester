@@ -22,6 +22,7 @@ from app.models.reporting import AuditLog
 from app.models.test_case import TestCase as CaseRow
 from app.security.access_control import get_current_user
 from app.security.credential_vault import decrypt_credentials, encrypt_credentials
+from app.services import live_view
 from app.services.auth_preparation import AuthPreparationService
 from app.services.test_generator import GeminiAPIError, GeminiClient, _looks_destructive, _session_for
 from app.services.test_validator import TestValidationError, validate_frontend_generation
@@ -482,7 +483,11 @@ def test_crawl_generate_and_run_as_a_signed_in_user(
     run = client.post(f"/api/v1/projects/{project_id}/jobs/run-frontend", json={"test_case_ids": ids})
     assert run.status_code == 202, run.text
     run_id = run.json()["result_reference"]["run_id"]
+    filmed: list[tuple[int, str]] = []
+    done = live_view.Film.done
+    monkeypatch.setattr(live_view.Film, "done", lambda film, number, status: (filmed.append((film.job_id, status)), done(film, number, status)))
     jobs_worker.execute_run_job_sync(run.json()["id"], run_id, ids, module_type="frontend", allow_local=True)
+    assert filmed and set(filmed) == {(run.json()["id"], "passed")}  # somebody could have watched every step
 
     db.rollback()
     results = db.query(ResultRow).filter(ResultRow.test_run_id == run_id).all()
@@ -546,7 +551,7 @@ def test_login_by_hand_where_a_code_is_asked(
     site.accounts["user@example.com"] = "Right#Pass1"
     profile = _add_login(db, project_id, site.url)
     blocked = _prepare(db, project_id)
-    assert blocked.status == "login_failed" and "Log in by hand" in blocked.message
+    assert blocked.status == "login_failed" and "Open Live Browser" in blocked.message
     assert site.logins == 0  # the program itself does not try
 
     steps = {"n": 0}

@@ -4,6 +4,7 @@ from typing import Annotated, Literal, Optional
 from pydantic import BaseModel, BeforeValidator, Field
 
 # Kept to a plain pattern: pydantic's EmailStr needs an extra package and rejects some test domains.
+Device = Literal["full_hd", "laptop", "hd", "tablet", "phone"]
 _EMAIL_PATTERN = r"^[^@\s\x00-\x1f<>\"']+@[^@\s\x00-\x1f<>\"']+\.[^@\s\x00-\x1f<>\"']+$"
 SignupEmail = Annotated[
     Optional[Annotated[str, Field(max_length=254, pattern=_EMAIL_PATTERN)]],
@@ -30,6 +31,10 @@ class ProjectUpdate(BaseModel):
     environment_type: Optional[Literal["staging", "qa", "sandbox", "production"]] = None
     signup_email: SignupEmail = None
     auto_run_new_tests: Optional[bool] = None
+    extra_instructions: Optional[str] = Field(default=None, max_length=4000)  # null or empty clears them
+    login_once_per_run: Optional[bool] = None
+    device: Optional[Device] = None
+    environment_name: Optional[str] = Field(default=None, min_length=1, max_length=60)
 
 
 class ProjectResponse(BaseModel):
@@ -44,6 +49,10 @@ class ProjectResponse(BaseModel):
     target_verified: bool
     signup_email: Optional[str] = None
     auto_run_new_tests: bool = False
+    extra_instructions: Optional[str] = None
+    login_once_per_run: bool = True
+    device: str = "full_hd"
+    environment_name: str = "default"
     created_at: datetime
     updated_at: datetime
 

@@ -15,6 +15,13 @@ export interface Project {
   signup_email?: string | null;
   /** New tests that are likely to find a bug, and change no data, run as soon as they are written. */
   auto_run_new_tests?: boolean;
+  /** Wishes and facts for the AI. */
+  extra_instructions?: string | null;
+  /** Off: every test logs in for itself. */
+  login_once_per_run?: boolean;
+  /** The browser size, see components/settings/devices.ts. */
+  device?: string;
+  environment_name?: string;
   created_at: string;
   updated_at: string;
 }
@@ -29,7 +36,8 @@ export interface ProjectCreatePayload {
   signup_email?: string | null;
 }
 
-export type ProjectUpdatePayload = Partial<ProjectCreatePayload> & { auto_run_new_tests?: boolean };
+export type ProjectUpdatePayload = Partial<ProjectCreatePayload> &
+  Partial<Pick<Project, 'auto_run_new_tests' | 'extra_instructions' | 'login_once_per_run' | 'device' | 'environment_name'>>;
 
 export function listProjects(): Promise<Project[]> {
   return apiRequest<Project[]>('/api/v1/projects');

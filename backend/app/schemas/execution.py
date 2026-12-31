@@ -7,8 +7,8 @@ from pydantic import BaseModel, Field
 class FrontendRunCreate(BaseModel):
     test_case_ids: list[int] = Field(..., min_length=1)
     browser: Literal["chromium"] = "chromium"
-    viewport_width: int = Field(default=1920, ge=320, le=3840)
-    viewport_height: int = Field(default=1080, ge=240, le=2160)
+    viewport_width: Optional[int] = Field(default=None, ge=320, le=3840)  # the device of the project
+    viewport_height: Optional[int] = Field(default=None, ge=240, le=2160)
     auth_profile_id: Optional[int] = None
     confirm_destructive: bool = False
     async_mode: bool = False
@@ -27,8 +27,8 @@ class CombinedRunCreate(BaseModel):
     frontend_auth_profile_id: Optional[int] = None
     backend_auth_profile_id: Optional[int] = None
     browser: Literal["chromium"] = "chromium"
-    viewport_width: int = Field(default=1920, ge=320, le=3840)
-    viewport_height: int = Field(default=1080, ge=240, le=2160)
+    viewport_width: Optional[int] = Field(default=None, ge=320, le=3840)  # the device of the project
+    viewport_height: Optional[int] = Field(default=None, ge=240, le=2160)
     confirm_destructive: bool = False
     async_mode: bool = False
 
@@ -79,6 +79,7 @@ class TestRunResponse(BaseModel):
     browser: Optional[str] = None
     viewport_width: Optional[int] = None
     viewport_height: Optional[int] = None
+    environment_name: Optional[str] = None
     status: str
     celery_task_id: Optional[str] = None
     total_tests: int

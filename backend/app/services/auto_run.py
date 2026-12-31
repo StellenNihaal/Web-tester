@@ -21,7 +21,9 @@ from app.models.execution import TestRun
 from app.models.job import BackgroundJob
 from app.models.project import Project
 from app.models.test_case import TestCase
+from app.security.access_control import record_audit_event
 from app.security.execution_policy import enforce_test_execution_policy
+from app.services.devices import size_of
 from app.services.test_review import TestReviewService
 
 logger = logging.getLogger(__name__)
@@ -64,13 +66,14 @@ def start_auto_run(db: Session, project: Project, cases: list[TestCase], *, user
     ids = [tc.id for tc in chosen]
     # The switch is the confirmation of the data-changing ones; production refuses them all the same.
     confirmed = any(tc.is_destructive for tc in chosen)
-    TestReviewService(db).batch_approve(project.id, ids, confirm_destructive=confirmed)
+    TestReviewService(db, user_id).batch_approve(project.id, ids, confirm_destructive=confirmed)
     enforce_test_execution_policy(project, chosen, confirm_destructive=confirmed)
 
     frontend = module_type == "frontend"
     payload: dict[str, Any] = {"test_case_ids": ids, "auth_profile_id": None, "confirm_destructive": confirmed}
+    width, height = size_of(project) if frontend else (None, None)
     if frontend:
-        payload.update(browser="chromium", viewport_width=1920, viewport_height=1080)
+        payload.update(browser="chromium", viewport_width=width, viewport_height=height)
     job_type = f"{module_type}_execution"
     raw = json.dumps({"t": job_type, "p": project.id, "d": payload, "auto": True}, sort_keys=True)
     run = TestRun(
@@ -78,8 +81,8 @@ def start_auto_run(db: Session, project: Project, cases: list[TestCase], *, user
         module_type=module_type,
         auth_profile_id=None,  # the project's saved login is used where a test needs one
         browser="chromium" if frontend else None,
-        viewport_width=1920 if frontend else None,
-        viewport_height=1080 if frontend else None,
+        viewport_width=width,
+        viewport_height=height,
         status="queued",
         total_tests=len(ids),
         created_by=user_id,
@@ -98,6 +101,11 @@ def start_auto_run(db: Session, project: Project, cases: list[TestCase], *, user
         result_reference={"run_id": run.id},
     )
     db.add(job)
+    db.flush()
+    record_audit_event(
+        db, user_id=user_id, project_id=project.id, action="job.enqueued", entity_type="background_job", entity_id=job.id,
+        metadata={"job_type": job_type, "started_by": "auto_run_new_tests"},
+    )
     db.commit()
     db.refresh(job)
     task = run_frontend_tests_job_task if frontend else run_backend_tests_job_task

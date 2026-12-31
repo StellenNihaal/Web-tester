@@ -8,6 +8,8 @@ export interface TestRunRecord {
   browser: string | null;
   viewport_width: number | null;
   viewport_height: number | null;
+  /** The environment it was started on; missing for older runs. */
+  environment_name?: string | null;
   status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
   celery_task_id: string | null;
   total_tests: number;

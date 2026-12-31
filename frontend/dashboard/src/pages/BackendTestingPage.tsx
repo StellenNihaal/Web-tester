@@ -42,6 +42,7 @@ const SOURCE_NAMES: Record<string, string> = {
   postman: 'Postman',
   browser_network: 'Found by the browser',
   manual: 'Added by hand',
+  codebase: 'Found in the code',
 };
 
 function methodTone(method: string): BadgeTone {
@@ -522,6 +523,7 @@ export function BackendTestingPage({ project, onProjectUpdated }: BackendTesting
                   { value: 'postman', label: 'Postman' },
                   { value: 'browser_network', label: 'Browser Network' },
                   { value: 'manual', label: 'Manual' },
+                  { value: 'codebase', label: 'Source Code' },
                 ]}
               />
 

@@ -160,3 +160,13 @@ def test_busy_and_used_up_free_models_are_told_apart(services: Services, message
     with pytest.raises(GeminiAPIError) as failure:
         ask()
     assert reason in failure.value.detail and failure.value.status_code == 429
+
+
+def test_a_free_model_that_must_think_is_asked_again(services: Services, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "OPENROUTER_MODEL", "a/one:free,b/two:free")
+    services.gemini = (429, DAILY_LIMIT)
+    refusal = {"error": {"code": 400, "message": "Reasoning is mandatory for this endpoint and cannot be disabled."}}
+    first = [(400, refusal)]
+    monkeypatch.setattr(Services, "openrouter", property(lambda self: first.pop() if first else (200, OPENROUTER_OK), lambda self, value: None), raising=False)
+    assert "openrouter" in ask()
+    assert [b["reasoning"] for b in services.bodies if "reasoning" in b] == [{"enabled": False}, {"effort": "low"}]

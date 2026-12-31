@@ -34,7 +34,7 @@ _ANTI_BOT_SELECTORS = [
 
 _CHALLENGE_MESSAGE = (
     "Authentication blocked by CAPTCHA or MFA/OTP challenge (automatic bypass is prohibited). "
-    "Use 'Log in by hand' next to the saved login to do this step yourself."
+    "Use 'Open Live Browser' next to the saved login to do this step yourself."
 )
 
 EMAIL_NOT_CONFIRMED = "The site asks to confirm the account's email address before it can be used."
@@ -195,6 +195,12 @@ class AuthManager:
             allow_local=allow_local,
         )
         creds = decrypt_credentials(profile.encrypted_credentials)
+        if not creds.get("password"):
+            if self.session_works(profile, project, allow_local=allow_local):
+                return AuthExecutionResult(True, "The saved login still works.", storage_state_path=profile.storage_state_path)
+            return AuthExecutionResult(
+                False, "This login was made in the live browser, so no password is saved, and it does not work any more. Log in there again."
+            )
 
         try:
             with BrowserEngine(browser_type="chromium", headless=True, default_timeout_ms=timeout_ms) as engine:

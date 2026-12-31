@@ -84,3 +84,12 @@ def test_docker_compose_yaml_valid() -> None:
     assert {"mysql", "redis", "backend", "frontend-worker", "backend-worker", "frontend"}.issubset(
         set(data["services"].keys())
     )
+
+
+def test_docker_images_have_a_browser_and_few_jobs_at_a_time() -> None:
+    root = Path(__file__).resolve().parents[2]
+    for name in ("backend", "worker"):  # the API opens one for logins
+        assert "playwright install chromium" in (root / "docker" / f"{name}.Dockerfile").read_text(encoding="utf-8")
+    services = yaml.safe_load((root / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
+    for name in ("frontend-worker", "backend-worker"):
+        assert "--concurrency=${WORKER_CONCURRENCY:-1} " in services[name]["command"]

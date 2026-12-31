@@ -36,6 +36,7 @@ class BackgroundJob(Base, TimestampMixin):
             "auto_signup",
             "api_capture",
             "seo_check",
+            "code_analysis",
             name="background_job_type_enum",
         ),
         nullable=False,

@@ -70,8 +70,12 @@ def _record_audit(
 class TestReviewService:
     """Manages test case review, editing, version-based approvals, and execution gating."""
 
-    def __init__(self, db: Session) -> None:
+    def __init__(self, db: Session, user_id: int | None = None) -> None:
         self.db = db
+        self.user_id = user_id  # who changes or approves tests
+
+    def _reviewer_id(self) -> int | None:
+        return self.user_id if self.user_id is not None else _get_default_reviewer_id(self.db)
 
     def list_test_cases(
         self,
@@ -137,7 +141,7 @@ class TestReviewService:
             test_case.structured_definition = new_def
             _record_audit(
                 self.db,
-                user_id=_get_default_reviewer_id(self.db),
+                user_id=self._reviewer_id(),
                 project_id=test_case.project_id,
                 action="test_case.destructive_set",
                 entity_id=test_case.id,
@@ -159,7 +163,7 @@ class TestReviewService:
 
             _record_audit(
                 self.db,
-                user_id=_get_default_reviewer_id(self.db),
+                user_id=self._reviewer_id(),
                 project_id=test_case.project_id,
                 action="test_case.updated",
                 entity_id=test_case.id,
@@ -182,7 +186,7 @@ class TestReviewService:
             )
 
         _validate_structured_definition(test_case.module_type, test_case.structured_definition)
-        reviewer_id = _get_default_reviewer_id(self.db)
+        reviewer_id = self._reviewer_id()
         test_case.approval_status = "approved"
         test_case.approved_by = reviewer_id
         test_case.approved_at = utc_now()
@@ -201,7 +205,7 @@ class TestReviewService:
         return test_case
 
     def reject_test_case(self, test_case: TestCase, reason: str | None = None) -> TestCase:
-        reviewer_id = _get_default_reviewer_id(self.db)
+        reviewer_id = self._reviewer_id()
         test_case.approval_status = "rejected"
         test_case.approved_by = None
         test_case.approved_at = None
@@ -241,7 +245,7 @@ class TestReviewService:
                 "Batch contains destructive test cases; set confirm_destructive=true to approve."
             )
 
-        reviewer_id = _get_default_reviewer_id(self.db)
+        reviewer_id = self._reviewer_id()
         now = utc_now()
         for c in cases:
             _validate_structured_definition(c.module_type, c.structured_definition)

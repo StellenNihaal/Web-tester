@@ -14,7 +14,6 @@ import {
   createFrontendAuth,
   deleteProjectAuthProfile,
   listProjectAuthProfiles,
-  logInByHand,
   testProjectAuthProfile,
   type AuthProfileRecord,
   type BackendAuthType,
@@ -31,6 +30,7 @@ import {
   useToast,
   type TableColumn,
 } from '../ui';
+import { LiveLoginDialog } from '../chat/LiveLoginDialog';
 
 /** Saves a login that is typed in but not saved yet; null if nothing is typed. Throws if it is incomplete. */
 export type SaveTypedLogin = () => Promise<AuthProfileRecord | null>;
@@ -81,7 +81,7 @@ function ProjectLoginsForm({
   const [beClientId, setBeClientId] = useState('');
   const [beJsonMap, setBeJsonMap] = useState('{"X-Custom": "value"}');
   const [busy, setBusy] = useState(false);
-  const [manualLoginId, setManualLoginId] = useState<number | null>(null);
+  const [browserFor, setBrowserFor] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const loadProfiles = useCallback(async () => {
@@ -219,25 +219,6 @@ function ProjectLoginsForm({
     }
   };
 
-  const handleLoginByHand = async (profileId: number) => {
-    setManualLoginId(profileId);
-    setError(null);
-    try {
-      const res = await logInByHand(project.id, profileId);
-      showToast({
-        title: res.success ? 'Login saved' : 'Login not saved',
-        message: res.message,
-        variant: res.success ? 'success' : 'error',
-      });
-      if (!res.success) setError(res.message);
-      await loadProfiles();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'The login window could not be opened.');
-    } finally {
-      setManualLoginId(null);
-    }
-  };
-
   const authColumns: TableColumn<AuthProfileRecord>[] = [
     { key: 'name', header: 'Name', render: (p) => p.name },
     {
@@ -286,12 +267,10 @@ function ProjectLoginsForm({
             <Button
               variant="ghost"
               size="sm"
-              title="For sites with a CAPTCHA or a one-time code"
-              loading={manualLoginId === p.id}
-              disabled={manualLoginId !== null}
-              onClick={() => void handleLoginByHand(p.id)}
+              title="For sites with a CAPTCHA, a one-time code or a login with Google"
+              onClick={() => setBrowserFor(p.id)}
             >
-              Log in by hand
+              Open Live Browser
             </Button>
           )}
           <Button
@@ -314,20 +293,20 @@ function ProjectLoginsForm({
     },
   ];
 
-  const savedLogins = authProfiles.filter((p) => modules.includes(p.module_type));
+  // One that is switched off belongs to another environment.
+  const savedLogins = authProfiles.filter((p) => modules.includes(p.module_type) && p.is_active !== false);
 
   return (
     <div className="space-y-4">
       {error && <Notice tone="error">{error}</Notice>}
 
-      {manualLoginId !== null && (
-        <div role="status">
-          <Notice>
-            A browser window is opening on the computer that runs WebTester. Log in there and complete
-            the CAPTCHA or code yourself. When you see your account, close that window. You have 4
-            minutes.
-          </Notice>
-        </div>
+      {browserFor !== null && (
+        <LiveLoginDialog
+          project={project}
+          profileId={browserFor}
+          onClose={() => setBrowserFor(null)}
+          onSaved={() => void loadProfiles()}
+        />
       )}
 
       {savedLogins.length > 0 && (

@@ -23,6 +23,7 @@ from app.models.project import Project
 from app.security.credential_vault import decrypt_credentials
 from app.security.execution_policy import DomainRateLimiter
 from app.security.target_validation import TargetValidationError, is_domain_allowed, validate_target_url
+from app.services.live_view import show as show_live
 from app.services.page_classifier import classify_page
 from app.services.page_panels import explore_panels, mark_opened_fields
 from app.services.website_analyzer import AnalyzedPage, analyze_page, normalize_link
@@ -88,6 +89,7 @@ class CrawlConfig:
     max_visitor_duration_s: int | None = None  # for that crawl, and again for checking which pages need the login
     # Open the panels, tabs and pop-ups of a page to see the fields they hold (see page_panels). Changes nothing.
     explore_panels: bool = True
+    live_view: Path | None = None  # see live_view.py
 
     @classmethod
     def automatic(cls, **options: Any) -> "CrawlConfig":
@@ -316,6 +318,8 @@ class RouteDiscoveryService:
             final_url = normalize_link(final_url_raw, final_url_raw) or final_url_raw
             self._wait_for_spa_readiness(page, timeout_ms=min(1500, cfg.timeout_ms))
             self._wait_for_first_data(page, timeout_ms=min(3000, cfg.timeout_ms))
+            if cfg.live_view is not None:
+                show_live(page, cfg.live_view)
 
             snapshot: AnalyzedPage = analyze_page(
                 page,

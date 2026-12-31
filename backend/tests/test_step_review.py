@@ -209,3 +209,46 @@ def test_an_opinion_never_hides_a_script_error_or_a_missing_check():
     assert reviewed_outcome("error", {}, steps, undone, yes)[0] == "error"
     assert reviewed_outcome("error", {}, steps[:1], done[:1], yes)[0] == "error"
     assert reviewed_outcome("error", {}, steps, done, yes)[0] == "passed"
+
+
+# --- Checks that were true before the test did anything ---------------------------------------
+
+_CART = """<h1>Your cart</h1><p id="total">Total: 4.00 EUR</p><p>Coupon SAVE10 gives 10% off</p><input id="name">
+    <button id="send">Apply</button><p id="result"></p><script>
+    document.getElementById('send').addEventListener('click', () => { document.getElementById('result').textContent = 'SAVE10 applied'; });
+    </script>"""
+_COUPON = (step(3, "fill", "#name", input_data={"value": "SAVE10"}), SEND)
+
+
+def _coupon_run(db, env, site, monkeypatch, *assertions):
+    monkeypatch.setitem(PAGES, "/contact", _CART)
+    return run(db, env, site, "form_testing", _contact(*_COUPON, assertions=list(assertions)))[1]["FE-1"]
+
+
+def test_a_check_that_was_true_before_is_no_pass_when_nothing_really_changed(db, env, site, ai, monkeypatch):
+    ai.answer = {"goal_reached": "no", "reason": "The total is still 4.00 EUR.", "evidence": "Total: 4.00 EUR"}
+    result = _coupon_run(db, env, site, monkeypatch, shows("SAVE10", "body"))
+    compared = ai.asked[0]["at_the_end"]["compared_with_before"]
+    assert compared["new_on_the_page"] == ["SAVE10 applied"]
+    assert "Total: 4.00 EUR" in compared["numbers_that_stayed_the_same"]
+    assert result.status == "error" and not result.bug  # an opinion alone never makes a bug
+    text, _ = _said(result)
+    assert "already true before" in text and "still 4.00 EUR" in text
+
+
+def test_such_a_check_counts_when_the_page_shows_that_it_worked(db, env, site, ai, monkeypatch):
+    ai.answer = {"goal_reached": "yes", "reason": "The coupon was applied.", "evidence": "SAVE10 applied"}
+    result = _coupon_run(db, env, site, monkeypatch, shows("SAVE10", "body"))
+    assert result.status == "passed" and _said(result)[1] is False
+
+
+def test_without_the_ai_such_a_check_is_a_pass_with_a_warning(db, env, site, ai, monkeypatch):
+    monkeypatch.setattr(settings, "AI_RESULT_REVIEW", False)
+    result = _coupon_run(db, env, site, monkeypatch, shows("SAVE10", "body"))
+    text, warned = _said(result)
+    assert result.status == "passed" and warned and "already true before" in text
+
+
+def test_one_real_check_is_enough(db, env, site, ai, monkeypatch):
+    result = _coupon_run(db, env, site, monkeypatch, shows("SAVE10", "body"), shows("SAVE10 applied", "body"))
+    assert result.status == "passed" and ai.asked == []

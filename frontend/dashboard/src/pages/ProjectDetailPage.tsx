@@ -8,6 +8,7 @@ import {
   Search,
   Server,
   Trash2,
+  FileCode2,
 } from 'lucide-react';
 import { apiRequest } from '../api/client';
 import {
@@ -193,7 +194,7 @@ export function ProjectDetailPage() {
         }
       />
 
-      <div className="mb-5 grid grid-cols-1 gap-5 lg:grid-cols-3">
+      <div className="mb-5 grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-4">
         {[
           {
             path: testingPath('frontend', 'setup', { projectId: project.id }),
@@ -208,6 +209,13 @@ export function ProjectDetailPage() {
             text: 'Import the API and test its answers.',
             found: `${counts.endpoints} endpoint(s) found`,
             icon: <Server className="h-5 w-5" />,
+          },
+          {
+            path: `/code-analysis?project=${project.id}`,
+            title: 'Code Analysis',
+            text: 'Read the source code, find likely bugs and write API tests from it.',
+            found: 'Needs the code as a ZIP file',
+            icon: <FileCode2 className="h-5 w-5" />,
           },
           {
             path: `/seo-testing?project=${project.id}`,

@@ -75,13 +75,15 @@ services:
       - internal_net
       - public_net
 
+  # Both workers take jobs of every kind, and each job may open a browser. Together they do 2 jobs at a time.
+  # On a server with 8 GB or less set BACKEND_WORKER_REPLICAS=0 in .env, so that one job runs at a time.
   frontend-worker:
     build:
       context: .
       dockerfile: docker/worker.Dockerfile
     container_name: web_tester_frontend_worker
     restart: unless-stopped
-    command: celery -A app.workers.celery_app worker -Q celery --concurrency=2 -l info
+    command: celery -A app.workers.celery_app worker -Q celery --concurrency=${WORKER_CONCURRENCY:-1} -l info
     env_file:
       - .env
     environment:
@@ -108,7 +110,9 @@ services:
       dockerfile: docker/worker.Dockerfile
     container_name: web_tester_backend_worker
     restart: unless-stopped
-    command: celery -A app.workers.celery_app worker -Q celery --concurrency=4 -l info
+    deploy:
+      replicas: ${BACKEND_WORKER_REPLICAS:-1}
+    command: celery -A app.workers.celery_app worker -Q celery --concurrency=${WORKER_CONCURRENCY:-1} -l info
     env_file:
       - .env
     environment:

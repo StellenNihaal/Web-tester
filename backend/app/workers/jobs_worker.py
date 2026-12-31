@@ -14,9 +14,14 @@ from app.models.execution import TestResult, TestRun
 from app.models.test_case import TestCase
 from app.models.job import BackgroundJob
 from app.models.project import Project
+from app.services.chat_agent import job_has_ended
 from app.services.auth_preparation import AuthOutcome, AuthPreparationService
 from app.services.api_discovery import ApiDiscoveryService
+from app.services.code_analyzer import CodeAnalysisService
+from app.services.devices import size_of
 from app.services.job_lifecycle import fail_run, run_id_of
+from app.services.live_view import prepare as prepare_live_view
+from app.services.live_view import recording as record_live_view
 from app.services.route_discovery import CrawlConfig, RouteDiscoveryService
 from app.services.seo_checker import SeoCheckService
 from app.services.test_generator import TestGeneratorService
@@ -281,6 +286,7 @@ def _mark_job_completed(db, job: BackgroundJob, result_ref: dict[str, Any], step
     db.refresh(job)
     if not completed:
         logger.warning("Job %s was already %s when its work ended", job.id, job.status)
+    job_has_ended(job.id)
 
 
 def _mark_job_failed(db, job_id: int, exc: Exception) -> None:
@@ -294,12 +300,17 @@ def _mark_job_failed(db, job_id: int, exc: Exception) -> None:
     job.completed_at = utc_now()
     fail_run(db, run_id_of(job))
     db.commit()
+    job_has_ended(job_id)
 
 
 def _queue_after_crawl(db: Session, crawl_job: BackgroundJob, job_type: str, payload: dict[str, Any]) -> int:
     """Continue with test generation or an SEO check. Tests run after that only when the project's owner switched
     "Run new tests by themselves" on, see app/services/auto_run.py."""
-    task = {"frontend_test_generation": generate_frontend_tests_job_task, "seo_check": seo_check_job_task}[job_type]
+    task = {
+        "frontend_test_generation": generate_frontend_tests_job_task,
+        "backend_test_generation": generate_backend_tests_job_task,  # after a code analysis
+        "seo_check": seo_check_job_task,
+    }[job_type]
     job = BackgroundJob(
         project_id=crawl_job.project_id,
         user_id=crawl_job.user_id,
@@ -333,11 +344,13 @@ def execute_crawl_job_sync(job_id: int) -> dict[str, Any]:
             raise ValueError(f"Project {job.project_id} not found.")
 
         req = job.request_payload or {}
+        width, height = size_of(project)
         options: dict[str, Any] = {
             "browser": str(req.get("browser", "chromium")),
-            "viewport_width": int(req.get("viewport_width", 1280)),
-            "viewport_height": int(req.get("viewport_height", 720)),
+            "viewport_width": int(req.get("viewport_width") or width),
+            "viewport_height": int(req.get("viewport_height") or height),
             "allow_local": settings.ALLOW_LOCAL_TARGETS,
+            "live_view": prepare_live_view(job_id) if req.get("live_view") else None,
         }
         if req.get("auto_limits"):
             cfg = CrawlConfig.automatic(**options)
@@ -463,6 +476,44 @@ def execute_seo_check_job_sync(job_id: int) -> dict[str, Any]:
         db.close()
 
 
+def execute_code_analysis_job_sync(job_id: int) -> dict[str, Any]:
+    db = SessionLocal()
+    try:
+        job = _claim_queued_job(db, job_id)
+        if job is None:
+            return {"job_id": job_id, "skipped": True}
+        project = db.query(Project).filter(Project.id == job.project_id).first()
+        if project is None:
+            raise ValueError(f"Project {job.project_id} not found.")
+        req = job.request_payload or {}
+        with _JobHeartbeat(job_id):
+            analysis = CodeAnalysisService(db).run(
+                project,
+                **req,
+                progress_cb=lambda pct, step: _update_job_progress(job_id, pct, step),
+                cancel_check=lambda: _is_job_cancelled(job_id),
+            )
+        if analysis is None:
+            return {"job_id": job_id, "status": "cancelled"}
+        problems = analysis.critical_count + analysis.high_count + analysis.medium_count + analysis.low_count
+        result_ref: dict[str, Any] = {"module_type": "code", "code_analysis_id": analysis.id}
+        step = f"{problems} possible problem(s) in {analysis.files_checked} file(s), {analysis.endpoint_count} API endpoint(s) found"
+        if req.get("generate_tests") and analysis.endpoint_count and not _is_job_cancelled(job_id):
+            result_ref["generation_job_id"] = _queue_after_crawl(
+                db, job, "backend_test_generation", {"max_cases": int(req.get("max_cases") or 15)}
+            )
+        elif req.get("generate_tests"):
+            step += ". No tests were written, because the code shows no API endpoint"
+        _mark_job_completed(db, job, result_ref, step)
+        return {"job_id": job_id, **result_ref}
+    except Exception as exc:
+        logger.exception("Code analysis job %s failed", job_id)
+        _mark_job_failed(db, job_id, exc)
+        return {"job_id": job_id, "status": "failed", "error": str(exc)}
+    finally:
+        db.close()
+
+
 def _auto_run_new_tests(db: Session, project: Project, job: BackgroundJob, cases: list, module_type: str) -> tuple[dict[str, Any], str]:
     """Start the most critical new tests and the ones that change data, when the project's owner switched that on.
 
@@ -578,7 +629,7 @@ def execute_run_job_sync(
         if job is None:
             return {"job_id": job_id, "skipped": True}
         _update_job_progress(job_id, run_progress(0, len(test_case_ids)), f"Starting {len(test_case_ids)} test(s): opening the browser and signing in")
-        with _JobHeartbeat(job_id), _RunProgress(job_id, run_id, test_case_ids):
+        with _JobHeartbeat(job_id), _RunProgress(job_id, run_id, test_case_ids), record_live_view(job_id):
             if module_type == "frontend":
                 res = execute_frontend_run_sync(
                     run_id, test_case_ids, confirm_destructive=confirm_destructive, allow_local=allow_local
@@ -633,6 +684,18 @@ def api_capture_job_task(job_id: int) -> dict[str, Any]:
 )
 def seo_check_job_task(job_id: int) -> dict[str, Any]:
     return execute_seo_check_job_sync(job_id)
+
+
+@celery_app.task(
+    name="workers.code_analysis_job",
+    soft_time_limit=1200,  # one AI request, which can be tried again and then go to the second AI service
+    time_limit=1260,
+    autoretry_for=(OperationalError,),
+    retry_backoff=True,
+    max_retries=2,
+)
+def code_analysis_job_task(job_id: int) -> dict[str, Any]:
+    return execute_code_analysis_job_sync(job_id)
 
 
 @celery_app.task(
@@ -874,7 +937,7 @@ def execute_capability_plan_job_sync(
         total = len(test_cases)
         was_cancelled = False
 
-        with _JobHeartbeat(job_id):
+        with _JobHeartbeat(job_id), record_live_view(job_id):
             for idx, (tc, case_id, scenario) in enumerate(job_cases):
                 if _is_job_cancelled(job_id):
                     was_cancelled = True

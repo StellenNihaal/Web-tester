@@ -140,7 +140,7 @@ describe('Authentication & Main Dashboard', () => {
     });
 
     render(
-      <MemoryRouter initialEntries={['/']}>
+      <MemoryRouter initialEntries={['/dashboard']}>
         <App />
       </MemoryRouter>,
     );
@@ -152,7 +152,7 @@ describe('Authentication & Main Dashboard', () => {
     fireEvent.click(document.querySelector('button[type="submit"]')!);
 
     await waitFor(() => {
-      expect(screen.getByRole('heading', { name: 'Dashboard' })).toBeTruthy();
+      expect(screen.getByRole('heading', { name: 'Home' })).toBeTruthy();
       expect(screen.getByText('API Connected')).toBeTruthy();
       expect(screen.getAllByText('Demo Storefront').length).toBeGreaterThanOrEqual(1);
       expect(screen.getByText('#11')).toBeTruthy();
@@ -161,6 +161,7 @@ describe('Authentication & Main Dashboard', () => {
     });
 
     // Logout
+    fireEvent.click(screen.getByRole('button', { name: 'Account menu' }));
     fireEvent.click(screen.getByRole('button', { name: 'Logout' }));
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'Sign in to WebTester AI' })).toBeTruthy();

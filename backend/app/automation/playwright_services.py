@@ -43,6 +43,7 @@ from app.security.target_validation import (
     extract_tenant_redirect_info,
     validate_target_url,
 )
+from app.services.test_files import find_test_file
 
 logger = logging.getLogger(__name__)
 
@@ -1311,9 +1312,12 @@ class ActionExecutor:
     @classmethod
     def upload_file(cls, page: Page, step: dict[str, Any], ctx: dict[str, Any]) -> None:
         timeout = cls._timeout(step, ctx, "action_timeout_ms", settings.ACTION_TIMEOUT_MS)
-        file_path = step.get("file_path") or step.get("value") or ""
-        if not file_path:
-            raise BlockedTestError("upload_file requires a valid 'file_path'.")
+        name = str(step.get("file_path") or step.get("value") or "")
+        file_path = find_test_file(ctx.get("project_id"), name)
+        if file_path is None:
+            raise BlockedTestError(
+                f"This step uploads the file '{name}', which is not one of the project's test files. Add it under Setup, Test Files."
+            )
         locator = LocatorService.prepare_actionable_locator(
             page, step, ctx, require_enabled=True, require_visible=False
         )

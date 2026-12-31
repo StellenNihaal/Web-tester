@@ -1,27 +1,19 @@
 import { useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   ChevronDown,
   ChevronRight,
   ListTodo,
   Loader2,
-  LogOut,
-  Menu,
-  Palette,
-  Settings,
-  User,
   XCircle,
 } from 'lucide-react';
-import { useAuth } from '../../auth/AuthContext';
 import { formatJobTypeLabel, jobStepText, useBackgroundJobs } from '../../context/BackgroundJobsContext';
 import { testBatchName } from '../testing/grouping';
 import { testingPath, type TestingStep } from '../testing/testingPaths';
 import { Badge, type BadgeTone } from '../ui/Feedback';
-import { Button } from '../ui/Button';
-import { THEMES, useTheme, type ThemeName } from '../../theme';
+import { MenuButton } from './MenuButton';
 
 export interface TopBarProps {
-  onOpenMobileMenu: () => void;
   apiHealthy?: boolean | null;
 }
 
@@ -42,6 +34,7 @@ function jobStatusTone(status: string): BadgeTone {
 
 function jobRoutePath(jobType: string, projectId: number): string {
   if (jobType === 'seo_check') return `/seo-testing?project=${projectId}`;
+  if (jobType === 'code_analysis') return `/code-analysis?project=${projectId}`;
   let step: TestingStep = 'setup';
   if (jobType.endsWith('_test_generation')) step = 'test-cases';
   else if (jobType.endsWith('_execution')) step = 'execution';
@@ -49,11 +42,17 @@ function jobRoutePath(jobType: string, projectId: number): string {
 }
 
 const PAGE_NAMES: Record<string, string> = {
+  dashboard: 'Home',
   projects: 'Projects',
+  schedules: 'Test Schedules',
+  sources: 'Sources',
+  insights: 'Insights',
+  activity: 'Activity Log',
   settings: 'Settings',
   'frontend-testing': 'Frontend Testing',
   'backend-testing': 'Backend Testing',
   'seo-testing': 'SEO Testing',
+  'code-analysis': 'Code Analysis',
   'test-cases': 'Test Cases',
   execution: 'Execution',
   reports: 'Reports',
@@ -63,7 +62,6 @@ const PAGE_NAMES: Record<string, string> = {
 /** Where the user is, e.g. Frontend Testing > Execution > Details. */
 function pageTrail(pathname: string): string[] {
   const parts = pathname.split('/').filter(Boolean);
-  if (parts.length === 0) return ['Dashboard'];
   return parts.flatMap((part, i) => {
     if (part === 'batch') return [];
     if (parts[i - 1] === 'batch') return [testBatchName(Number(part))];
@@ -71,19 +69,12 @@ function pageTrail(pathname: string): string[] {
   });
 }
 
-export function TopBar({ onOpenMobileMenu, apiHealthy }: TopBarProps) {
-  const { userEmail, logout } = useAuth();
+export function TopBar({ apiHealthy }: TopBarProps) {
   const { activeJobs, recentJobs, projectNamesById, cancelJob } = useBackgroundJobs();
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const trail = pageTrail(pathname);
   const [jobsOpen, setJobsOpen] = useState(false);
-  const [theme, setTheme] = useTheme();
-
-  const handleLogout = () => {
-    logout();
-    navigate('/login', { replace: true });
-  };
 
   const activeIdSet = new Set(activeJobs.map((j) => j.id));
   const combinedJobs = [...activeJobs, ...recentJobs.filter((j) => !activeIdSet.has(j.id))].slice(0, 8);
@@ -91,14 +82,7 @@ export function TopBar({ onOpenMobileMenu, apiHealthy }: TopBarProps) {
   return (
     <header className="wt-topbar sticky top-0 z-20 flex h-14 items-center justify-between gap-3 border-b border-slate-200 bg-white/95 px-4 backdrop-blur-xs sm:px-6 lg:px-8">
       <div className="flex items-center gap-3">
-        <button
-          type="button"
-          onClick={onOpenMobileMenu}
-          aria-label="Open navigation menu"
-          className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 lg:hidden"
-        >
-          <Menu className="h-5 w-5" />
-        </button>
+        <MenuButton />
         <div aria-label="You are here" className="hidden items-center gap-1.5 text-sm text-slate-500 md:flex">
           {trail.map((name, index) => (
             <span key={name} className="flex items-center gap-1.5 whitespace-nowrap">
@@ -229,49 +213,6 @@ export function TopBar({ onOpenMobileMenu, apiHealthy }: TopBarProps) {
             {apiHealthy === true ? 'API Connected' : apiHealthy === false ? 'API Offline' : 'Checking API'}
           </span>
         </div>
-
-        <label
-          title="Change the look of the dashboard"
-          className="wt-look flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-slate-600 hover:bg-slate-100"
-        >
-          <Palette className="h-3.5 w-3.5" aria-hidden />
-          <span className="sr-only">Look</span>
-          <select
-            aria-label="Look"
-            value={theme}
-            onChange={(e) => setTheme(e.target.value as ThemeName)}
-            className="cursor-pointer bg-transparent text-xs font-medium text-slate-700 focus:outline-none"
-          >
-            {THEMES.map((t) => (
-              <option key={t.name} value={t.name}>
-                {t.label}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <Link
-          to="/settings"
-          aria-label="Settings"
-          title="Open settings"
-          className="flex items-center gap-2 rounded-lg py-1 pl-1 pr-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
-        >
-          <span className="flex h-6 w-6 items-center justify-center rounded-full bg-blue-100 text-blue-700">
-            <User className="h-3.5 w-3.5" />
-          </span>
-          <span className="hidden max-w-48 truncate lg:inline">{userEmail ?? 'Guest'}</span>
-          <Settings className="h-3.5 w-3.5 text-slate-400" />
-        </Link>
-
-        <Button
-          variant="ghost"
-          size="sm"
-          icon={<LogOut className="h-3.5 w-3.5" />}
-          onClick={handleLogout}
-          aria-label="Logout"
-        >
-          <span className="hidden lg:inline">Logout</span>
-        </Button>
       </div>
     </header>
   );

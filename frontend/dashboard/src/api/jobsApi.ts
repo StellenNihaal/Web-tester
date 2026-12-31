@@ -7,7 +7,8 @@ export type BackgroundJobType =
   | 'frontend_execution'
   | 'backend_execution'
   | 'api_capture'
-  | 'seo_check';
+  | 'seo_check'
+  | 'code_analysis';
 
 export type BackgroundJobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
 

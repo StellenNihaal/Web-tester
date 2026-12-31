@@ -20,6 +20,7 @@ from app.schemas.seo import SeoCheckRequest
 from app.schemas.test_generation import GenerateTestsRequest, TestCaseResponse
 from app.security.access_control import get_current_user, record_audit_event, verify_project_access
 from app.security.execution_policy import enforce_test_execution_policy
+from app.services.devices import with_size
 from app.services.crawl_batches import batch_belongs_to_project, pages_of_batch
 from app.services.failure_explanation import result_responses
 from app.services.job_lifecycle import cancel_execution, publish
@@ -93,6 +94,7 @@ def _create_job_record(
     request_payload: dict[str, Any],
     idempotency_key: str,
     run: TestRun | None = None,
+    audit: dict[str, Any] | None = None,
 ) -> BackgroundJob:
     """Store the job, with its run, before it is published: a worker can start it at once."""
     if run is not None:
@@ -110,6 +112,16 @@ def _create_job_record(
         result_reference={"run_id": run.id} if run is not None else None,
     )
     db.add(job)
+    db.flush()
+    record_audit_event(
+        db,
+        user_id=user.id,
+        project_id=project.id,
+        action="job.enqueued",
+        entity_type="background_job",
+        entity_id=job.id,
+        metadata={"job_type": job_type, **(audit or {})},
+    )
     db.commit()
     db.refresh(job)
     return job
@@ -143,17 +155,6 @@ def enqueue_website_crawl_job(
         idempotency_key=idem_key,
     )
     publish(db, crawl_website_job_task, job.id, job=job)
-    record_audit_event(
-        db,
-        user_id=current_user.id,
-        project_id=project.id,
-        action="job.enqueued",
-        entity_type="background_job",
-        entity_id=job.id,
-        metadata={"job_type": "website_crawl"},
-    )
-    db.commit()
-    db.refresh(job)
     return job
 
 
@@ -219,17 +220,6 @@ def enqueue_seo_check_job(
         idempotency_key=idem_key,
     )
     publish(db, seo_check_job_task, job.id, job=job)
-    record_audit_event(
-        db,
-        user_id=current_user.id,
-        project_id=project.id,
-        action="job.enqueued",
-        entity_type="background_job",
-        entity_id=job.id,
-        metadata={"job_type": "seo_check"},
-    )
-    db.commit()
-    db.refresh(job)
     return job
 
 
@@ -317,6 +307,7 @@ def enqueue_frontend_execution_job(
     )
     enforce_test_execution_policy(project, cases, confirm_destructive=payload.confirm_destructive)
 
+    payload = with_size(payload, project)
     req_data = payload.model_dump()
     idem_key = _compute_idempotency_key("frontend_execution", project.id, req_data)
     existing = _find_active_duplicate(db, project.id, idem_key)

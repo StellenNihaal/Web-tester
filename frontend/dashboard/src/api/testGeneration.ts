@@ -24,6 +24,8 @@ export interface TestCaseRecord {
     priority?: string;
     preconditions?: string[];
     start_url?: string;
+    /** Whether a website test starts signed in. */
+    session?: 'anonymous' | 'authenticated';
     steps?: Array<Record<string, unknown>>;
     request?: Record<string, unknown>;
     assertions?: Record<string, unknown>;

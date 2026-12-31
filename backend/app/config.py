@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     SECRET_KEY: str = ""
     STORAGE_DIR: str = str(ROOT_DIR / "storage")
     ALLOW_LOCAL_TARGETS: bool = False
+    # Folders of this computer whose code may be analysed, e.g. ["C:/xampp/htdocs"]. Every user of the dashboard can then
+    # read the code in them. Empty: code can only be uploaded as a ZIP file.
+    CODE_FOLDERS: List[str] = []
     # false: nobody can create an account from the login page. Use it when the dashboard can be reached from the internet.
     SIGNUP_OPEN: bool = True
     VIDEO_RECORDING_WIDTH: int = 1920

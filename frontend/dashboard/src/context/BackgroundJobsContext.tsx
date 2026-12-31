@@ -40,6 +40,7 @@ const JOB_NAMES: Record<string, string> = {
   backend_execution: 'the test run',
   api_capture: 'the API capture',
   seo_check: 'the SEO check',
+  code_analysis: 'the code analysis',
 };
 
 /**
@@ -69,6 +70,8 @@ export function formatJobTypeLabel(jobType: string): string {
       return 'API Capture';
     case 'seo_check':
       return 'SEO Check';
+    case 'code_analysis':
+      return 'Code Analysis';
     default:
       return jobType;
   }
@@ -113,6 +116,8 @@ export function BackgroundJobsProvider({ children }: { children: ReactNode }) {
       if (notifiedRef.current.has(key)) return;
       notifiedRef.current.add(key);
       saveNotifiedSet(notifiedRef.current);
+      // A conversation shows the jobs it starts itself.
+      if (eventStatus === 'started' && window.location.pathname.startsWith('/chat/')) return;
       showToast({ title, message, variant });
     },
     [showToast],

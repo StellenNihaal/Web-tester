@@ -3,7 +3,7 @@ import { apiRequest } from './client';
 export interface DiscoveredEndpoint {
   id: number;
   project_id: number;
-  source: 'openapi' | 'postman' | 'browser_network' | 'manual';
+  source: 'openapi' | 'postman' | 'browser_network' | 'manual' | 'codebase';
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS' | 'HEAD';
   path: string;
   full_url: string;

@@ -213,7 +213,7 @@ describe('AI Test Case Generation Interface', () => {
     expect(screen.getByText('Redirects to /dashboard')).toBeTruthy();
     fireEvent.click(screen.getAllByRole('button', { name: 'Close' })[0]);
 
-    fireEvent.click(screen.getByRole('link', { name: 'Backend Testing' }));
+    fireEvent.click(screen.getByRole('link', { name: 'API' }));
     fireEvent.click(await screen.findByRole('link', { name: '2. Test Cases' }));
     await waitFor(() => expect(screen.getByText('GET /users')).toBeTruthy());
     expect(screen.queryByText('Valid login')).toBeNull();

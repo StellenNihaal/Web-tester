@@ -1,6 +1,7 @@
 import logging
 
 from fastapi import FastAPI, Request, status
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -10,11 +11,18 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.api.auth import router as auth_router
 from app.api.authentication import router as authentication_router
 from app.api.backend_tests import router as backend_tests_router
+from app.api.chat import router as chat_router
+from app.api.ci import router as ci_router
+from app.api.environments import router as environments_router
+from app.api.code_analysis import router as code_analysis_router
 from app.api.frontend_tests import router as frontend_tests_router
 from app.api.jobs import router as jobs_router
+from app.api.live_login import router as live_login_router
+from app.api.project_home import router as project_home_router
 from app.api.projects import router as projects_router
 from app.api.reports import router as reports_router
 from app.api.runs import router as runs_router
+from app.api.schedules import router as schedules_router
 from app.api.seo import router as seo_router
 from app.api.test_cases import router as test_cases_router
 from app.api.batch_results import router as batch_results_router
@@ -56,6 +64,7 @@ async def add_security_headers(request: Request, call_next):
 
 app.include_router(auth_router)
 app.include_router(projects_router)
+app.include_router(project_home_router)
 app.include_router(frontend_tests_router)
 app.include_router(backend_tests_router)
 app.include_router(authentication_router)
@@ -65,6 +74,12 @@ app.include_router(batch_results_router)
 app.include_router(reports_router)
 app.include_router(jobs_router)
 app.include_router(seo_router)
+app.include_router(code_analysis_router)
+app.include_router(chat_router)
+app.include_router(schedules_router)
+app.include_router(live_login_router)
+app.include_router(ci_router)
+app.include_router(environments_router)
 
 
 @app.exception_handler(PermissionError)
@@ -121,7 +136,7 @@ async def validation_exception_handler(
         error=ErrorDetail(
             code="VALIDATION_ERROR",
             message="Request validation failed",
-            details=list(exc.errors()),
+            details=jsonable_encoder(exc.errors()),  # an error of a custom check holds an exception object
         )
     )
     return JSONResponse(

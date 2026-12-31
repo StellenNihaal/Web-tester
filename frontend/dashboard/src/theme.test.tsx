@@ -26,16 +26,17 @@ describe('Look of the dashboard', () => {
     delete document.documentElement.dataset.theme;
   });
 
-  it('starts in Soft Light, switches to any look from the Look menu, and remembers it', async () => {
-    expect(savedTheme()).toBe('soft');
+  it('starts in Studio, switches to any look from the Look menu, and remembers it', async () => {
+    expect(savedTheme()).toBe('studio');
     render(
       <MemoryRouter initialEntries={['/']}>
         <App />
       </MemoryRouter>,
     );
+    fireEvent.click(await screen.findByRole('button', { name: 'Account menu' }));
     const look = (await screen.findByRole('combobox', { name: 'Look' })) as HTMLSelectElement;
-    expect(look.value).toBe('soft');
-    for (const name of ['classic', 'indigo', 'glass', 'soft'] as const) {
+    expect(look.value).toBe('studio');
+    for (const name of ['classic', 'indigo', 'glass', 'soft', 'studio'] as const) {
       fireEvent.change(look, { target: { value: name } });
       expect(document.documentElement.dataset.theme).toBe(name);
       expect(savedTheme()).toBe(name);

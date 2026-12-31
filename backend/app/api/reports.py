@@ -20,7 +20,7 @@ from app.schemas.reporting import (
     ExecutionTestCaseResultSchema,
 )
 from app.security.access_control import get_current_user, record_audit_event, verify_project_access
-from app.services.report_generator import ReportGeneratorService
+from app.services.report_generator import ReportGeneratorService, fix_places, fix_text
 
 router = APIRouter(tags=["reports"])
 
@@ -111,6 +111,13 @@ def export_bug_reports(
             lines.append(f"- **Target**: `{r.route_or_endpoint}`")
             lines.append(f"- **Expected**: {r.expected_result}")
             lines.append(f"- **Actual**: {r.actual_result}")
+            if fix := fix_text(r.details_json):
+                lines.append(f"- **Suggested fix**: {fix}")
+            if places := fix_places(r.details_json):
+                lines.append(f"- **In the code**: {places}")
+            change = ((r.details_json or {}).get("suggested_fix") or {}).get("change")
+            if change:
+                lines += ["", "````diff", change["diff"], "````"]
             lines.append("")
         return Response(content="\n".join(lines), media_type="text/markdown")
 

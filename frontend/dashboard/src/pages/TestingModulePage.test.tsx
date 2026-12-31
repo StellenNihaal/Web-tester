@@ -51,6 +51,7 @@ describe('Testing modules', () => {
 
   beforeEach(() => {
     requests = [];
+    window.sessionStorage.clear(); // a page of the last test may have written while it was closing
     window.sessionStorage.setItem(AUTH_STORAGE_KEY, 'tester@example.com');
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
@@ -68,19 +69,25 @@ describe('Testing modules', () => {
     window.sessionStorage.clear();
   });
 
-  it('shows only five modules in the sidebar', async () => {
+  it('shows the pages of the open project in the sidebar, and those of all projects elsewhere', async () => {
     open('/frontend-testing');
     const sidebar = screen.getByRole('navigation', { name: 'Sidebar Navigation' });
+    await within(sidebar).findByText('Shop');
     expect(within(sidebar).getAllByRole('link').map((l) => l.textContent)).toEqual([
-      'Dashboard',
-      'Projects',
-      'Frontend Testing',
-      'Backend Testing',
-      'SEO Testing',
+      'Shop', 'Sources', 'Test Cases', 'Test Runs', 'Insights', 'New Session',
     ]);
-    // Settings is still reachable, from the user menu.
-    fireEvent.click(screen.getByRole('link', { name: 'Settings' }));
+    // Settings has a menu of its own, for the same project.
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'Settings' }));
+    expect(within(sidebar).getAllByRole('link').map((l) => l.textContent)).toEqual([
+      'General', 'Environment', 'Run Behavior', 'Test Files', 'GitHub Action', 'Test Schedules', 'Code Analysis', 'SEO Testing', 'App Settings',
+    ]);
+    fireEvent.click(within(sidebar).getByRole('link', { name: 'App Settings' }));
     expect(await screen.findByRole('heading', { name: 'Settings' })).toBeTruthy();
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'Back to the project' }));
+    fireEvent.click(within(sidebar).getByRole('link', { name: 'Back to all projects' }));
+    expect(within(sidebar).getAllByRole('link').map((l) => l.textContent)).toEqual([
+      'Home', 'All Projects', 'Test Schedules', 'Settings', 'New Project', 'Shop', 'Clinic',
+    ]);
   });
 
   it('carries the whole workflow of one module, for one project', async () => {
@@ -110,8 +117,9 @@ describe('Testing modules', () => {
       expect(requests.some((u) => /backend/.test(u))).toBe(false);
     }
 
-    // The other module opens with the same project.
-    fireEvent.click(screen.getByRole('link', { name: 'Backend Testing' }));
+    // The other module opens at the same step, with the same project.
+    fireEvent.click(screen.getByRole('link', { name: '1. Login & Crawl' }));
+    fireEvent.click(screen.getByRole('link', { name: 'API' }));
     await screen.findByRole('heading', { name: 'Login & APIs' });
     expect(chosenProject()).toBe('2');
   });

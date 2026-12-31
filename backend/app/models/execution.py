@@ -1,10 +1,17 @@
 from datetime import datetime
 from typing import Any, Optional
 
-from sqlalchemy import Enum, ForeignKey, Integer, JSON, String, Text
+from sqlalchemy import Enum, ForeignKey, Integer, JSON, String, Text, select
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.base import Base, DateTime6, UnsignedBigInt, utc_now
+from app.models.project import Project
+
+
+def _environment_of_project(context: Any) -> str | None:
+    """The name of the environment the run is started on, which may be another one later."""
+    project_id = context.get_current_parameters()["project_id"]
+    return context.connection.scalar(select(Project.environment_name).where(Project.id == project_id))
 
 
 class TestRun(Base):
@@ -27,6 +34,7 @@ class TestRun(Base):
     )
     viewport_width: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     viewport_height: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    environment_name: Mapped[Optional[str]] = mapped_column(String(60), default=_environment_of_project, nullable=True)
     status: Mapped[str] = mapped_column(
         Enum("queued", "running", "completed", "failed", "cancelled", name="run_status_enum"),
         default="queued",

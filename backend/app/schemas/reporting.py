@@ -150,6 +150,8 @@ class ConfirmedBugSummarySchema(BaseModel):
     actual_behavior: str
     failure_reason: Optional[str] = None
     explanation: Optional[str] = None
+    suggested_fix: Optional[str] = None
+    code_places: Optional[str] = None  # "file:line, file:line"
     related_target: str
     status: str
 

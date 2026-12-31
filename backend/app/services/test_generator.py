@@ -28,6 +28,7 @@ from app.services.baseline_tests import (
 )
 from app.services.openrouter_client import OpenRouterClient, OpenRouterError
 from app.services.site_lessons import lessons_for
+from app.services.project_context import context_for_tests
 from app.services.prompt_templates import (
     BACKEND_SYSTEM_PROMPT,
     FRONTEND_SYSTEM_PROMPT,
@@ -595,7 +596,10 @@ class TestGeneratorService:
             .all()
         )
         return [
-            build_ai_safe_auth_summary(p.module_type, p.auth_type, p.login_url)
+            build_ai_safe_auth_summary(
+                p.module_type, p.auth_type, p.login_url,
+                has_password=p.module_type != "frontend" or bool(decrypt_credentials(p.encrypted_credentials).get("password")),
+            )
             for p in profiles
         ]
 
@@ -656,7 +660,7 @@ class TestGeneratorService:
                 )
                 try:
                     with _WhileAIWrites(progress_cb, slice_start, slice_end, say):
-                        raw_json = self.llm_client.generate_json(FRONTEND_SYSTEM_PROMPT, user_prompt)
+                        raw_json = self.llm_client.generate_json(FRONTEND_SYSTEM_PROMPT, user_prompt + context_for_tests(self.db, project.id, upload_files=True))
                     new = validate_frontend_generation(raw_json, pages, environment=project.environment_type)[:wanted]
                     for offset, case in enumerate(new, start=len(cases) + 1):  # every part starts counting at FE-001
                         case.test_case_id = f"FE-{offset:03d}"
@@ -813,7 +817,7 @@ class TestGeneratorService:
                 lessons=lessons,
             )
             try:
-                raw_json = self.llm_client.generate_json(FRONTEND_SYSTEM_PROMPT, prompt)
+                raw_json = self.llm_client.generate_json(FRONTEND_SYSTEM_PROMPT, prompt + context_for_tests(self.db, project.id, upload_files=True))
                 answers.append((validate_frontend_generation(raw_json, pages, environment=project.environment_type), rag_result))
                 ai_cases += answers[-1][0]
                 failures_in_a_row = 0
@@ -866,11 +870,21 @@ class TestGeneratorService:
             done.add(route)
             if not is_signup_form(form, page.route_path):
                 cases.append(
-                    login_case(page, form, has_account=profile is not None, landing_url=creds.get("landing_url"))
+                    login_case(page, form, has_account=bool(creds.get("password")), landing_url=creds.get("landing_url"))
                 )
             elif "@" in str(creds.get("username") or ""):
                 cases.append(existing_account_signup_case(page, form))
         return [c for c in cases if c is not None]
+
+    def _source_code(self, project: Project, endpoints: list[DiscoveredEndpoint]) -> str:
+        """The code behind the endpoints, when it was analysed and the user lets the AI read it."""
+        from app.services.code_analyzer import code_for_tests
+
+        try:
+            return code_for_tests(self.db, project.id, endpoints)
+        except Exception:  # noqa: BLE001 - the code only helps
+            logger.warning("The analysed code could not be read for the test writer", exc_info=True)
+            return ""
 
     def generate_backend_tests(
         self,
@@ -907,9 +921,10 @@ class TestGeneratorService:
             max_cases=max_cases,
             focus=focus,
             rag_chunks=rag_result.chunks if rag_result else None,
+            source_code=self._source_code(project, endpoints),
         )
         with _WhileAIWrites(progress_cb, 45, 85, f"Writing {max_cases} API test(s): waiting for the AI's answer"):
-            raw_json = self.llm_client.generate_json(BACKEND_SYSTEM_PROMPT, user_prompt)
+            raw_json = self.llm_client.generate_json(BACKEND_SYSTEM_PROMPT, user_prompt + context_for_tests(self.db, project.id, upload_files=False))
         if progress_cb:
             progress_cb(85, "Checking and saving the tests")
         validated_cases = validate_backend_generation(raw_json, endpoints)

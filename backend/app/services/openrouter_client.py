@@ -66,6 +66,15 @@ class OpenRouterClient:
             # Free models are mostly offered by providers that do, so there it would leave none.
             body["provider"] = {"data_collection": "deny"}
         try:
+            return self._ask(body)
+        except OpenRouterError as exc:
+            # When the first model is busy the next one answers, and some of them cannot work without thinking.
+            if "reasoning is mandatory" not in exc.detail.lower():
+                raise
+            return self._ask({**body, "reasoning": {"effort": "low"}})
+
+    def _ask(self, body: dict[str, Any]) -> str:
+        try:
             with httpx.Client(timeout=self.timeout_s) as client:
                 response = client.post(self.URL, json=body, headers={"Authorization": f"Bearer {self.api_key}"})
             data = response.json()

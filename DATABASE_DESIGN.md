@@ -24,6 +24,15 @@ erDiagram
     PROJECTS ||--o{ BUG_REPORTS : tracks
     PROJECTS ||--o{ AUDIT_LOGS : records
     PROJECTS ||--o{ SEO_REPORTS : has
+    PROJECTS ||--o{ CODE_ANALYSES : has
+    USERS ||--o{ CHAT_SESSIONS : starts
+    PROJECTS ||--o{ CHAT_SESSIONS : has
+    CHAT_SESSIONS ||--o{ CHAT_MESSAGES : contains
+    PROJECTS ||--o{ TEST_SCHEDULES : has
+    PROJECTS ||--o{ PROJECT_DOCUMENTS : has
+    PROJECTS ||--o{ PROJECT_MEMBERS : "shared with"
+    USERS ||--o{ PROJECT_MEMBERS : "member of"
+    PROJECTS ||--o{ CI_KEYS : has
 
     AUTH_PROFILES ||--o{ TEST_RUNS : used_in
     TEST_RUNS ||--o{ TEST_RESULTS : produces
@@ -58,6 +67,7 @@ Represents a target website/application under test.
 - `allowed_domains` (`JSON`, NOT NULL) — list of authorized hostnames
 - `environment_type` (`ENUM('staging', 'qa', 'sandbox', 'production')`, DEFAULT `'staging'`)
 - `signup_email` (`VARCHAR(254)`, NULLABLE): test inbox for automatic sign-up; NULL means never sign up
+- `extra_instructions` (`TEXT`, NULL), `login_once_per_run` (`BOOLEAN`, DEFAULT `1`), `device` (`VARCHAR(20)`, DEFAULT `'full_hd'`), `environment_name` (`VARCHAR(60)`, DEFAULT `'default'`), `test_file_notes` (`JSON`, NULL: file name → note). Migration `f3a7d20b5c86`.
 - `target_verified` (`BOOLEAN`, DEFAULT `FALSE`)
 - `verification_token` (`VARCHAR(128)`, NULL)
 - `created_at` (`DATETIME(6)`, NOT NULL)
@@ -154,6 +164,7 @@ Tracks execution jobs dispatched to Celery workers.
 - `browser` (`ENUM('chromium', 'firefox', 'webkit')`, NULL)
 - `viewport_width` (`INT`, NULL)
 - `viewport_height` (`INT`, NULL)
+- `environment_name` (`VARCHAR(60)`, NULL): the environment it was started on; NULL for runs before migration `f3a7d20b5c86`
 - `status` (`ENUM('queued', 'running', 'completed', 'failed', 'cancelled')`, DEFAULT `'queued'`, NOT NULL)
 - `celery_task_id` (`VARCHAR(128)`, NULL)
 - `total_tests` (`INT`, DEFAULT `0`)
@@ -227,3 +238,40 @@ One row per finished SEO check (migration `e4b7d920a6c1`, which also adds `seo_c
 - `high_count`, `medium_count`, `low_count` (`INT`): kinds of problems, not pages
 - `results` (`JSON`): `problems`, `pages`, `notes` and `suggestions` as in `schemas/seo.py`. Sensitive values in addresses are removed before saving.
 - `created_at` (`DATETIME(6)`, NOT NULL)
+
+### 3.13 `code_analyses`
+One row per finished code analysis (migration `b2f4c6a81d53`, which also adds `code_analysis` to `background_jobs.job_type` and `codebase` to `discovered_endpoints.source`).
+- `id` (`BIGINT UNSIGNED`, PK, AI)
+- `project_id` (FK → `projects.id`, ON DELETE CASCADE, NOT NULL)
+- `source_name` (`VARCHAR(200)`): name of the ZIP file, or the folder
+- `ai_used` (`BOOLEAN`): the user allowed parts of this code to be sent to the AI
+- `files_checked`, `endpoint_count`, `critical_count`, `high_count`, `medium_count`, `low_count` (`INT`)
+- `results` (`JSON`): `languages`, `frameworks`, `findings`, `routes` and `notes`, without secrets
+- `created_at` (`DATETIME(6)`, NOT NULL)
+
+The code itself is not in the database: `storage/code/<project_id>/analysis-<id>.zip` holds it with masked secrets, for the newest 3 analyses. `bug_reports.details_json.suggested_fix` holds the suggested fix.
+
+### 3.14 `chat_sessions` and `chat_messages`
+Conversations (migration `c4d8e1b7f290`).
+- `chat_sessions`: `id`, `user_id` (FK → `users.id`, CASCADE), `project_id` (FK → `projects.id`, CASCADE, NULL until the project is created), `title` (`VARCHAR(150)`), `state` (`JSON`: step, draft, job, test and run ids), `documents` (`JSON`: name and text of requirement documents, passwords removed), timestamps
+- `chat_messages`: `id`, `session_id` (FK → `chat_sessions.id`, CASCADE), `role` (`user`, `assistant`), `text`, `card` (`JSON`, NULL), `created_at`
+
+### 3.15 `test_schedules`
+Same migration. `id`, `project_id` (FK, CASCADE), `created_by` (FK → `users.id`, CASCADE), `name`, `frequency`, `hour`, `minute`, `weekday`, `day`, `timezone`, `is_active`, `next_run_at` (UTC, indexed), `last_run_at`, `last_run_ids` (`JSON`), `last_note`, timestamps.
+
+The migration refuses to downgrade while conversations or schedules exist.
+
+### 3.16 `project_documents` and `project_members`
+Migration `d9a3f5c27e14`. It also moves the documents of conversations with a project to that project.
+- `project_documents`: `id`, `project_id` (FK, CASCADE), `kind` (`requirement`, `brief`), `name` (`VARCHAR(120)`), `text` (`MEDIUMTEXT`, secrets masked), `is_cut` (only the first part was kept), `created_at`
+- `project_members`: `id`, `project_id` (FK, CASCADE), `user_id` (FK → `users.id`, CASCADE), `created_at`; one row per project and user. The owner is not in it.
+
+Files for upload tests are not in the database: `storage/test-files/<project_id>/`.
+
+### 3.17 `ci_keys`
+Migration `e6b1c93a7d42`.
+- `id`, `project_id` (FK, CASCADE), `created_by` (FK → `users.id`, CASCADE), `name` (`VARCHAR(80)`), `key_hash` (`VARCHAR(64)`, SHA-256, unique), `hint` (last 4 characters), `created_at`, `last_used_at`. The key itself is never stored.
+
+### 3.18 `project_environments`
+Migration `f3a7d20b5c86`. The environments of a project that are not the default one; the default one is in `projects`.
+- `id`, `project_id` (FK, CASCADE), `name` (`VARCHAR(60)`, unique in the project), `base_url`, `api_base_url`, `swagger_url`, `allowed_domains` (`JSON`), `environment_type`, `login_ids` (`JSON`: its `auth_profiles`, which are inactive meanwhile), `created_at`.

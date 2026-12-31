@@ -7,11 +7,14 @@ import time
 from typing import Any
 
 from fastapi import Cookie, Depends, HTTPException, status
-from sqlalchemy.orm import Session
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session, object_session
+from sqlalchemy.orm.exc import UnmappedInstanceError
 
 from app.config import settings
 from app.database.session import get_db
 from app.models.project import Project
+from app.models.project_extras import ProjectMember
 from app.models.reporting import AuditLog
 from app.models.user import User
 
@@ -110,11 +113,40 @@ def get_current_user(
     return user
 
 
+def may_use_project(project: Project, user_id: int) -> bool:
+    """The owner, or a user the owner shares the project with."""
+    if project.owner_id == user_id:
+        return True
+    try:
+        db = object_session(project)
+    except UnmappedInstanceError:
+        return False
+    if db is None:
+        return False
+    found = db.query(ProjectMember.id).filter(ProjectMember.project_id == project.id, ProjectMember.user_id == user_id)
+    return found.first() is not None
+
+
+def usable_projects(user: User) -> Any:
+    """The same rule as verify_project_access, as a filter for lists of projects."""
+    if user.role == "admin":
+        return Project.id.is_not(None)
+    shared = select(ProjectMember.project_id).where(ProjectMember.user_id == user.id)
+    return or_(Project.owner_id == user.id, Project.id.in_(shared))
+
+
+def verify_project_owner(project: Project, current_user: User) -> Project:
+    """For what members may not do: delete the project, or decide who else can use it."""
+    if current_user.role != "admin" and project.owner_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the owner of the project can do this.")
+    return project
+
+
 def verify_project_access(project: Project, current_user: User) -> Project:
-    """Enforce project-level ownership/admin access control."""
+    """Enforce project-level access: admins, the owner, and members the owner added."""
     if current_user.role == "admin":
         return project
-    if project.owner_id != current_user.id:
+    if not may_use_project(project, current_user.id):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You do not have permission to access this project.",

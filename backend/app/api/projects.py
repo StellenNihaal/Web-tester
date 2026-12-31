@@ -1,3 +1,4 @@
+import shutil
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -10,13 +11,23 @@ from app.database.session import get_db
 from app.models.project import Project
 from app.models.user import User
 from app.schemas.project import ProjectCreate, ProjectResponse, ProjectUpdate
-from app.security.access_control import get_current_user, record_audit_event, verify_project_access
+from app.security.access_control import (
+    get_current_user,
+    record_audit_event,
+    usable_projects,
+    verify_project_access,
+    verify_project_owner,
+)
 from app.security.target_validation import (
     extract_hostname,
     normalize_allowed_domains,
     normalize_url_for_comparison,
     validate_target_url,
 )
+from app.services.code_source import project_folder
+from app.services.environments import ProjectEnvironmentError, check_name
+from app.services.requirement_documents import hide_passwords
+from app.services.test_files import delete_test_files
 
 router = APIRouter(prefix="/api/v1/projects", tags=["projects"])
 
@@ -76,6 +87,16 @@ def _apply_target_config(project: Project, payload: ProjectUpdate) -> None:
         flag_modified(project, "verification_token")
 
 
+def checked_addresses(base_url: str, api_base_url: str | None, domains: list[str] | None) -> tuple[str, str | None, list[str]]:
+    """The website, the API and the allowed domains, each checked. Without domains: the hosts of the two addresses."""
+    allow_local = settings.ALLOW_LOCAL_TARGETS
+    hosts = [extract_hostname(a) for a in (base_url, api_base_url) if a]
+    allowed = normalize_allowed_domains(domains or list(dict.fromkeys(hosts)), allow_local=allow_local)
+    base = validate_target_url(base_url, allowed_domains=allowed, allow_local=allow_local)
+    api = validate_target_url(api_base_url, allowed_domains=allowed, allow_local=allow_local) if api_base_url else None
+    return base, api, allowed
+
+
 @router.post("", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
 def create_project(
     payload: ProjectCreate,
@@ -130,10 +151,7 @@ def list_projects(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[Project]:
-    query = db.query(Project)
-    if current_user.role != "admin":
-        query = query.filter(Project.owner_id == current_user.id)
-    return query.order_by(Project.id.desc()).all()
+    return db.query(Project).filter(usable_projects(current_user)).order_by(Project.id.desc()).all()
 
 
 @router.get("/{project_id}", response_model=ProjectResponse)
@@ -169,6 +187,22 @@ def update_project(
         project.environment_type = payload.environment_type
     if "signup_email" in payload.model_fields_set:  # an explicit null clears it
         project.signup_email = payload.signup_email
+    if "extra_instructions" in payload.model_fields_set:
+        text = (payload.extra_instructions or "").strip()
+        project.extra_instructions = hide_passwords(text)[0] if text else None
+        record_audit_event(
+            db, user_id=current_user.id, project_id=project.id, action="project.extra_instructions", entity_type="project", entity_id=project.id
+        )
+    if payload.login_once_per_run is not None:
+        project.login_once_per_run = payload.login_once_per_run
+    if payload.device is not None:
+        project.device = payload.device
+    if payload.environment_name is not None and payload.environment_name.strip():
+        try:
+            check_name(db, project, payload.environment_name.strip(), None)
+        except ProjectEnvironmentError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        project.environment_name = payload.environment_name.strip()
     if payload.auto_run_new_tests is not None and payload.auto_run_new_tests != project.auto_run_new_tests:
         project.auto_run_new_tests = payload.auto_run_new_tests
         # Switching it on approves future tests in advance, so it is recorded like an approval.
@@ -197,7 +231,10 @@ def delete_project(
     if project is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
     verify_project_access(project, current_user)
+    verify_project_owner(project, current_user)
     for profile in project.auth_profiles:
         AuthManager(db).release_profile(profile)
     db.delete(project)
     db.commit()
+    shutil.rmtree(project_folder(project_id), ignore_errors=True)  # the analysed code
+    delete_test_files(project_id)
