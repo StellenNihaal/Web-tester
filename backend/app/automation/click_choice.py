@@ -40,6 +40,12 @@ _CANDIDATES_JS = """(all) => {
         if (el.disabled || el.getAttribute('aria-disabled') === 'true' || el.closest('.phpdebugbar')) return;
         if (all.some((other) => other !== el && el.contains(other))) return;
         if (el.tagName === 'A' && el.host && el.host !== location.host) return;
+        // Covered, for example by an open pop-up or form: a user could not click it, so it is not the one meant.
+        const x = box.left + box.width / 2, y = box.top + box.height / 2;
+        if (x >= 0 && y >= 0 && x < innerWidth && y < innerHeight) {
+            const top = document.elementFromPoint(x, y);
+            if (top && top !== el && !el.contains(top) && !top.contains(el)) return;
+        }
         found.push({index, name: name(el).slice(0, 120),
             menu: !!el.closest('nav, header, aside, footer, [role="navigation"]')});
     });

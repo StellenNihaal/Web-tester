@@ -265,6 +265,13 @@ def explain_failure(result: TestResult, test_case: TestCase | None) -> str | Non
     elif "allowed domains" in message:
         happened = "The test was stopped because the page led to a website that is not on the project's list of allowed domains."
         meaning = "If that website belongs to the project, add it to the list in the project."
+    elif code == "element_hidden" and "hidden for the login used" in message:
+        item = _item(step or {})
+        happened = f"{_capital(item)} is on the page, but the website keeps it hidden for the login used."
+        meaning = (
+            "It is probably meant only for accounts with more rights, such as an admin. "
+            "This is not a bug in the website. Run it with a login that may use it, or leave this test out."
+        )
     elif code in _BY_CODE:
         happened, meaning = _BY_CODE[code]
         item = _item(step or {})

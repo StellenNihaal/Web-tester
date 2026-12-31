@@ -3,6 +3,7 @@
 The real <select> or <input> is then tiny, transparent or hidden, and what a user sees and clicks lies over it.
 That is normal, not a pop-up in the way: the visible part is used, as a user would.
 """
+import time
 from typing import Any
 
 from playwright.sync_api import Error as PlaywrightError
@@ -36,6 +37,44 @@ _OPTION_JS = """(el, wanted) => {
     return o ? {value: o.value, text: clean(o.textContent), selected: o.selected, disabled: o.disabled} : null;
 }"""
 _VALUES_JS = "(el) => Array.from(el.selectedOptions).map((o) => o.value)"
+_CHOICES_JS = """(el) => el.tagName !== 'SELECT' ? null : Array.from(el.options).map((o) => ({
+    value: o.value, text: (o.textContent || '').trim().replace(/\\s+/g, ' '), disabled: o.disabled}))"""
+
+
+def _matching(choices: list[dict[str, Any]], wanted: str) -> dict[str, Any] | None:
+    low = wanted.strip().casefold()
+    for same in (lambda c: c["value"] == wanted, lambda c: c["text"].casefold() == low):
+        found = next((c for c in choices if same(c)), None)
+        if found:
+            return found
+    if not low:
+        return None
+    near = [c for c in choices if c["value"] and (low in c["text"].casefold() or (c["text"] and c["text"].casefold() in low))]
+    return near[0] if len(near) == 1 else None
+
+
+def closest_choice(locator: Locator, wanted: str, wait_ms: int) -> tuple[str | None, list[dict[str, Any]]]:
+    """The value of the list's option that `wanted` means, and the list's real choices (not "Select ...").
+
+    A list that the website fills after the page opens is waited for. (None, choices) when no option fits;
+    (wanted, []) when the element is not a <select>.
+    """
+    deadline = time.monotonic() + wait_ms / 1000
+    real: list[dict[str, Any]] = []
+    while True:
+        try:
+            choices = locator.evaluate(_CHOICES_JS)
+        except PlaywrightError:
+            return wanted, []
+        if choices is None:
+            return wanted, []
+        real = [c for c in choices if c["value"] and not c["disabled"]]
+        found = _matching(choices, wanted)
+        if found:
+            return found["value"], real
+        if time.monotonic() >= deadline or (real and time.monotonic() >= deadline - wait_ms / 2000):
+            return None, real
+        time.sleep(0.25)
 
 
 def is_styled(locator: Locator) -> bool:

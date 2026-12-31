@@ -19,6 +19,12 @@ _ASKED_FOR_RE = re.compile(r"The website asked for (?P<fields>.+?), which the te
 _NEEDS_RE = re.compile(r"needs (?P<fields>.+?), which this test does not fill in")
 _MENU_RE = re.compile(r"The (?P<what>.+?) is in a menu that was closed, so the tool opened the menu with (?P<opener>.+?) first")
 _MISSING_RE = re.compile(r"Element '(?P<selector>[^']{1,160})' does not exist in DOM on '(?P<url>[^']+)'")
+_HIDDEN_RE = re.compile(
+    r"Element '(?P<selector>[^']{1,160})' exists in DOM but is not visible on '(?P<url>[^']+)'"
+    r"(?: within \d+ms)?(?: \(hidden by ancestor '(?P<area>[^']{1,120})')?"
+)
+_LIST_RE = re.compile(r"The (?P<name>.{1,80}?) has no \"(?P<wanted>[^\"]{1,80})\", so the test chose \"(?P<chosen>[^\"]{1,80})\"")
+_EMPTY_LIST_RE = re.compile(r"The (?P<name>.{1,80}?) has nothing to choose from for this login")
 _CHOICE_RE = re.compile(r"The website asked to “(?P<ask>[^”]{1,80})”\. The tool chose")
 
 MAX_LESSONS = 12
@@ -72,8 +78,19 @@ def lessons_for(db: Session, project_id: int, *, results: int = 200) -> list[str
                 add(f"On {route}, the form is saved only with these fields filled in too: {m['fields']}.")
             if m := _MENU_RE.search(text):
                 add(f"On {route}, the {m['what']} is in a closed menu: click {m['opener']} before it.")
+            if m := _LIST_RE.search(text):
+                add(f"On {route}, the {m['name']} has no “{m['wanted']}”: choose one of its listed options, such as “{m['chosen']}”.")
+            if m := _EMPTY_LIST_RE.search(text):
+                add(f"On {route}, the {m['name']} has no choices for this login, so a form that needs it cannot be sent: do not test that form.")
             if m := _CHOICE_RE.search(text):
                 add(f"After signing in, the website first asks to “{m['ask']}”; the tool answers that by itself.")
+        if status == "error" and (m := _HIDDEN_RE.search(str(error or ""))) and _route(m["url"]) == route:
+            area = m["area"] if m["area"] and "#" in m["area"] and not m["area"].endswith(m["selector"]) else None
+            add(
+                f"On {route}, {m['selector']} stayed hidden for this login"
+                + (f" (the whole area {area.split(' ', 1)[0]} is hidden)" if area else "")
+                + ": do not write tests that use it" + (" or anything inside that area." if area else ".")
+            )
         if status in ("error", "failed") and (m := _MISSING_RE.search(str(error or ""))) and _route(m["url"]) == route:
             guessed.setdefault(m["selector"], route)  # not when the website sent the test to another page
     by_name = [s for s in guessed if "[name=" in s]

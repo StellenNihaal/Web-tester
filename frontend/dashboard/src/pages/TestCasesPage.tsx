@@ -18,7 +18,7 @@ import {
 } from '../api/jobsApi';
 import { updateProject, type Project } from '../api/projects';
 import { listProjectTestCases, type TestCaseRecord } from '../api/testGeneration';
-import { useBackgroundJobs } from '../context/BackgroundJobsContext';
+import { jobStepText, useBackgroundJobs } from '../context/BackgroundJobsContext';
 import { PageHeader } from '../components/layout/PageHeader';
 import {
   groupByCategory,
@@ -543,7 +543,7 @@ export function TestCasesPage({ module, project }: TestCasesPageProps) {
           <JobProgress
             label={`Writing new tests, job #${activeJob.id} (${activeJob.status})`}
             percent={activeJob.progress_percent}
-            step={activeJob.current_step}
+            step={jobStepText(activeJob, activeJobs)}
             onCancel={() => void cancelJob(activeJob.id)}
           />
         )}
@@ -552,7 +552,7 @@ export function TestCasesPage({ module, project }: TestCasesPageProps) {
           <JobProgress
             label={`Test job #${runningJob.id} (${runningJob.status})`}
             percent={runningJob.progress_percent}
-            step={runningJob.current_step}
+            step={jobStepText(runningJob, activeJobs)}
             onCancel={() => void cancelJob(runningJob.id)}
             action={
               <Button
@@ -773,7 +773,7 @@ export function TestCasesPage({ module, project }: TestCasesPageProps) {
         {showsWritingBatch && batchCases.length === 0 ? (
           <EmptyState
             title="The AI is writing the tests of this batch"
-            description={`They appear here as soon as the first part is written, usually within 1–2 minutes. ${writingJob?.current_step ?? ''}`}
+            description={`They appear here as soon as the first part is written, usually within 1–2 minutes. ${writingJob ? jobStepText(writingJob, activeJobs) : ''}`}
           />
         ) : batchCases.length > 0 && shownCases.length === 0 ? (
           <EmptyState title="No test matches your search" description="Clear the search field." />

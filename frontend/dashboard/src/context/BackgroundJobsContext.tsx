@@ -1,12 +1,4 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   cancelJob as cancelJobApi,
   getJobStatus,
@@ -38,6 +30,27 @@ function saveNotifiedSet(set: Set<string>): void {
   } catch {
     // Ignore storage quota errors
   }
+}
+
+const JOB_NAMES: Record<string, string> = {
+  website_crawl: 'the crawl',
+  frontend_test_generation: 'the test writing',
+  backend_test_generation: 'the test writing',
+  frontend_execution: 'the test run',
+  backend_execution: 'the test run',
+  api_capture: 'the API capture',
+  seo_check: 'the SEO check',
+};
+
+/**
+ * What a job is doing, in words. The worker does one job at a time, so a waiting job says which one it waits for
+ * instead of a bare "Queued" at 0%.
+ */
+export function jobStepText(job: BackgroundJob, activeJobs: BackgroundJob[]): string {
+  if (job.status !== 'queued') return job.current_step ?? job.status;
+  const busy = activeJobs.find((j) => j.id !== job.id && j.status === 'running');
+  if (!busy) return 'Waiting to start';
+  return `Waiting for ${JOB_NAMES[busy.job_type] ?? `job #${busy.id}`} (job #${busy.id}) to finish. One job runs at a time; this one starts right after.`;
 }
 
 export function formatJobTypeLabel(jobType: string): string {
@@ -165,13 +178,7 @@ export function BackgroundJobsProvider({ children }: { children: ReactNode }) {
               'error',
             );
           } else if (finalJob.status === 'cancelled') {
-            notifyOnce(
-              finalJob,
-              'cancelled',
-              `${label} cancelled`,
-              `Job #${finalJob.id} was cancelled.`,
-              'info',
-            );
+            notifyOnce(finalJob, 'cancelled', `${label} cancelled`, `Job #${finalJob.id} was cancelled.`, 'info');
           }
         } catch {
           // Ignore transient fetch errors

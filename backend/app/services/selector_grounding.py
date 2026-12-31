@@ -122,3 +122,51 @@ def click_openers_first(case: FrontendGeneratedCase, pages: dict[str, Discovered
             opened.add(step.selector)
         steps.append(step)
     return case.model_copy(update={"steps": steps}) if len(steps) != len(case.steps) else case
+
+
+def _listed(options: Any, wanted: str) -> bool:
+    low = wanted.strip().casefold()
+    return any(
+        isinstance(o, dict) and (str(o.get("value")) == wanted or str(o.get("text") or "").strip().casefold() == low)
+        for o in options or []
+    )
+
+
+def use_listed_choices(case: FrontendGeneratedCase, pages: dict[str, DiscoveredPage], route_of: Any) -> FrontendGeneratedCase:
+    """A list step whose value the crawled list does not have (the AI made up "1" or "vokrio") gets the list's
+    first real choice. A value that leaves the list empty ("") is kept: a test may be about that."""
+    page = pages.get(route_of(case.target_route))
+    steps: list[FrontendActionStep] = []
+    for step in case.steps:
+        if step.action == "navigate" and step.url:
+            page = pages.get(route_of(step.url))
+        if page is not None and step.action in ("select", "select_option") and step.selector and step.value:
+            options = (_elements(page)[0].get(step.selector) or {}).get("options") or []
+            real = [o for o in options if isinstance(o, dict) and o.get("value") and o.get("text")]
+            if real and not _listed(options, str(step.value)):
+                step = step.model_copy(update={"value": str(real[0]["text"])})
+        steps.append(step)
+    return case.model_copy(update={"steps": steps}) if any(a is not b for a, b in zip(steps, case.steps)) else case
+
+
+def unreachable_step(case: FrontendGeneratedCase, pages: dict[str, DiscoveredPage], route_of: Any) -> str | None:
+    """Why the case cannot run: it uses a field or button that the crawl found hidden and that no button of the page
+    shows (for example a part of the page that the login used may not see). None when every step can be reached."""
+    if any(step.action == "check_responsive" for step in case.steps):
+        return None  # a phone-sized window shows other parts
+    page = pages.get(route_of(case.target_route))
+    clicked = False
+    for step in case.steps:
+        if step.action == "navigate" and step.url:
+            page, clicked = pages.get(route_of(step.url)), False
+            continue
+        if page is None or not step.selector or step.action in ("assert_hidden", "wait_for_selector"):
+            clicked = clicked or step.action in _BUTTON_ACTIONS
+            continue
+        fields, buttons = _elements(page)
+        element = fields.get(step.selector) or buttons.get(step.selector)
+        if element and not clicked and not reachable(element) and not element.get("in_menu"):
+            name = step.target_description or step.selector
+            return f"it uses “{name}”, which the crawl found hidden on this page for the login used and no button shows"
+        clicked = clicked or step.action in _BUTTON_ACTIONS
+    return None

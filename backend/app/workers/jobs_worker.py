@@ -10,7 +10,8 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.database.base import utc_now
 from app.database.session import SessionLocal
-from app.models.execution import TestRun
+from app.models.execution import TestResult, TestRun
+from app.models.test_case import TestCase
 from app.models.job import BackgroundJob
 from app.models.project import Project
 from app.services.auth_preparation import AuthOutcome, AuthPreparationService
@@ -161,6 +162,60 @@ def _update_job_progress(job_id: int, percent: int, step: str) -> None:
         db.commit()
     finally:
         db.close()
+
+
+def run_progress(done: int, total: int) -> int:
+    """The job's percent while a run goes on: 5 when it starts (browser and login), 99 when every test has ended."""
+    return 5 + int(94 * min(done, total) / max(total, 1))
+
+
+def _short_title(title: str | None) -> str:
+    text = " ".join(str(title or "").split())
+    if text.startswith("[") and "]" in text:
+        text = text.split("]", 1)[1].strip()  # "[FE-040] Create a role" -> "Create a role"
+    return text if len(text) <= 90 else text[:89].rstrip() + "…"
+
+
+class _RunProgress:
+    """While a run goes on, counts its finished tests every few seconds and shows them as the job's progress:
+    "3 of 10 test(s) finished · now: Create campaign…". Each test's result is saved as soon as it ends."""
+
+    def __init__(self, job_id: int, run_id: int, test_case_ids: list[int], interval_s: float = 2.0) -> None:
+        self.job_id, self.run_id, self.ids = job_id, run_id, list(test_case_ids)
+        self.interval_s = interval_s
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def update(self) -> None:
+        with SessionLocal() as db:
+            finished = {
+                cid for (cid,) in db.query(TestResult.test_case_id).filter(TestResult.test_run_id == self.run_id).all()
+            }
+            done = sum(1 for cid in self.ids if cid in finished)
+            total = len(self.ids)
+            step = f"{done} of {total} test(s) finished"
+            current = next((cid for cid in self.ids if cid not in finished), None)
+            if current is not None:
+                title = db.query(TestCase.title).filter(TestCase.id == current).scalar()
+                step += f" · now: {_short_title(title)}"
+        _update_job_progress(self.job_id, run_progress(done, total), step)
+
+    def _loop(self) -> None:
+        while not self._stop.wait(self.interval_s):
+            try:
+                self.update()
+            except Exception:
+                logger.debug("Progress update skipped for job %s", self.job_id, exc_info=True)
+
+    def __enter__(self) -> "_RunProgress":
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=5)
 
 
 def _is_job_cancelled(job_id: int) -> bool:
@@ -522,8 +577,8 @@ def execute_run_job_sync(
         job = _claim_queued_job(db, job_id)
         if job is None:
             return {"job_id": job_id, "skipped": True}
-        _update_job_progress(job_id, 25, f"Executing {len(test_case_ids)} {module_type} test(s)")
-        with _JobHeartbeat(job_id):
+        _update_job_progress(job_id, run_progress(0, len(test_case_ids)), f"Starting {len(test_case_ids)} test(s): opening the browser and signing in")
+        with _JobHeartbeat(job_id), _RunProgress(job_id, run_id, test_case_ids):
             if module_type == "frontend":
                 res = execute_frontend_run_sync(
                     run_id, test_case_ids, confirm_destructive=confirm_destructive, allow_local=allow_local

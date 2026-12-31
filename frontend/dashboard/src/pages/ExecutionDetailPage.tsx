@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, BarChart3, Eye, RefreshCw, StopCircle } from 'lucide-react';
+import { ArrowLeft, BarChart3, Clock, Eye, Loader2, RefreshCw, StopCircle } from 'lucide-react';
 import {
   cancelRun,
   getBatchResults,
@@ -137,6 +137,21 @@ export function ExecutionDetailPage() {
   // The tests of this page's runs that are still going, and how far each run is.
   const goingOn = runningRuns(activeJobs, isBatch ? activeRunIds : run ? [run.id] : [], results);
 
+  // Each test of this page that is running or waiting for its turn, by its test case.
+  const testState: Record<number, 'running' | 'waiting'> = {};
+  goingOn.forEach((r) =>
+    r.tests.forEach((t) => {
+      if (t.state !== 'done' && testState[t.testCaseId] !== 'running') testState[t.testCaseId] = t.state;
+    }),
+  );
+  const titleOf = (id: number) => {
+    const title = testCases[id]?.title ?? results.find((r) => r.test_case_id === id)?.test_title;
+    return title ? plainTitle(title) : `Test #${id}`;
+  };
+  const runningNames = Object.entries(testState)
+    .filter(([, state]) => state === 'running')
+    .map(([id]) => titleOf(Number(id)));
+
   const running =
     rerunJobId !== null || (isBatch ? activeRunIds.length > 0 : run?.status === 'queued' || run?.status === 'running');
 
@@ -166,6 +181,7 @@ export function ExecutionDetailPage() {
     {
       key: 'test_case_id',
       header: 'Test',
+      sticky: true,
       render: (r) => (
         <div className="min-w-40 max-w-xs font-medium text-slate-900">
           {r.test_title ? plainTitle(r.test_title) : `Test #${r.test_case_id}`}
@@ -189,9 +205,27 @@ export function ExecutionDetailPage() {
     {
       key: 'status',
       header: 'Status',
-      render: (r) => (
-        <Badge tone={resultTone(r.status, r.with_warnings)}>{resultLabel(r.status, r.with_warnings)}</Badge>
-      ),
+      render: (r) =>
+        testState[r.test_case_id] ? (
+          <div className="flex flex-col items-start gap-1">
+            {testState[r.test_case_id] === 'running' ? (
+              <Badge tone="blue">
+                <Loader2 className="mr-1 h-3 w-3 animate-spin" aria-hidden />
+                Running now
+              </Badge>
+            ) : (
+              <Badge tone="neutral">
+                <Clock className="mr-1 h-3 w-3" aria-hidden />
+                Waiting
+              </Badge>
+            )}
+            <span className="whitespace-nowrap text-xs text-slate-500">
+              Last time: {resultLabel(r.status, r.with_warnings)}
+            </span>
+          </div>
+        ) : (
+          <Badge tone={resultTone(r.status, r.with_warnings)}>{resultLabel(r.status, r.with_warnings)}</Badge>
+        ),
     },
     {
       key: 'actual',
@@ -373,7 +407,10 @@ export function ExecutionDetailPage() {
         }
       />
 
-      <RunningNow runs={goingOn} titles={Object.fromEntries(Object.values(testCases).map((tc) => [tc.id, tc.title]))} />
+      <RunningNow
+        runs={goingOn}
+        titles={Object.fromEntries(goingOn.flatMap((r) => r.tests).map((t) => [t.testCaseId, titleOf(t.testCaseId)]))}
+      />
 
       <div className="mb-5">
         <StatStrip
@@ -410,9 +447,16 @@ export function ExecutionDetailPage() {
         <CardHeader
           title="Test Case Results"
           description={
-            running
-              ? 'New results appear here by themselves.'
-              : 'Click Inspect to see the video, the steps and the pictures of a test.'
+            runningNames.length > 0 ? (
+              <span className="inline-flex items-center gap-1.5 font-medium text-blue-700">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+                Running now: {runningNames.join(', ')}
+              </span>
+            ) : running ? (
+              'New results appear here by themselves.'
+            ) : (
+              'Click Inspect to see the video, the steps and the pictures of a test.'
+            )
           }
           action={
             <div className="w-40">
@@ -436,6 +480,8 @@ export function ExecutionDetailPage() {
           columns={columns}
           data={shownResults}
           rowKey={(r) => r.id}
+          maxHeight="calc(100vh - 9rem)"
+          rowClassName={(r) => (testState[r.test_case_id] === 'running' ? 'wt-running' : '')}
           emptyTitle={results.length > 0 ? 'No tests with this severity' : 'Waiting for test results'}
           emptyDescription={
             results.length > 0

@@ -36,7 +36,7 @@ from app.automation.confirm_dialogs import answer_confirmation
 from app.automation.menus import menu_note, open_menu_for
 from app.automation.required_fields import asked_for, complete_required_fields, is_save_click, should_complete
 from app.automation.click_choice import RiskyClickError, choose, close_pop_up, dialogs_open, find_by_name, wanted_name
-from app.automation.styled_controls import choose_option, is_styled, set_ticked
+from app.automation.styled_controls import choose_option, closest_choice, is_styled, set_ticked
 from app.config import settings
 from app.security.target_validation import (
     TargetValidationError,
@@ -951,8 +951,19 @@ class LocatorService:
                         f" (hidden by ancestor '{anc['tag']}{anc_id}': "
                         f"display={anc['display']}, visibility={anc['visibility']}{x_show})"
                     )
+                if anc and anc.get("id") and diag.get("display") != "none":
+                    why = (
+                        " The part of the page around it stays hidden for the login used: it is probably shown only to "
+                        "accounts with more rights (such as an admin), or only after another step."
+                    )
+                else:
+                    why = (
+                        " The website keeps it hidden for the login used: it is probably meant only for accounts with "
+                        "more rights (such as an admin), or shown only after another step."
+                    )
                 raise BlockedTestError(
                     f"Element '{desc}' exists in DOM but is not visible on '{page.url}' within {elem_timeout}ms{anc_detail}."
+                    f"{why} This is not a bug in the website."
                 ) from exc
 
         if require_enabled:
@@ -1221,7 +1232,19 @@ class ActionExecutor:
     def select(cls, page: Page, step: dict[str, Any], ctx: dict[str, Any]) -> None:
         timeout = cls._timeout(step, ctx, "action_timeout_ms", settings.ACTION_TIMEOUT_MS)
         locator = LocatorService.prepare_actionable_locator(page, step, ctx, require_enabled=True)
-        cls._change(locator, step, ctx, lambda: choose_option(ctx.get("active_frame") or page, locator, step.get("value") or "", timeout))
+        wanted = str(step.get("value") or "")
+        value, real = closest_choice(locator, wanted, min(timeout, 5000))
+        name = str(step.get("target_description") or "list").strip()
+        if value is None and not real:
+            raise BlockedTestError(
+                f"The {name} has nothing to choose from for this login, so the form cannot be filled in. "
+                "Add one first (for example on the page that creates it), then run the test again. "
+                "This is not a bug in the website."
+            )
+        if value is None:
+            value = real[0]["value"]
+            _note(ctx, f"The {name} has no \"{wanted}\", so the test chose \"{real[0]['text']}\", its first choice.")
+        cls._change(locator, step, ctx, lambda: choose_option(ctx.get("active_frame") or page, locator, value, timeout))
 
     @classmethod
     def check(cls, page: Page, step: dict[str, Any], ctx: dict[str, Any]) -> None:
@@ -1559,7 +1582,8 @@ class AssertionEngine:
         blocking_console = [
             e
             for e in console_errors
-            if isinstance(e, str) or (isinstance(e, dict) and e.get("relevance") == "blocking_app_error")
+            if isinstance(e, str)
+            or (isinstance(e, dict) and e.get("relevance") == "blocking_app_error" and not e.get("on_page_load"))
         ]
         if checks.get("fail_on_console_error", True) and blocking_console:
             texts = [str(e.get("message") if isinstance(e, dict) else e) for e in blocking_console]

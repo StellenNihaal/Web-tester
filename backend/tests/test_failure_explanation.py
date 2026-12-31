@@ -73,3 +73,13 @@ def test_a_passed_test_tells_about_a_style_file_that_did_not_load() -> None:
     row = ResultRow(status="passed", response_snapshot={}, console_errors=[style])
     said = explain_failure(row, CaseRow(module_type="frontend", structured_definition={"steps": []}))
     assert said.startswith("All checks passed. Note for the developers") and "app.css" in said
+
+
+def test_a_part_hidden_for_the_login_is_not_called_a_mistake_in_the_test() -> None:
+    tab = {"action": "click", "selector": "#btn-roles-tab", "target_description": "Roles tab button"}
+    message = ("Element '#btn-roles-tab' exists in DOM but is not visible on 'https://x.test/users' within 15000ms. "
+               "The part of the page around it stays hidden for the login used: it is probably shown only to accounts "
+               "with more rights (such as an admin), or only after another step. This is not a bug in the website.")
+    text = explain([OPEN, tab], code="element_hidden", message=message)
+    assert "the website keeps it hidden for the login used" in text and "mistake in the test" not in text
+    assert "mistake in the test" in explain([OPEN, tab], code="element_hidden", message="Element '#x' is not visible.")

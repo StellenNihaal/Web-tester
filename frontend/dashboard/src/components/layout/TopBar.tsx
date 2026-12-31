@@ -13,7 +13,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '../../auth/AuthContext';
-import { formatJobTypeLabel, useBackgroundJobs } from '../../context/BackgroundJobsContext';
+import { formatJobTypeLabel, jobStepText, useBackgroundJobs } from '../../context/BackgroundJobsContext';
 import { testBatchName } from '../testing/grouping';
 import { testingPath, type TestingStep } from '../testing/testingPaths';
 import { Badge, type BadgeTone } from '../ui/Feedback';
@@ -196,7 +196,7 @@ export function TopBar({ onOpenMobileMenu, apiHealthy }: TopBarProps) {
                           <span className="truncate">
                             {job.status === 'failed'
                               ? (job.error_details ?? 'Job failed')
-                              : `${job.progress_percent}% · ${job.current_step ?? job.status}`}
+                              : `${job.progress_percent}% · ${jobStepText(job, activeJobs)}`}
                           </span>
                           {isActive && (
                             <button

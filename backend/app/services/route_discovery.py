@@ -189,6 +189,15 @@ class RouteDiscoveryService:
             pass
 
     @staticmethod
+    def _wait_for_first_data(page: Any, timeout_ms: int = 3000) -> None:
+        """Let the page finish what it loads after opening: lists fill, and parts the login may not use are hidden.
+        Read too early, a button hidden a moment later is noted as visible and the tests cannot reach it."""
+        try:
+            page.wait_for_load_state("networkidle", timeout=timeout_ms)
+        except Exception:
+            pass  # a page that keeps loading (a chat, live numbers) is read as it is
+
+    @staticmethod
     def _pagination_key(url: str) -> str | None:
         parsed = urlparse(url)
         pairs = parse_qsl(parsed.query, keep_blank_values=False)
@@ -306,6 +315,7 @@ class RouteDiscoveryService:
             )
             final_url = normalize_link(final_url_raw, final_url_raw) or final_url_raw
             self._wait_for_spa_readiness(page, timeout_ms=min(1500, cfg.timeout_ms))
+            self._wait_for_first_data(page, timeout_ms=min(3000, cfg.timeout_ms))
 
             snapshot: AnalyzedPage = analyze_page(
                 page,

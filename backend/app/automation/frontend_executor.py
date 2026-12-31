@@ -470,6 +470,22 @@ def _show_page_message(page: Page, messages: list[str]) -> bool:
         return False
 
 
+def mark_page_load_errors(console_errors: list[Any], load_windows: list[list[float | None]]) -> None:
+    """Mark each script error that came while a page was opening, before the test did anything on it.
+
+    Such an error comes on every visit (a broken script of the page), so it does not fail a test of a form or a
+    button that worked; the result names it. A test that only opens pages has no window closed and keeps it.
+    """
+    closed = [(start, end) for start, end in load_windows if end is not None]
+    for error in console_errors:
+        if isinstance(error, dict) and isinstance(error.get("_ts"), float):
+            error["on_page_load"] = any(start <= error["_ts"] < end for start, end in closed)
+
+
+def _short_js(errors: list[dict[str, Any]]) -> str:
+    return str(errors[0].get("message") or "script error")[:160]
+
+
 def _is_check(step: dict[str, Any] | None) -> bool:
     return str((step or {}).get("action") or "").startswith(("assert_", "wait_for_"))
 
@@ -1045,6 +1061,8 @@ class FrontendExecutor:
                             pass
 
                 paused_s += _hold(page, pause_ms)
+                # While a page opens, before the test does anything on it: a script error then is the page's own.
+                load_windows: list[list[float | None]] = [[float("-inf"), None]]
                 for idx, step in enumerate(steps_list, start=1):
                     current_step = step_results[idx - 1]
                     if (time.monotonic() - t0 - paused_s) > test_timeout_s:
@@ -1083,6 +1101,10 @@ class FrontendExecutor:
                         paused_s += _hold(page, pause_ms)
 
                     t_step = time.monotonic()
+                    if load_windows[-1][1] is None and action != "navigate" and not _is_check(step):
+                        load_windows[-1][1] = t_step
+                    if action == "navigate" and load_windows[-1][1] is not None:
+                        load_windows.append([t_step, None])
                     try:
                         self._run_step(page, idx, step, handler, exec_ctx, retry_log, max_step_retries)
                     except Exception as exc:
@@ -1152,6 +1174,7 @@ class FrontendExecutor:
                     if idx < len(steps_list) and not _is_check(steps_list[idx]):
                         paused_s += _hold(page, pause_ms if _is_check(step) else pause_ms // 2)
 
+                mark_page_load_errors(console_errors, load_windows)
                 serious = next((p for p in problems if not p.minor), None) or (
                     problems[0] if any(s["status"] == "not_run" for s in step_results) else None
                 )
@@ -1190,7 +1213,8 @@ class FrontendExecutor:
                     and e.get("source") == "first_party"
                     and e.get("relevance") == "blocking_app_error"
                 ]
-                if first_party_js and not strict_console:
+                only_on_load = bool(first_party_js) and all(e.get("on_page_load") for e in first_party_js)
+                if first_party_js and (not strict_console or only_on_load):
                     js_impact = evaluate_js_error_impact(
                         console_errors,
                         network_errors,
@@ -1213,7 +1237,11 @@ class FrontendExecutor:
                         "captured_responses": responses_log,
                     }
                     actual_result = (
-                        "All functional assertions passed with uncorroborated JavaScript warnings."
+                        "All checks passed. The page also has a script error as soon as it opens, before the test "
+                        f"does anything: \"{_short_js(first_party_js)}\". That is a separate problem of the page, "
+                        "not caused by what this test did."
+                        if only_on_load
+                        else "All functional assertions passed with uncorroborated JavaScript warnings."
                     )
                 elif retry_log or healing_log or downloads_log or dialogs_log or popups_log or responses_log:
                     forensic_snapshot = {

@@ -848,3 +848,12 @@ html[data-theme='soft'] .wt-badge {
   padding: 0.15rem 0.6rem;
   font-weight: 550;
 }
+
+/* A test that is running now: its row stands out, also in the column that stays in view. */
+.wt-running > td {
+  background-color: #eff6ff !important;
+}
+html[data-theme='glass'] .wt-sticky-col {
+  background: rgba(244, 243, 251, 0.97);
+  backdrop-filter: blur(8px);
+}
