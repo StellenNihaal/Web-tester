@@ -53,6 +53,7 @@
 - `login_once_per_run` (default `true`): `false` makes every signed-in test log in again. A login made in the live browser has no password, so its saved session is used either way. After a failed login no other is tried in that run.
 - `device` (`full_hd`, `laptop`, `hd`, `tablet`, `phone`; default `full_hd`): the browser size of runs and explorations. A request that names `viewport_width` and `viewport_height` wins.
 - `environment_name` (default `default`): the name of the default environment, see 2.16.
+- `ai_model` (default `null`, "Automatic"): an `id` of `GET /api/v1/ai/models`, see 2.17. One without a key on the server, or not offered, is refused with `400`. Switching it is audit-logged as `project.ai_model`.
 
 ### 2.3 Authentication Profiles (`app/api/authentication.py`)
 | Method | Path | Description |
@@ -341,3 +342,12 @@ Under `/api/v1/projects/{project_id}/environments`. A project can have 10. Every
 | `PATCH` | `/{id}` | Change one; the default one is changed with `PATCH /projects/{id}` |
 | `POST` | `/{id}/default` | Make it the default: addresses, kind of site and logins are swapped. `409` while something runs. Answers the project |
 | `DELETE` | `/{id}` | Delete it with its logins |
+
+### 2.17 AI models (`app/api/ai_models.py`)
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/v1/ai/models` | The models a project can use, and the order of "Automatic" |
+
+- Answer: `{models: [{id, provider, label, hint, free, available}], automatic: ["Google", "OpenRouter"]}`. `id` is `provider:model`, for example `openai:gpt-6.2-sol`. `available` is `false` when the server has no key for the provider; `hint` then names the missing setting. Keys are never sent.
+- The list comes from `ANTHROPIC_MODELS`, `OPENAI_MODELS`, `GEMINI_MODEL`, `GEMINI_MORE_MODELS` and `OPENROUTER_MODEL`.
+- A conversation without a project keeps its own choice: `ai_model` in `POST /api/v1/chat/sessions`, changed with `PATCH /api/v1/chat/sessions/{id}` (`{ai_model}`; `409` once there is a project). The project that is created from it takes the choice over.

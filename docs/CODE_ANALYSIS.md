@@ -34,6 +34,7 @@ On a development computer, `CODE_FOLDERS=["C:/xampp/htdocs"]` in `.env` allows r
 - Addresses that a program builds while running, and login checks in a global middleware, cannot be seen.
 - At most 4000 files, 30 MB of code and 400 KB per file; at most 150 endpoints go to the test writer.
 - The AI reads about 60,000 characters of the most important files, in one request.
-- When Gemini does not answer, the request goes to OpenRouter if a key is set. Providers of `:free` models mostly keep what
+- The project's AI model reads the code. In "Automatic", when Gemini does not answer, the request goes to OpenRouter, then
+  OpenAI, then Claude, as far as there are keys. Providers of `:free` models mostly keep what
   they get. The page then warns about it and leaves "Let the AI read the code" off until it is ticked.
 - Another language or framework needs a new parser in `code_routes.py` or new rules in `code_rules.py`.

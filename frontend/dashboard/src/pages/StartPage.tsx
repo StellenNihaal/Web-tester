@@ -6,6 +6,7 @@ import { Composer } from '../components/chat/Composer';
 import { DOCUMENT_TYPES, pickFile } from '../components/chat/pickFile';
 import { Line, Paper, StartCard } from '../components/chat/StartCards';
 import { MenuButton } from '../components/layout/MenuButton';
+import { ModelMenu } from '../components/settings/ModelPicker';
 import { Notice } from '../components/ui';
 import { ProjectHome } from './ProjectHome';
 
@@ -21,6 +22,7 @@ function NewWebsite() {
   const [text, setText] = useState('');
   const [documents, setDocuments] = useState<File[]>([]);
   const [code, setCode] = useState<File | null>(null);
+  const [model, setModel] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -29,7 +31,7 @@ function NewWebsite() {
     setStarting(true);
     setError(null);
     try {
-      const session = await startSession(text.trim());
+      const session = await startSession(text.trim(), null, model);
       holdFiles(session.id, { documents, code });
       sessionsChanged();
       navigate(`/chat/${session.id}`);
@@ -73,6 +75,7 @@ function NewWebsite() {
           onSend={() => void begin()}
           busy={starting}
           autoFocus
+          tools={<ModelMenu value={model} onChange={setModel} compact />}
           placeholder="Paste your website's address, or say what to test"
           menu={[
             { label: 'Attach requirements (txt, md, docx)', icon: <FileText className="h-4 w-4" />, onSelect: addDocument },

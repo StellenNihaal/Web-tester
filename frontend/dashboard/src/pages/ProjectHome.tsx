@@ -21,6 +21,7 @@ import { Splitter } from '../components/chat/Splitter';
 import { Line, Paper, StartCard } from '../components/chat/StartCards';
 import { useChatWidth } from '../components/chat/useChatWidth';
 import { usePanel } from '../components/chat/usePanel';
+import { ModelPicker } from '../components/settings/ModelPicker';
 import { useProjectOverview } from '../components/chat/useProjectOverview';
 import { timeAgo } from '../components/dateTime';
 import { plainTitle } from '../components/testing/grouping';
@@ -176,6 +177,7 @@ export function ProjectHome({ projectId }: { projectId: number }) {
               onSend={() => begin(text)}
               busy={busy}
               commands
+              tools={project && <ModelPicker project={project} onProject={setProject} compact />}
               autoFocus
               placeholder="Ask me to test something, like the checkout flow"
               menu={[

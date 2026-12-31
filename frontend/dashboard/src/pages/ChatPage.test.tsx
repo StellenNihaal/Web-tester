@@ -56,6 +56,10 @@ describe('Conversations', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
       const method = init?.method ?? 'GET';
+      if (url.endsWith('/ai/models')) {
+        const claude = { id: 'anthropic:opus', provider: 'Anthropic', label: 'Claude Opus 5.6', hint: '', available: true };
+        return json({ models: [claude, { ...claude, id: 'openai:luna', provider: 'OpenAI', label: 'GPT-6 Luna' }], automatic: ['Google'] });
+      }
       if (method !== 'GET') {
         let body: unknown = init?.body;
         try {
@@ -119,6 +123,22 @@ describe('Conversations', () => {
     fireEvent.keyDown(field, { key: 'Enter' });
     expect(await screen.findByText('Ready to create Shop')).toBeTruthy();
     expect(last()).toMatchObject({ method: 'POST', body: { text: 'Test shop.com', project_id: null } });
+  });
+
+  it('lets the AI model be chosen before there is a project', async () => {
+    current = session({ project_id: null, project_name: null, waiting_for: 'setup', status: 'waiting', draft, ai_model: 'anthropic:opus' });
+    open('/');
+    fireEvent.click(await screen.findByRole('button', { name: 'AI model: Automatic' }));
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Claude Opus 5.6' }));
+    expect(screen.getByRole('button', { name: 'AI model: Claude Opus 5.6' })).toBeTruthy();
+    const field = screen.getByRole('textbox', { name: 'Message' });
+    fireEvent.change(field, { target: { value: 'Test shop.com' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(await screen.findByText('Ready to create Shop')).toBeTruthy();
+    expect(last()).toMatchObject({ method: 'POST', body: { text: 'Test shop.com', project_id: null, ai_model: 'anthropic:opus' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'AI model: Claude Opus 5.6' }));
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'GPT-6 Luna' }));
+    await waitFor(() => expect(last()).toMatchObject({ method: 'PATCH', body: { ai_model: 'openai:luna' } }));
   });
 
   it('shows a message at once, answers with formatted text and offers what to say next', async () => {

@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.api.ai_models import router as ai_models_router
 from app.api.auth import router as auth_router
 from app.api.authentication import router as authentication_router
 from app.api.backend_tests import router as backend_tests_router
@@ -80,6 +81,7 @@ app.include_router(schedules_router)
 app.include_router(live_login_router)
 app.include_router(ci_router)
 app.include_router(environments_router)
+app.include_router(ai_models_router)
 
 
 @app.exception_handler(PermissionError)

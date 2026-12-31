@@ -24,6 +24,7 @@ describe('Schedules and insights', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
       const method = init?.method ?? 'GET';
+      if (url.endsWith('/ai/models')) return json({ models: [], automatic: [] });
       if (method !== 'GET') {
         const body = init?.body ? JSON.parse(String(init.body)) : null;
         sent.push({ method, url, body });

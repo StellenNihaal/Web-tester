@@ -24,6 +24,7 @@ from app.security.target_validation import (
     normalize_url_for_comparison,
     validate_target_url,
 )
+from app.services import ai_models
 from app.services.code_source import project_folder
 from app.services.environments import ProjectEnvironmentError, check_name
 from app.services.requirement_documents import hide_passwords
@@ -192,6 +193,15 @@ def update_project(
         project.extra_instructions = hide_passwords(text)[0] if text else None
         record_audit_event(
             db, user_id=current_user.id, project_id=project.id, action="project.extra_instructions", entity_type="project", entity_id=project.id
+        )
+    if "ai_model" in payload.model_fields_set and (payload.ai_model or None) != project.ai_model:
+        if payload.ai_model and not ai_models.usable(payload.ai_model):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=ai_models.NOT_AVAILABLE)
+        project.ai_model = payload.ai_model or None
+        # From now on another company may read what the AI is given, so it is recorded.
+        record_audit_event(
+            db, user_id=current_user.id, project_id=project.id, action="project.ai_model", entity_type="project", entity_id=project.id,
+            metadata={"model": project.ai_model, "label": ai_models.name_of(project.ai_model) if project.ai_model else "Automatic"},
         )
     if payload.login_once_per_run is not None:
         project.login_once_per_run = payload.login_once_per_run

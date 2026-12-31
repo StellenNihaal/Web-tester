@@ -35,7 +35,7 @@ const SCREENS: Record<ScreenId, { label: string; hint: string; icon: ReactNode; 
   runs: { label: 'Test Runs', hint: 'Past runs and their results.', icon: <ChartNoAxesColumn className={icon} />, tab: 'runs' },
   insights: { label: 'Insights', hint: 'Results over time, and what to do next.', icon: <ChartLine className={icon} />, tab: 'insights' },
   sources: { label: 'Sources', hint: 'Code, documents and API description.', icon: <BookOpen className={icon} />, tab: 'sources' },
-  general: { label: 'General settings', hint: 'Name and extra instructions for the AI.', icon: <Settings2 className={icon} />, tab: 'general' },
+  general: { label: 'General settings', hint: 'AI model, name and extra instructions.', icon: <Settings2 className={icon} />, tab: 'general' },
   environment: { label: 'Environments', hint: 'The addresses of the website.', icon: <Globe className={icon} />, tab: 'environment' },
   behavior: { label: 'Run Behavior', hint: 'Screen size, phone and logins of a run.', icon: <SlidersHorizontal className={icon} />, tab: 'behavior' },
   files: { label: 'Test Files', hint: 'Files that upload tests may use.', icon: <Paperclip className={icon} />, tab: 'files' },

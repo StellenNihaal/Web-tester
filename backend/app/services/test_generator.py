@@ -26,6 +26,9 @@ from app.services.baseline_tests import (
     login_case,
     page_opens_case,
 )
+from app.services import ai_models
+from app.services.anthropic_client import ClaudeClient
+from app.services.openai_client import OpenAIClient
 from app.services.openrouter_client import OpenRouterClient, OpenRouterError
 from app.services.site_lessons import lessons_for
 from app.services.project_context import context_for_tests
@@ -116,7 +119,7 @@ class GeminiAnswerError(GeminiAPIError):
 
 def ai_is_configured() -> bool:
     """Whether at least one AI service can be asked."""
-    return bool(settings.GEMINI_API_KEY.strip() or settings.OPENROUTER_API_KEY.strip())
+    return bool(settings.GEMINI_API_KEY.strip() or settings.OPENROUTER_API_KEY.strip() or settings.OPENAI_API_KEY.strip() or settings.ANTHROPIC_API_KEY.strip())
 
 
 class _WhileAIWrites:
@@ -161,7 +164,8 @@ class LLMClientProtocol(Protocol):
 
 
 class GeminiClient:
-    """HTTP client for Google Gemini. Text requests go to OpenRouter when Gemini fails and a key for it is set."""
+    """HTTP client for Google Gemini. Text requests go to the model chosen for the project (see ai_models.py); without a
+    choice they go to OpenRouter, OpenAI and then Claude when Gemini fails, as far as there are keys."""
 
     BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
     _rate_lock = threading.Lock()
@@ -204,8 +208,11 @@ class GeminiClient:
             cls._last_request_ts = time.monotonic()
 
     def generate_json(self, system_prompt: str, user_prompt: str) -> str:
-        backup = OpenRouterClient(timeout_s=self.timeout_s)
-        if not backup.api_key:
+        choice = ai_models.chosen()
+        if choice is not None:
+            return self._ask_chosen(*choice, system_prompt, user_prompt)
+        backups = [b for b in (OpenRouterClient(timeout_s=self.timeout_s), OpenAIClient(timeout_s=self.timeout_s), ClaudeClient(timeout_s=self.timeout_s)) if b.api_key]
+        if not backups:
             return self._generate_with_gemini(system_prompt, user_prompt)
 
         gemini_error = GeminiClient._pause_reason if time.monotonic() < GeminiClient._paused_until else None
@@ -218,12 +225,28 @@ class GeminiClient:
                     pause = self.PAUSE_AFTER_DAILY_LIMIT_S if exc.daily_limit_reached else self.PAUSE_AFTER_FAILURE_S
                     GeminiClient._pause_reason = exc
                     GeminiClient._paused_until = time.monotonic() + pause
-                logger.warning("Gemini failed, using OpenRouter (%s): %s", backup.model, redact_sensitive_data(str(exc)))
+                logger.warning("Gemini failed, using a backup (%s): %s", backups[0].model, redact_sensitive_data(str(exc)))
+        failed: list[OpenRouterError] = []
+        for backup in backups:
+            try:
+                return backup.generate_json(system_prompt, user_prompt)
+            except OpenRouterError as exc:
+                failed.append(exc)
+                logger.warning("The backup AI %s failed: %s", backup.model, exc.detail)
+        said = ". ".join([*(e.detail for e in failed), *([f"Gemini: {gemini_error.detail[:120]}"] if gemini_error else [])])
+        raise GeminiAPIError(failed[-1].status_code, said) from failed[-1]
+
+    def _ask_chosen(self, provider: str, model: str, system_prompt: str, user_prompt: str) -> str:
+        """Only this model: no other company gets the data when it fails."""
+        if not ai_models.usable(f"{provider}:{model}"):
+            raise GeminiAPIError(503, f"The AI model of this project ({model}) is not available any more. Choose another one in the settings")
+        if provider == "gemini":
+            return GeminiClient(model=model, timeout_s=self.timeout_s)._generate_with_gemini(system_prompt, user_prompt)
+        client = {"openai": OpenAIClient, "anthropic": ClaudeClient, "openrouter": OpenRouterClient}[provider](model=model, timeout_s=self.timeout_s)
         try:
-            return backup.generate_json(system_prompt, user_prompt)
+            return client.generate_json(system_prompt, user_prompt)
         except OpenRouterError as exc:
-            first = f". Gemini: {gemini_error.detail[:120]}" if gemini_error else ""
-            raise GeminiAPIError(exc.status_code, f"{exc.detail}{first}") from exc
+            raise GeminiAPIError(exc.status_code, exc.detail) from exc
 
     def _generate_with_gemini(self, system_prompt: str, user_prompt: str) -> str:
         if not self.api_key:

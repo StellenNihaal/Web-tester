@@ -68,6 +68,7 @@ Represents a target website/application under test.
 - `environment_type` (`ENUM('staging', 'qa', 'sandbox', 'production')`, DEFAULT `'staging'`)
 - `signup_email` (`VARCHAR(254)`, NULLABLE): test inbox for automatic sign-up; NULL means never sign up
 - `extra_instructions` (`TEXT`, NULL), `login_once_per_run` (`BOOLEAN`, DEFAULT `1`), `device` (`VARCHAR(20)`, DEFAULT `'full_hd'`), `environment_name` (`VARCHAR(60)`, DEFAULT `'default'`), `test_file_notes` (`JSON`, NULL: file name → note). Migration `f3a7d20b5c86`.
+- `ai_model` (`VARCHAR(150)`, NULL): the AI model of the project as `provider:model`; NULL is automatic. Migration `a8c4e1f72b69`.
 - `target_verified` (`BOOLEAN`, DEFAULT `FALSE`)
 - `verification_token` (`VARCHAR(128)`, NULL)
 - `created_at` (`DATETIME(6)`, NOT NULL)

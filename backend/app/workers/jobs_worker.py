@@ -25,6 +25,7 @@ from app.services.live_view import recording as record_live_view
 from app.services.route_discovery import CrawlConfig, RouteDiscoveryService
 from app.services.seo_checker import SeoCheckService
 from app.services.test_generator import TestGeneratorService
+from app.services.ai_models import with_model_of
 from app.workers.backend_worker import execute_backend_run_sync
 from app.workers.celery_app import celery_app
 from app.workers.frontend_worker import execute_frontend_run_sync
@@ -444,6 +445,7 @@ def execute_api_capture_job_sync(job_id: int) -> dict[str, Any]:
         db.close()
 
 
+@with_model_of(BackgroundJob)
 def execute_seo_check_job_sync(job_id: int) -> dict[str, Any]:
     db = SessionLocal()
     try:
@@ -476,6 +478,7 @@ def execute_seo_check_job_sync(job_id: int) -> dict[str, Any]:
         db.close()
 
 
+@with_model_of(BackgroundJob)
 def execute_code_analysis_job_sync(job_id: int) -> dict[str, Any]:
     db = SessionLocal()
     try:
@@ -535,6 +538,7 @@ def _auto_run_new_tests(db: Session, project: Project, job: BackgroundJob, cases
     return {"auto_run": started}, f". {started['test_count']} critical or data-changing test(s) started by themselves"
 
 
+@with_model_of(BackgroundJob)
 def execute_generate_frontend_job_sync(job_id: int) -> dict[str, Any]:
     db = SessionLocal()
     try:
@@ -579,6 +583,7 @@ def execute_generate_frontend_job_sync(job_id: int) -> dict[str, Any]:
         db.close()
 
 
+@with_model_of(BackgroundJob)
 def execute_generate_backend_job_sync(job_id: int) -> dict[str, Any]:
     db = SessionLocal()
     try:
@@ -770,6 +775,7 @@ def run_backend_tests_job_task(
     )
 
 
+@with_model_of(BackgroundJob)
 def execute_auto_signup_batch_job_sync(job_id: int) -> dict[str, Any]:
     from app.services.auto_signup_batch_service import AutoSignupBatchService
 
@@ -863,6 +869,7 @@ def _finalize_capability_test_run(
     return report_warning
 
 
+@with_model_of(BackgroundJob)
 def execute_capability_plan_job_sync(
     job_id: int,
     *,

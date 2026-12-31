@@ -35,6 +35,7 @@ class ProjectUpdate(BaseModel):
     login_once_per_run: Optional[bool] = None
     device: Optional[Device] = None
     environment_name: Optional[str] = Field(default=None, min_length=1, max_length=60)
+    ai_model: Optional[str] = Field(default=None, max_length=150)  # an id of GET /ai/models; null: automatic
 
 
 class ProjectResponse(BaseModel):
@@ -53,6 +54,7 @@ class ProjectResponse(BaseModel):
     login_once_per_run: bool = True
     device: str = "full_hd"
     environment_name: str = "default"
+    ai_model: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 

@@ -7,6 +7,7 @@ import {
   attachCode,
   attachDocument,
   createSessionProject,
+  switchSessionModel,
   deleteSession,
   getSession,
   leavePlan,
@@ -24,6 +25,7 @@ import {
 import { ApiClientError } from '../api/client';
 import { cancelJob } from '../api/jobsApi';
 import { getProject, type Project } from '../api/projects';
+import { ModelMenu, ModelPicker } from '../components/settings/ModelPicker';
 import { listProjectTestCases, type TestCaseRecord } from '../api/testGeneration';
 import { AccountForm } from '../components/chat/AccountForm';
 import { AttachCodeDialog } from '../components/chat/AttachCodeDialog';
@@ -455,6 +457,13 @@ function Conversation({ id }: { id: number }) {
             onStop={session.thinking ? () => void act(() => stopAnswer(id)) : undefined}
             autoFocus
             commands={Boolean(projectId)}
+            tools={
+              project ? (
+                <ModelPicker project={project} onProject={setProject} compact />
+              ) : (
+                !projectId && <ModelMenu value={session.ai_model ?? null} saving={busy} onChange={(model) => void act(() => switchSessionModel(id, model))} compact />
+              )
+            }
             placeholder={projectId ? 'Ask about a result, a failure, or what to test next' : "Paste your website's address, or say what to test"}
             menu={[
               { label: 'Attach requirements (txt, md, docx)', icon: <FileText className="h-4 w-4" />, onSelect: addDocument },

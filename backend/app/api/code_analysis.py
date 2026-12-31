@@ -31,6 +31,7 @@ from app.services.code_source import (
     upload_path,
 )
 from app.services.job_lifecycle import publish
+from app.services import ai_models
 from app.services.test_generator import ai_is_configured
 from app.workers.jobs_worker import code_analysis_job_task
 
@@ -54,7 +55,8 @@ def code_options(project: Project = Depends(_project)) -> CodeOptionsResponse:
     return CodeOptionsResponse(
         folders_allowed=any(f.strip() for f in settings.CODE_FOLDERS),
         ai_available=ai_is_configured(),
-        ai_may_keep_code=bool(settings.OPENROUTER_API_KEY.strip()) and ":free" in settings.OPENROUTER_MODEL,
+        ai_may_keep_code=project.ai_model.endswith(":free") if project.ai_model
+        else bool(settings.OPENROUTER_API_KEY.strip()) and ":free" in settings.OPENROUTER_MODEL,
         max_upload_bytes=MAX_UPLOAD_BYTES,
     )
 

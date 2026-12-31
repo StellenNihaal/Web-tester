@@ -22,6 +22,8 @@ export interface Project {
   /** The browser size, see components/settings/devices.ts. */
   device?: string;
   environment_name?: string;
+  /** An id of GET /ai/models. Null: automatic. */
+  ai_model?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -37,7 +39,7 @@ export interface ProjectCreatePayload {
 }
 
 export type ProjectUpdatePayload = Partial<ProjectCreatePayload> &
-  Partial<Pick<Project, 'auto_run_new_tests' | 'extra_instructions' | 'login_once_per_run' | 'device' | 'environment_name'>>;
+  Partial<Pick<Project, 'auto_run_new_tests' | 'extra_instructions' | 'login_once_per_run' | 'device' | 'environment_name' | 'ai_model'>>;
 
 export function listProjects(): Promise<Project[]> {
   return apiRequest<Project[]>('/api/v1/projects');

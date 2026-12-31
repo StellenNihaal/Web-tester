@@ -31,7 +31,7 @@ SCREENS: dict[Screen, str] = {
     "runs": "past runs",
     "insights": "results over time and what to do next",
     "sources": "code, documents and API description",
-    "general": "project name, extra instructions for the AI, delete the project",
+    "general": "AI model (Gemini, OpenAI, OpenRouter), project name, extra instructions for the AI, delete the project",
     "environment": "addresses of the website, such as staging and live",
     "behavior": "screen size, phone, login once per run or per test, automatic runs",
     "files": "files that upload tests may use",
@@ -53,7 +53,7 @@ _WORDS: list[tuple[Screen, str]] = [
     ("environment", r"\benvironments?\b"),
     ("behavior", r"\brun behaviou?r\b|\b(?:screen|browser|device|window) size\b|\bviewport\b|\bon (?:a |the )?(?:phone|mobile|tablet)\b"),
     ("files", r"\btest files?\b"),
-    ("general", r"\binstructions?\b|\brename\b|\bproject name\b|\bsettings\b"),
+    ("general", r"\binstructions?\b|\brename\b|\bproject name\b|\bsettings\b|\bai model\b|\b(?:switch|change|choose|select|use) (?:(?:the|your|to|another|a|different) )*(?:model|open ?ai|gpt|gemini)\b"),
     ("insights", r"\binsights?\b|\btrends?\b"),
     ("runs", r"\b(?:past|previous|old|all|earlier) (?:test )?runs\b|\brun history\b|\btest runs\b"),
     ("tests", r"\btest cases\b|\ball (?:the |my )?tests\b"),
@@ -64,7 +64,7 @@ _WORDS: list[tuple[Screen, str]] = [
 ]
 _GO = re.compile(
     r"^\W*(?:(?:please|ok|okay|now|hey|listen|and|so)\W+)*(?:open|show|view|see|go to|take me|bring me|where|how (?:do|can|to|should)|can i|i (?:want|need|would like) to|let me|"
-    r"add|enter|change|update|replace|set|edit|attach|upload|connect|link|invite|share|schedule|review|rename|give)\b", re.I,
+    r"add|enter|change|switch|choose|select|use (?=open ?ai|gpt|gemini)|update|replace|set|edit|attach|upload|connect|link|invite|share|schedule|review|rename|give)\b", re.I,
 )
 _LOG_IN = re.compile(
     r"^\W*(?:(?:please|ok|okay|now|hey|listen|first|just|then|you|should|must|can|could|to|and|so|try|i want you)\W+)*(?:log|sign)[ -]?in\b(?!\s+(?:page|form|tests?|test cases?|flow|button|screen|fields?|is|does|with \w+ is)\b)", re.I,

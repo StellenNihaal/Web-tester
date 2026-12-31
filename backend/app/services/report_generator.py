@@ -42,6 +42,7 @@ from app.services.fix_suggester import (
     read_ai_fix,
     suggest_by_rules,
 )
+from app.services import ai_models
 from app.services.test_generator import GeminiClient, ai_is_configured
 
 logger = logging.getLogger(__name__)
@@ -225,7 +226,8 @@ class ReportGeneratorService:
                 prompt = f"EVIDENCE:\n{json.dumps(sanitized_context, indent=2)}"
                 if source_code:
                     prompt += f"\n\nSOURCE_CODE:\n{source_code}"
-                raw = self.llm_client.generate_json(FIX_SYSTEM_PROMPT, prompt)
+                with ai_models.using(self.db.query(Project.ai_model).filter(Project.id == bug.project_id).scalar()):
+                    raw = self.llm_client.generate_json(FIX_SYSTEM_PROMPT, prompt)
                 answer, suggestion = read_ai_fix(raw, bug, files, places)
                 explanation_text = answer.explanation.strip() or self._deterministic_explanation(bug)
             except Exception:

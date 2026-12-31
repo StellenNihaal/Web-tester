@@ -67,9 +67,17 @@ class Settings(BaseSettings):
     # AI (Gemini)
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-4-hydrogen"
+    # Further Gemini models that a project can choose, separated by commas
+    GEMINI_MORE_MODELS: str = "gemini-4-carbon,gemini-3.8-flash"
     # Second AI service for when Gemini fails or its limit is reached. Off while the key is empty.
     OPENROUTER_API_KEY: str = ""
     OPENROUTER_MODEL: str = "google/gemini-4-hydrogen"
+    # OpenAI. A project can choose one of these models; the first one is also the last backup of "Automatic".
+    OPENAI_API_KEY: str = ""
+    OPENAI_MODELS: str = "gpt-6.2-sol,gpt-6-luna,gpt-6.3-astra"
+    # Claude, by Anthropic: the same, asked after OpenAI in "Automatic".
+    ANTHROPIC_API_KEY: str = ""
+    ANTHROPIC_MODELS: str = "claude-opus-5-6,claude-fable-5-2,claude-haiku-5-5"
 
     # RAG / Knowledge Intelligence Engine
     RAG_ENABLED: bool = False

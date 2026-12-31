@@ -17,6 +17,8 @@ from app.security.access_control import SESSION_COOKIE_NAME, create_session_toke
 
 settings.AI_RESULT_REVIEW = False  # no test asks a real AI about its result
 settings.VIDEO_STEP_PAUSE_MS = 0  # nobody watches the videos of the tests
+settings.OPENAI_API_KEY = ""
+settings.ANTHROPIC_API_KEY = ""
 settings.OPENROUTER_API_KEY = ""  # tests never send anything to the backup AI of this machine
 
 

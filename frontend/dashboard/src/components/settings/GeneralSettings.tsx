@@ -6,6 +6,7 @@ import type { ProjectOverview } from '../../api/projectHomeApi';
 import { deleteProject, type Project } from '../../api/projects';
 import { projectType } from '../chat/SetupPanel';
 import { Button, ConfirmDialog, Input, Textarea, useToast } from '../ui';
+import { ModelPicker } from './ModelPicker';
 import { SettingsBox, SettingsPage, SettingsRow } from './SettingsParts';
 import { useSaveProject } from './useSaveProject';
 
@@ -99,6 +100,15 @@ export function GeneralSettings({ project, overview, onProject }: { project: Pro
           <div className="w-full sm:w-72">
             <Input aria-label="Project Type" disabled value={projectType(project, overview)} />
           </div>
+        </SettingsRow>
+      </SettingsBox>
+
+      <SettingsBox label="AI Model">
+        <SettingsRow
+          title="AI Model"
+          text="Writes the tests, explains failures and answers in the chat. A model you choose works alone: when it does not answer, no other company is asked. Knowledge search in your documents always uses Gemini."
+        >
+          <ModelPicker project={project} onProject={onProject} />
         </SettingsRow>
       </SettingsBox>
 

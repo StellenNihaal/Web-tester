@@ -82,6 +82,8 @@ export interface ChatSession extends ChatSessionSummary {
   /** Approved tests that start when the user says so. */
   ready_ids?: number[];
   run_ids: number[];
+  /** Only before there is a project. */
+  ai_model?: string | null;
   /** Failed tests of the newest run that nobody has looked at. */
   failed_count: number;
   documents: { name: string; chars: number; cut: boolean }[];
@@ -109,8 +111,14 @@ export function listSessions(projectId?: number | null): Promise<ChatSessionSumm
 }
 
 /** Without a text, an empty conversation about the project. */
-export function startSession(text: string | null, projectId?: number | null): Promise<ChatSession> {
-  return post<ChatSession>(SESSIONS, { text, project_id: projectId ?? null });
+/** `aiModel` is for a website that has no project yet. */
+export function startSession(text: string | null, projectId?: number | null, aiModel: string | null = null): Promise<ChatSession> {
+  return post<ChatSession>(SESSIONS, { text, project_id: projectId ?? null, ...(aiModel ? { ai_model: aiModel } : {}) });
+}
+
+/** Before there is a project; then it is a setting of the project. */
+export function switchSessionModel(id: number, aiModel: string | null): Promise<ChatSession> {
+  return apiRequest<ChatSession>(`${SESSIONS}/${id}`, { method: 'PATCH', body: JSON.stringify({ ai_model: aiModel }) });
 }
 
 export function getSession(id: number): Promise<ChatSession> {

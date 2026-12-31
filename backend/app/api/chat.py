@@ -12,6 +12,7 @@ from app.models.user import User
 from app.schemas.chat import (
     ApplyPlan,
     ChatMessageResponse,
+    ChatModel,
     ChatSessionResponse,
     ChatSessionSummary,
     ChatStart,
@@ -22,6 +23,7 @@ from app.schemas.chat import (
 )
 from app.schemas.job import BackgroundJobResponse
 from app.security.access_control import get_current_user, record_audit_event, verify_project_access
+from app.services import ai_models
 from app.services import chat_agent as agent
 from app.services.failure_triage import failed_results
 from app.services.live_view import read_picture, read_status
@@ -93,6 +95,7 @@ def _whole(db: Session, session: ChatSession) -> ChatSessionResponse:
         run_ids=state.get("runs") or [],
         failed_count=len(failed_results(db, state.get("runs") or [])) if finished else 0,
         documents=_documents(db, session),
+        ai_model=state.get("ai_model") if session.project_id is None else None,
     )
 
 
@@ -109,6 +112,12 @@ def list_sessions(
     return [_summary(db, s) for s in query.order_by(ChatSession.updated_at.desc(), ChatSession.id.desc()).limit(limit)]
 
 
+def _usable(model_id: str | None) -> str | None:
+    if model_id and not ai_models.usable(model_id):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=ai_models.NOT_AVAILABLE)
+    return model_id or None
+
+
 @router.post("/sessions", response_model=ChatSessionResponse, status_code=status.HTTP_201_CREATED)
 def start_session(payload: ChatStart, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> ChatSessionResponse:
     project = None
@@ -117,12 +126,21 @@ def start_session(payload: ChatStart, current_user: User = Depends(get_current_u
         if project is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
         verify_project_access(project, current_user)
-    return _whole(db, agent.start(db, current_user, payload.text, project))
+    return _whole(db, agent.start(db, current_user, payload.text, project, _usable(payload.ai_model)))
 
 
 @router.get("/sessions/{session_id}", response_model=ChatSessionResponse)
 def get_session(session: ChatSession = Depends(_session), db: Session = Depends(get_db)) -> ChatSessionResponse:
     agent.follow_jobs(db, session.id)
+    return _whole(db, session)
+
+
+@router.patch("/sessions/{session_id}", response_model=ChatSessionResponse)
+def switch_model(payload: ChatModel, session: ChatSession = Depends(_session), db: Session = Depends(get_db)) -> ChatSessionResponse:
+    """Before there is a project. Afterwards the model is a setting of the project."""
+    if session.project_id is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The project has its own AI model. Change it there.")
+    agent._set(session, ai_model=_usable(payload.ai_model))
     return _whole(db, session)
 
 

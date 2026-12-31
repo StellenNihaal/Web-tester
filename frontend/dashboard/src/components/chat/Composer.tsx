@@ -30,12 +30,14 @@ export interface ComposerProps {
   /** Files that go along with the message. */
   files?: { name: string; onRemove: () => void }[];
   autoFocus?: boolean;
+  /** More controls beside + and /. */
+  tools?: ReactNode;
   /** Stops the answer that is being written. The send button becomes the stop button. */
   onStop?: () => void;
 }
 
 /** The field for a message, with things to attach (+) and commands (/). */
-export function Composer({ value, onChange, onSend, placeholder, busy = false, menu, commands = false, files = [], autoFocus = false, onStop }: ComposerProps) {
+export function Composer({ value, onChange, onSend, placeholder, busy = false, menu, commands = false, files = [], autoFocus = false, tools, onStop }: ComposerProps) {
   const field = useRef<HTMLTextAreaElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -182,7 +184,8 @@ export function Composer({ value, onChange, onSend, placeholder, busy = false, m
               /
             </button>
           )}
-          <span className="ml-auto text-xs text-slate-400 max-sm:sr-only">
+          {tools}
+          <span className={tools ? 'sr-only' : 'ml-auto text-xs text-slate-400 max-sm:sr-only'}>
             {commands ? '/ for commands' : 'Enter sends, Shift + Enter starts a new line'}
           </span>
           {onStop ? (
@@ -191,7 +194,7 @@ export function Composer({ value, onChange, onSend, placeholder, busy = false, m
               aria-label="Stop the answer"
               title="Stop the answer"
               onClick={onStop}
-              className="ml-2 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white transition-colors hover:bg-slate-700 max-sm:ml-auto"
+              className={`${tools ? 'ml-auto' : 'ml-2 max-sm:ml-auto'} flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white transition-colors hover:bg-slate-700`}
             >
               <Square className="h-3 w-3 fill-current" />
             </button>
@@ -201,7 +204,7 @@ export function Composer({ value, onChange, onSend, placeholder, busy = false, m
               aria-label="Send"
               disabled={!canSend}
               onClick={onSend}
-              className="ml-2 flex h-8 w-8 shrink-0 items-center max-sm:ml-auto justify-center rounded-lg bg-slate-900 text-white transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+              className={`${tools ? 'ml-auto' : 'ml-2 max-sm:ml-auto'} flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:bg-slate-300`}
             >
               <ArrowUp className="h-4 w-4" />
             </button>

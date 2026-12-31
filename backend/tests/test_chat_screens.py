@@ -139,7 +139,7 @@ def test_it_says_why_no_ai_answers(chat, monkeypatch) -> None:  # noqa: F811
     url, _, _ = project_with_test(chat)
     with_ai(monkeypatch, RuntimeError("Today's free OpenRouter requests are used up"))
     said = send(chat, url, "which tests do we have?")["messages"][-1]
-    assert "Today's free OpenRouter requests are used up. Logging in" in said["text"] and said["card"]["screens"] == ["tests"]
+    assert "Today's free OpenRouter requests are used up. Logging in" in said["text"] and said["card"]["screens"] == ["general", "tests"]
 
 
 @pytest.mark.parametrize("text,login,then", [

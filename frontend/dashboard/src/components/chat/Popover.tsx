@@ -3,13 +3,15 @@ import { createPortal } from 'react-dom';
 
 export interface PopoverProps {
   width: number;
+  /** Opens above the button when there is more room, for one at the bottom of the window. */
+  above?: boolean;
   trigger: (props: { 'aria-expanded': boolean; onClick: () => void }) => ReactNode;
   children: (close: () => void) => ReactNode;
 }
 
-/** Something small that opens below a button. A click elsewhere, scrolling or Escape closes it. */
-export function Popover({ width, trigger, children }: PopoverProps) {
-  const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
+/** Something small that opens below (or above) a button. A click elsewhere, scrolling or Escape closes it. */
+export function Popover({ width, above = false, trigger, children }: PopoverProps) {
+  const [place, setPlace] = useState<{ left: number; top?: number; bottom?: number; maxHeight: number } | null>(null);
   const button = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const open = place !== null;
@@ -29,9 +31,11 @@ export function Popover({ width, trigger, children }: PopoverProps) {
     };
   }, [open]);
   const toggle = () => {
-    // Below the button, but never over the edge of the window.
+    // Next to the button, but never over the edge of the window.
     const box = button.current?.getBoundingClientRect();
-    setPlace(open ? null : { left: Math.max(8, Math.min(box?.left ?? 0, window.innerWidth - width - 8)), top: (box?.bottom ?? 0) + 6 });
+    const left = Math.max(8, Math.min(box?.left ?? 0, window.innerWidth - width - 8));
+    const [top, bottom] = [(box?.top ?? 0) - 6, (box?.bottom ?? 0) + 6];
+    setPlace(open ? null : above && top > window.innerHeight - bottom ? { left, bottom: window.innerHeight - top, maxHeight: top - 8 } : { left, top: bottom, maxHeight: window.innerHeight - bottom - 8 });
   };
   return (
     <div ref={button} className="relative shrink-0">
@@ -42,7 +46,7 @@ export function Popover({ width, trigger, children }: PopoverProps) {
           <div
             ref={content}
             style={{ width, ...place }}
-            className="wt-popover fixed z-40 max-w-[calc(100vw-1rem)] rounded-xl border border-slate-200 bg-white p-1.5 text-slate-700 shadow-xl"
+            className="wt-popover fixed z-40 overflow-y-auto max-w-[calc(100vw-1rem)] rounded-xl border border-slate-200 bg-white p-1.5 text-slate-700 shadow-xl"
           >
             {children(() => setPlace(null))}
           </div>,

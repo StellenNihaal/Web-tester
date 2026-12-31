@@ -7,6 +7,7 @@ from app.models.auth_profile import AuthProfile
 from app.models.execution import TestRun
 from app.models.project import Project
 from app.models.test_case import TestCase
+from app.services.ai_models import with_model_of
 from app.services.job_lifecycle import claim_queued_run, fail_run, is_run_active
 from app.workers.celery_app import celery_app
 
@@ -37,6 +38,7 @@ def _prepare_session(db, test_run: TestRun, project: Project, cases: list[TestCa
     return profile
 
 
+@with_model_of(TestRun)
 def execute_frontend_run_sync(
     run_id: int,
     test_case_ids: list[int],

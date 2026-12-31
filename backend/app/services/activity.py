@@ -50,6 +50,8 @@ def describe(entry: AuditLog, count: int = 1) -> str:
         return "logged in by hand" if more.get("success") else "tried to log in by hand"
     if entry.action == "project.auto_run_new_tests":
         return "switched automatic runs of new tests " + ("on" if more.get("enabled") else "off")
+    if entry.action == "project.ai_model":
+        return f"switched the AI model to {more.get('label') or 'Automatic'}"
     if entry.action.startswith("test_case.") and entry.action in _TEXTS:
         return _TEXTS[entry.action] if count == 1 else _TEXTS[entry.action].replace("a test", f"{count} tests")
     name = str(more.get("name") or "")[:200]

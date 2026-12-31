@@ -42,6 +42,7 @@ class Project(Base, TimestampMixin):
     device: Mapped[str] = mapped_column(String(20), default="full_hd", server_default="full_hd", nullable=False)
     # The addresses above are those of the default environment; the others are in project_environments.
     environment_name: Mapped[str] = mapped_column(String(60), default="default", server_default="default", nullable=False)
+    ai_model: Mapped[Optional[str]] = mapped_column(String(150), nullable=True)  # "openai:gpt-6.2-sol"; NULL: automatic
     test_file_notes: Mapped[Optional[dict[str, str]]] = mapped_column(JSON, nullable=True)  # what each test file is
 
     owner = relationship("User", back_populates="projects")

@@ -9,12 +9,12 @@ describe('Look of the dashboard', () => {
   beforeEach(() => {
     window.sessionStorage.setItem(AUTH_STORAGE_KEY, 'tester@example.com');
     vi.spyOn(globalThis, 'fetch').mockImplementation(
-      async () =>
+      async (input) =>
         ({
           ok: true,
           status: 200,
           headers: new Headers({ 'content-type': 'application/json' }),
-          json: async () => [],
+          json: async () => (String(input).endsWith('/ai/models') ? { models: [], automatic: [] } : []),
         }) as Response,
     );
   });

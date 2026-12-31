@@ -104,6 +104,13 @@ describe('The page of a project', () => {
         }
         return json(session(9), 201);
       }
+      if (url.endsWith('/ai/models')) {
+        const model = (id: string, provider: string, label: string, available = true) => ({ id, provider, label, available, hint: '' });
+        return json({
+          automatic: ['Google', 'OpenRouter'],
+          models: [model('gemini:g4', 'Google', 'Gemini 4'), model('openai:sol', 'OpenAI', 'GPT-6.2 Sol'), model('openai:luna', 'OpenAI', 'GPT-6 Luna', false)],
+        });
+      }
       if (url.includes('/live-login/x?')) {
         await new Promise((done) => window.setTimeout(done, 20));
         return json(live());
@@ -505,6 +512,22 @@ describe('The page of a project', () => {
     expect(within(details()).getByText('photo.png')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Close Test Files' }));
     expect(screen.queryByRole('tab', { name: 'Test Files' })).toBeNull();
+  });
+
+  it('switches the AI model below the message field, and the settings follow', async () => {
+    open('/?project=1&tab=general');
+    const setting = await within(details()).findByRole('button', { name: 'AI model: Automatic' });
+    const small = screen.getAllByRole('button', { name: 'AI model: Automatic' }).find((b) => b !== setting)!;
+    fireEvent.click(small);
+    const menu = await screen.findByRole('menu', { name: 'AI model' });
+    expect(within(menu).getByTitle('Asks Google, then OpenRouter')).toBeTruthy();
+    expect(within(menu).getByRole('menuitemradio', { name: /Automatic/ }).getAttribute('aria-checked')).toBe('true');
+    const luna = await within(menu).findByRole<HTMLButtonElement>('menuitemradio', { name: /GPT-6 Luna.*Needs key/ });
+    expect(luna.disabled).toBe(true);
+    fireEvent.click(within(menu).getByRole('menuitemradio', { name: 'GPT-6.2 Sol' }));
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'AI model: GPT-6.2 Sol' })).toHaveLength(2));
+    expect(sent.filter((s) => s.method === 'PATCH').map((s) => s.body)).toEqual([{ ai_model: 'openai:sol' }]);
+    expect(screen.queryByRole('menu', { name: 'AI model' })).toBeNull();
   });
 
   it('saves the name and the extra instructions', async () => {

@@ -6,6 +6,7 @@ around the approval of tests: a plan is approved by the user's click, and the us
 
 `state` of a session:
   stage        "address", "setup", "account" or "ready"
+  ai_model     the AI model, before there is a project
   draft        the proposed project, before it exists
   jobs         ids of the jobs the conversation waits for
   crawl_job    the newest exploration
@@ -42,7 +43,7 @@ from app.models.test_case import TestCase
 from app.schemas.chat import ChatDecision, ProjectDraft, Screen
 from app.security.access_control import record_audit_event
 from app.security.redaction import redact_sensitive_data
-from app.services import chat_reports, chat_screens
+from app.services import ai_models, chat_reports, chat_screens
 from app.services.exploration_notes import exploration_notes
 from app.services.failure_explanation import explain_failure
 from app.services.failure_triage import by_rules, failed_results, fix_prompt, newest_run_ids, triage
@@ -163,7 +164,7 @@ def is_thinking(session: ChatSession) -> bool:
 NEW_TITLE = "New session"
 
 
-def start(db: Session, user: Any, text: str | None, project: Project | None) -> ChatSession:
+def start(db: Session, user: Any, text: str | None, project: Project | None, ai_model: str | None = None) -> ChatSession:
     """Without a text, an empty conversation about the project; what is done next gives it a name."""
     if text is None and project is not None:
         session = ChatSession(user_id=user.id, project_id=project.id, title=NEW_TITLE, state={"stage": "ready"}, documents=[])
@@ -171,7 +172,7 @@ def start(db: Session, user: Any, text: str | None, project: Project | None) -> 
         db.commit()
         return session
     text, hidden = hide_passwords((text or "").strip())
-    session = ChatSession(user_id=user.id, project_id=project.id if project else None, title=_title(text), state={"stage": "ready" if project else "address"}, documents=[])
+    session = ChatSession(user_id=user.id, project_id=project.id if project else None, title=_title(text), state={"stage": "ready"} if project else {"stage": "address", "ai_model": ai_model}, documents=[])
     db.add(session)
     say(session, text, role="user")
     db.commit()
@@ -285,6 +286,7 @@ def create_project(db: Session, session: ChatSession, user: Any, draft: ProjectD
     host = [h for h in {urlsplit(draft.base_url).hostname, urlsplit(draft.api_base_url or "").hostname} if h]
     project = create(ProjectCreate(**fields, allowed_domains=host or None), current_user=user, db=db)
     session.project_id = project.id
+    project.ai_model = (session.state or {}).get("ai_model")
     for document in session.documents or []:  # they belong to the project from now on
         add_requirement(db, project.id, document)
     session.documents = []
@@ -680,7 +682,7 @@ def _decide_without_ai(db: Session, session: ChatSession, text: str, why: str | 
     if asks or low.endswith("?"):
         about: list[Screen] = [s for s, words in (("insights", r"\bpass(ed|ing)?\b|\bresults?\b"), ("runs", r"\bruns?\b"), ("tests", r"\btests?\b"), ("exploration", r"\bpages?\b")) if re.search(words, low)]
         no_ai = f"More I can only answer with an AI, and none answers at the moment{f': {why.rstrip(chr(46))}' if why else ''}. Logging in, exploring, running tests and the buttons here work without it."
-        return ChatDecision(action="answer", reply=f"{facts} {no_ai}", show=about, suggestions=["/failures", "/help"])
+        return ChatDecision(action="answer", reply=f"{facts} {no_ai}", show=[*(["general"] if why else []), *about], suggestions=["/failures", "/help"])
     again = f"/plan {text}"
     return ChatDecision(action="answer", reply="I am not sure what you mean. Should I write tests for that?", suggestions=[again if len(again) <= 80 else "/plan", "/help"])
 
@@ -953,8 +955,10 @@ def think(session_id: int, text: str) -> None:
         decision, why = None, None
         try:
             prompt = f"PROJECT_DATA:\n{project_data(db, session)}\n\nUSER_MESSAGE:\n{text}"
+            model_id = session.project.ai_model if session.project else (session.state or {}).get("ai_model")
             db.rollback()  # no open transaction while the AI writes
-            decision = ChatDecision.model_validate_json(QuickAI().generate_json(DECIDE_PROMPT, prompt))
+            with ai_models.using(model_id):
+                decision = ChatDecision.model_validate_json(QuickAI().generate_json(DECIDE_PROMPT, prompt))
         except (ValidationError, ValueError):
             logger.warning("The AI's answer to a message could not be used")
         except Exception as exc:  # noqa: BLE001 - every AI error ends the same way
@@ -988,9 +992,10 @@ def brief(session_id: int) -> None:
             if session is None:
                 return
             since = (session.state or {}).get("thinking")
-            data = site_data(db, session.project)
+            data, model_id = site_data(db, session.project), session.project.ai_model
             db.rollback()  # no open transaction while the AI writes
-            text = write_brief(data, GeminiClient())
+            with ai_models.using(model_id):
+                text = write_brief(data, GeminiClient())
             answer = f"{text}\n\nI saved this under Setup, Outputs, and use it for every new test. If something is wrong or missing, attach a document that says it right."
         except ValueError:  # also a ValidationError
             answer = "The AI's answer could not be used."
@@ -1016,9 +1021,10 @@ def explain_quietly(project_id: int, user_id: int) -> None:
             project = db.get(Project, project_id)
             if project is None:
                 return
-            data = site_data(db, project)
+            data, model_id = site_data(db, project), project.ai_model
             db.rollback()  # no open transaction while the AI writes
-            text = write_brief(data, GeminiClient())
+            with ai_models.using(model_id):
+                text = write_brief(data, GeminiClient())
             if brief_of(db, project_id) is None and db.get(Project, project_id) is not None:
                 save_brief(db, project_id, text)
                 record_audit_event(db, user_id=user_id, project_id=project_id, action="brief.written", entity_type="project")
@@ -1038,7 +1044,8 @@ def judge(session_id: int, run_ids: list[int]) -> None:
                 return
             since = (session.state or {}).get("thinking")
             name = session.project.name
-            items, note = triage(db, failed_results(db, run_ids), GeminiClient() if ai_is_configured() else None)
+            with ai_models.using(session.project.ai_model):
+                items, note = triage(db, failed_results(db, run_ids), GeminiClient() if ai_is_configured() else None)
             count = {v: sum(i["verdict"] == v for i in items) for v in ("app", "test", "blocked", "unclear")}
             parts = [
                 f"{_plural(count['app'], 'failure')} {'is a problem' if count['app'] == 1 else 'are problems'} in the website" if count["app"] else "",

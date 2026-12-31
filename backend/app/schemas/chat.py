@@ -17,6 +17,7 @@ Screen = Literal[
 class ChatStart(BaseModel):
     text: Optional[str] = Field(default=None, min_length=1, max_length=4000)
     project_id: Optional[int] = Field(default=None, ge=1)
+    ai_model: Optional[str] = Field(default=None, max_length=150)  # for a project that does not exist yet
 
     @model_validator(mode="after")
     def _about_something(self) -> "ChatStart":
@@ -78,6 +79,10 @@ class ChatSessionSummary(BaseModel):
     updated_at: datetime
 
 
+class ChatModel(BaseModel):
+    ai_model: Optional[str] = Field(default=None, max_length=150)  # an id of GET /ai/models; null: automatic
+
+
 class ChatSessionResponse(ChatSessionSummary):
     messages: list[ChatMessageResponse]
     # What the user has to answer first: setup, account, plan or run.
@@ -91,6 +96,7 @@ class ChatSessionResponse(ChatSessionSummary):
     run_ids: list[int] = []  # of the newest run in this conversation
     failed_count: int = 0  # tests of that run nobody looked at yet
     documents: list[dict[str, Any]] = []
+    ai_model: Optional[str] = None  # before there is a project; then the project has it
 
 
 class LiveAction(BaseModel):
