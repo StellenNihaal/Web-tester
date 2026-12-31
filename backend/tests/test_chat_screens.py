@@ -6,7 +6,6 @@ from app.automation.auth_manager import AuthExecutionResult
 from app.database.session import SessionLocal
 from app.models.discovery import DiscoveredPage
 from app.schemas.chat import ChatDecision
-from app.services import chat_agent as agent
 from app.services import chat_screens
 from test_chat_flow import CHAT, add_page, add_test, chat, end_job, ready_project, with_ai  # noqa: F401 - chat is a fixture
 
@@ -138,13 +137,7 @@ def test_without_an_ai_screens_are_found_by_rules(chat) -> None:  # noqa: F811
 
 def test_it_says_why_no_ai_answers(chat, monkeypatch) -> None:  # noqa: F811
     url, _, _ = project_with_test(chat)
-
-    class NoAI:
-        def generate_json(self, *_: str) -> str:
-            raise RuntimeError("Today's free OpenRouter requests are used up")
-
-    with_ai(monkeypatch)
-    monkeypatch.setattr(agent, "QuickAI", NoAI)
+    with_ai(monkeypatch, RuntimeError("Today's free OpenRouter requests are used up"))
     said = send(chat, url, "which tests do we have?")["messages"][-1]
     assert "Today's free OpenRouter requests are used up. Logging in" in said["text"] and said["card"]["screens"] == ["tests"]
 
