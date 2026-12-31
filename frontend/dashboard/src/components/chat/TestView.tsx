@@ -1,93 +1,26 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Check, CheckCheck, Circle, Clock, Globe, Keyboard, Loader2, MousePointerClick, RotateCw, X, type LucideIcon } from 'lucide-react';
-import type { ChatSession, LiveStep } from '../../api/chatApi';
-import { getRunResults, type TestResultRecord } from '../../api/executions';
+import { useEffect, useState } from 'react';
+import { Check, ChevronDown, Copy, Lightbulb, Minus, Play, Search, SlidersHorizontal, X } from 'lucide-react';
+import type { ChatSession } from '../../api/chatApi';
+import { getRunById, getRunResults, type TestResultRecord } from '../../api/executions';
 import { getTestHistory, type ProjectOverview } from '../../api/projectHomeApi';
 import type { Project } from '../../api/projects';
 import type { TestCaseRecord } from '../../api/testGeneration';
+import { copyText } from '../copyText';
 import { shortDateTime } from '../dateTime';
 import { describeRequest, describeStep } from '../testing/describeTest';
 import { plainTitle } from '../testing/grouping';
-import { Button, ChoiceTabs, Notice } from '../ui';
-import { BrowserFrame, LiveBadge } from './BrowserFrame';
+import { Notice, useToast } from '../ui';
+import { BugTicket } from './BugTicket';
+import { LiveBadge } from './BrowserFrame';
 import { LivePicture, useLiveStep } from './LiveParts';
+import { Popover } from './Popover';
 import { StateBadge } from './ResultParts';
+import { actionsOf, isExact, kindOf, momentsOf, rows, type Action, type Row, type StepState } from './testActions';
+import { StateIcon, TestPlan } from './TestPlan';
+import { TestPlayer } from './TestPlayer';
 import { useTestRun } from './useTestRun';
 
-type StepState = 'passed' | 'failed' | 'error' | 'not_run' | 'now' | 'next';
-type Row = Record<string, unknown>;
-const rows = (value: unknown): Row[] => (Array.isArray(value) ? value.filter((v): v is Row => Boolean(v) && typeof v === 'object') : []);
-
-const PRIORITY: Record<TestCaseRecord['severity'], { label: string; dot: string }> = {
-  critical: { label: 'Critical', dot: 'bg-red-600' },
-  high: { label: 'High', dot: 'bg-orange-500' },
-  medium: { label: 'Medium', dot: 'bg-amber-400' },
-  low: { label: 'Low', dot: 'bg-slate-400' },
-};
-
-function kindOf(action: unknown): { icon: LucideIcon; label: string } {
-  const name = String(action ?? '');
-  if (name === 'navigate') return { icon: Globe, label: 'Navigate' };
-  if (/^(assert_|check_responsive)/.test(name)) return { icon: CheckCheck, label: 'Check' };
-  if (/^wait_/.test(name)) return { icon: Clock, label: 'Wait' };
-  if (/^(fill|type|clear|press|select)/.test(name)) return { icon: Keyboard, label: 'Type' };
-  if (/^(click|double_click|check|uncheck|toggle|hover)$/.test(name)) return { icon: MousePointerClick, label: 'Click' };
-  return { icon: Circle, label: 'Step' };
-}
-
-function StateIcon({ state }: { state: StepState }) {
-  if (state === 'now') return <Loader2 className="h-4 w-4 animate-spin text-sky-700" role="img" aria-label="Running" />;
-  if (state === 'passed') return <Check className="h-4 w-4 text-emerald-600" role="img" aria-label="Worked" />;
-  if (state === 'failed' || state === 'error') return <X className="h-4 w-4 text-red-600" role="img" aria-label="Did not work" />;
-  return <Circle className="h-4 w-4 text-slate-300" role="img" aria-label="Not done" />;
-}
-
-interface Action {
-  step: number;
-  status: StepState;
-  at: number | null;
-  ms: number | null;
-}
-
-/** The steps that were done, from the running test or from its saved result. */
-function actionsOf(result: TestResultRecord | null, live: LiveStep | null): Action[] {
-  if (live && !result) {
-    const done: Action[] = live.log.map((a) => ({ step: a.step, status: a.status, at: a.at, ms: a.ms }));
-    return live.step > done.length ? [...done, { step: live.step, status: 'now', at: null, ms: null }] : done;
-  }
-  const timing = rows((result?.response_snapshot?.timing_breakdown as Row | undefined)?.step_timings);
-  const outcomes = result?.step_outcomes ?? [];
-  let at = 0;
-  return outcomes.flatMap((status, i) => {
-    if (status === 'not_run') return [];
-    const ms = Number(timing.find((t) => t.step === i + 1)?.duration_ms ?? 0);
-    const began = at;
-    at += ms / 1000;
-    return [{ step: i + 1, status: status as StepState, at: timing.length > 0 ? began : null, ms: timing.length > 0 ? ms : null }];
-  });
-}
-
-function Timeline({ actions, network, console: lines }: { actions: Action[]; network: number; console: number }) {
-  const known = actions.filter((a) => a.ms !== null);
-  if (known.length === 0) return null;
-  const color = { passed: 'bg-emerald-500', failed: 'bg-red-500', error: 'bg-amber-400', now: 'bg-sky-400', next: 'bg-slate-200', not_run: 'bg-slate-200' };
-  return (
-    <div className="space-y-1" role="img" aria-label={`Timeline of ${known.length} steps, ${network} requests, ${lines} console messages`}>
-      <div className="flex h-6 gap-0.5">
-        {known.map((a) => (
-          <span
-            key={a.step}
-            title={`Step ${a.step}: ${((a.ms ?? 0) / 1000).toFixed(1)} s`}
-            style={{ flexGrow: Math.max(a.ms ?? 0, 150) }}
-            className={`flex min-w-4 basis-0 items-center justify-center rounded text-[10px] font-medium text-white ${color[a.status]}`}
-          >
-            {a.step}
-          </span>
-        ))}
-      </div>
-    </div>
-  );
-}
+const evidence = (id: number) => `/api/api/v1/evidence/${id}`;
 
 const Empty = ({ children }: { children: string }) => <p className="py-6 text-center text-sm text-slate-500">{children}</p>;
 
@@ -109,28 +42,6 @@ function RunLog({ actions, sentences, test, notes }: { actions: Action[]; senten
         </li>
       ))}
     </ol>
-  );
-}
-
-function Analysis({ result, running, count }: { result: TestResultRecord | null; running: boolean; count: number }) {
-  if (!result) {
-    return <p className="py-3 text-sm text-slate-600">{running ? `Running · ${count} action${count === 1 ? '' : 's'} so far. What it means is said here when the test has ended.` : 'This test waits for its turn.'}</p>;
-  }
-  const said = result.explanation ?? result.error_description ?? result.actual_result;
-  return (
-    <div className="space-y-3 py-3 text-sm text-slate-800">
-      <p className="whitespace-pre-line break-words">{said || 'All checks passed.'}</p>
-      {result.review && (
-        <div className="rounded-lg bg-slate-50 px-3 py-2.5">
-          <p className="font-medium text-slate-900">
-            Was the goal reached? {{ yes: 'Yes', no: 'No', unsure: 'Not certain' }[result.review.goal_reached]}
-          </p>
-          <p className="mt-0.5 text-slate-600">{result.review.reason}</p>
-          {result.review.evidence && <p className="mt-0.5 text-xs text-slate-500">The website said: “{result.review.evidence}”</p>}
-          <p className="mt-1 text-xs text-slate-500">This is the opinion of the AI. The video shows what really happened.</p>
-        </div>
-      )}
-    </div>
   );
 }
 
@@ -158,27 +69,87 @@ function Network({ lines }: { lines: { method: string; url: string; status: numb
   );
 }
 
-function Goal({ text }: { text: string }) {
-  const [open, setOpen] = useState(false);
-  const long = text.length > 180;
+const OUTCOME = {
+  passed: { title: 'Test passed', icon: Check, band: 'bg-emerald-50', sign: 'bg-emerald-500 text-white', text: 'text-slate-800' },
+  failed: { title: 'Test failed', icon: X, band: 'bg-red-50', sign: 'bg-red-500 text-white', text: 'text-red-800' },
+  error: { title: 'Test blocked', icon: Minus, band: 'bg-amber-100/70', sign: 'bg-amber-400 text-amber-950', text: 'text-amber-800' },
+  skipped: { title: 'Test skipped', icon: Minus, band: 'bg-slate-100', sign: 'bg-slate-300 text-slate-900', text: 'text-slate-800' },
+};
+
+function Analysis({ result, running, count, environment }: { result: TestResultRecord | null; running: boolean; count: number; environment: string | null }) {
+  if (!result) {
+    return <p className="px-3 py-3 text-sm text-slate-600">{running ? `Running · ${count} action${count === 1 ? '' : 's'} so far. What it means is said here when the test has ended.` : 'This test waits for its turn.'}</p>;
+  }
+  const { title, icon: Icon, band, sign, text } = OUTCOME[result.status];
+  const said = result.explanation ?? result.error_description ?? result.actual_result;
   return (
-    <div>
-      <p className={`break-words text-sm text-slate-800 ${long && !open ? 'line-clamp-3' : ''}`}>{text}</p>
-      {long && (
-        <button type="button" onClick={() => setOpen(!open)} className="mt-1 text-xs font-medium text-slate-600 hover:text-slate-900">
-          {open ? 'Show less' : 'Show more'}
+    <>
+      <p className={`flex flex-wrap items-center gap-2.5 px-3 py-1.5 text-sm font-medium text-slate-900 ${band}`}>
+        <span className={`flex h-5 w-5 items-center justify-center rounded ${sign}`}>
+          <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+        </span>
+        {title}
+        <span className="ml-auto text-xs font-normal text-slate-600">
+          Ran {shortDateTime(result.executed_at)}
+          {environment && ` · ${environment}`}
+        </span>
+      </p>
+      <div className="space-y-3 px-3 py-3 text-sm">
+        <div>
+          <h5 className={`mb-1.5 inline-block rounded-md px-2 py-0.5 text-xs font-medium ${sign}`}>What happened</h5>
+          <p className={`whitespace-pre-line break-words ${text}`}>{said || 'All checks passed.'}</p>
+        </div>
+        {result.review && (
+          <div>
+            <h5 className="mb-1.5 inline-block rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-900">
+              Was the goal reached? {{ yes: 'Yes', no: 'No', unsure: 'Not certain' }[result.review.goal_reached]}
+            </h5>
+            <p className="text-slate-700">{result.review.reason}</p>
+            {result.review.evidence && <p className="mt-0.5 text-xs text-slate-500">The website said: “{result.review.evidence}”</p>}
+            <p className="mt-1 text-xs text-slate-500">This is the opinion of the AI. The video shows what really happened.</p>
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+const WRITTEN_BY = {
+  ai: 'Written by the AI. This script is what runs.',
+  ai_corrected: 'Written by the AI and corrected to fit the page. This script is what runs.',
+  app: 'Made from the steps of the test plan. This script is what runs.',
+  user: 'Changed by a person. This script is what runs.',
+};
+
+function Code({ test }: { test: TestCaseRecord | undefined }) {
+  const { showToast } = useToast();
+  if (!test) return <Empty>This test was deleted.</Empty>;
+  const { script, script_by: by, request, assertions } = test.structured_definition ?? {};
+  const isApi = test.module_type === 'backend';
+  const code = isApi ? JSON.stringify({ request, assertions }, null, 2) : (script ?? '');
+  if (!code) return <Empty>This older test has no script. It runs from its steps.</Empty>;
+  const copy = () =>
+    copyText(code).then(
+      () => showToast({ title: 'Code copied', variant: 'success' }),
+      () => showToast({ title: 'The browser does not allow copying', variant: 'error' }),
+    );
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <p className="flex shrink-0 items-center gap-3 border-b border-slate-100 px-3 py-2 text-xs text-slate-500">
+        <span className="min-w-0 flex-1">
+          {isApi ? 'The request and what is checked.' : WRITTEN_BY[by ?? 'app']}
+        </span>
+        <button type="button" onClick={() => void copy()} className="flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 font-medium text-slate-800 hover:bg-slate-100">
+          <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+          Copy
         </button>
-      )}
+      </p>
+      <pre aria-label="Code of the test" className="min-h-0 flex-1 overflow-auto p-3 font-mono text-xs leading-relaxed text-slate-800">{code}</pre>
     </div>
   );
 }
 
-const Fact = ({ label, children }: { label: string; children: ReactNode }) => (
-  <div>
-    <h4 className="mb-1 text-xs text-slate-500">{label}</h4>
-    {children}
-  </div>
-);
+const tab = (on: boolean) => `whitespace-nowrap rounded-lg px-2.5 py-1 text-sm ${on ? 'bg-slate-100 font-medium text-slate-900' : 'text-slate-600 hover:bg-slate-50'}`;
 
 export interface TestViewProps {
   project: Project;
@@ -189,14 +160,21 @@ export interface TestViewProps {
   testCaseId: number;
   busy: boolean;
   onRun: (ids: number[], confirmDestructive: boolean) => void;
+  /** Sends a question to the agent. */
+  onAsk: (question: string) => void;
+  /** The test was changed here. */
+  onTest: (test: TestCaseRecord) => void;
+  /** Opens the settings for runs. */
+  onSettings: () => void;
 }
 
 /** One test of a run: its plan on the left; on the right the browser, live while it runs, and what happened. */
-export function TestView({ project, overview, session, tests, runId, testCaseId, busy, onRun }: TestViewProps) {
+export function TestView({ project, overview, session, tests, runId, testCaseId, busy, onRun, onAsk, onTest, onSettings }: TestViewProps) {
   const [result, setResult] = useState<TestResultRecord | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<TestResultRecord[]>([]);
-  const [view, setView] = useState<'preview' | 'history'>('preview');
+  const [environment, setEnvironment] = useState<string | null>(null);
+  const [view, setView] = useState<'preview' | 'code' | 'history'>('preview');
   const [part, setPart] = useState<'analysis' | 'log' | 'network' | 'console'>('analysis');
   const { run, dialogs } = useTestRun(project, overview, onRun);
 
@@ -229,6 +207,17 @@ export function TestView({ project, overview, session, tests, runId, testCaseId,
     };
   }, [project.id, testCaseId, result?.id]);
 
+  const shownRun = result?.test_run_id ?? runId;
+  useEffect(() => {
+    let left = false;
+    getRunById(shownRun)
+      .then((r) => !left && setEnvironment(r.environment_name ?? null))
+      .catch(() => undefined); // Only a name beside the date.
+    return () => {
+      left = true;
+    };
+  }, [shownRun]);
+
   const test = tests.find((t) => t.id === testCaseId);
   const definition = test?.structured_definition ?? {};
   const isApi = test?.module_type === 'backend';
@@ -243,124 +232,132 @@ export function TestView({ project, overview, session, tests, runId, testCaseId,
   const shots = result?.artifacts.filter((a) => a.artifact_type === 'screenshot') ?? [];
   const last = shots[shots.length - 1];
 
-  // The step that runs stays in view, without moving the page.
-  const list = useRef<HTMLOListElement>(null);
-  const nowAt = live?.step ?? 0;
-  useEffect(() => {
-    const row = list.current?.children[nowAt - 1] as HTMLElement | undefined;
-    if (row && list.current) list.current.scrollTop = row.offsetTop - list.current.clientHeight / 2;
-  }, [nowAt]);
+  const title = plainTitle(test?.title ?? result?.test_title ?? 'A deleted test');
+  const all = tests.filter((t) => t.approval_status !== 'rejected');
+  const wrong = result?.status === 'failed' || result?.status === 'error';
+  const openHistory = (h: TestResultRecord) => {
+    setResult(h);
+    setView('preview');
+  };
 
   return (
     <div className="@container space-y-4">
       {dialogs}
       {error && <Notice tone="error">{error}</Notice>}
+      {result && test?.approved_at && Date.parse(test.approved_at) > Date.parse(result.executed_at) && (
+        <Notice tone="info">This test was changed after this run. The result below is of the version before. Run Test uses the new one.</Notice>
+      )}
       <div className="flex flex-wrap items-center gap-3">
         <StateBadge state={result ? (result.status === 'error' ? 'blocked' : result.status) : 'running'} text={!result && !live ? 'Waiting' : undefined} />
-        <h3 className="min-w-0 flex-1 text-base font-medium text-slate-900">{plainTitle(test?.title ?? result?.test_title ?? 'A deleted test')}</h3>
+        <h3 className="min-w-0 flex-1 basis-60 text-base font-medium text-slate-900">{title}</h3>
         {test && !going && (
-          <Button size="sm" variant="secondary" disabled={busy} icon={<RotateCw className="h-3.5 w-3.5" />} onClick={() => run([test])}>
-            Run Again
-          </Button>
+          <div className="flex shrink-0 items-center gap-2">
+            <button type="button" aria-label="Run Behavior" title="Screen size, logins and automatic runs" onClick={onSettings} className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50">
+              <SlidersHorizontal className="h-4 w-4" />
+            </button>
+            <div className="flex h-9 rounded-lg bg-slate-900 text-sm font-medium text-white">
+              <button type="button" disabled={busy} onClick={() => run([test])} className="flex items-center gap-2 rounded-l-lg px-3.5 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50">
+                <Play className="h-4 w-4" aria-hidden="true" />
+                Run Test
+              </button>
+              <Popover
+                width={248}
+                trigger={(props) => (
+                  <button {...props} type="button" aria-label="More ways to run" disabled={busy} className="flex h-9 items-center rounded-r-lg border-l border-white/25 px-2 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50">
+                    <ChevronDown className="h-4 w-4" />
+                  </button>
+                )}
+              >
+                {(close) => (
+                  <button
+                    type="button"
+                    disabled={all.length === 0}
+                    onClick={() => {
+                      close();
+                      run(all);
+                    }}
+                    className="flex w-full rounded-lg px-2.5 py-2 text-left text-sm text-slate-800 hover:bg-slate-100 disabled:text-slate-400"
+                  >
+                    Run all {all.length} tests
+                  </button>
+                )}
+              </Popover>
+            </div>
+          </div>
         )}
       </div>
 
-      <div className="grid gap-5 @3xl:grid-cols-[17rem_minmax(0,1fr)]">
-        <section aria-label="Test plan" className="min-w-0 space-y-4">
-          <h4 className="flex items-baseline justify-between text-sm font-medium text-slate-900">
-            Test plan
-            <span className="text-xs font-normal text-slate-500">{sentences.length} step{sentences.length === 1 ? '' : 's'}</span>
-          </h4>
-          {test && (
-            <>
-              <Fact label="Priority">
-                <p className="flex items-center gap-2 text-sm text-slate-900">
-                  <span className={`h-2 w-2 rounded-full ${PRIORITY[test.severity]?.dot ?? 'bg-slate-400'}`} aria-hidden="true" />
-                  {PRIORITY[test.severity]?.label ?? test.severity}
-                </p>
-              </Fact>
-              <Fact label="Goal">
-                <Goal text={[test.description, test.expected_result && `Expected: ${test.expected_result}`].filter(Boolean).join(' ')} />
-              </Fact>
-            </>
-          )}
-          <Fact label="Steps">
-            <ol ref={list} aria-label="Steps" className="relative space-y-0.5 @3xl:max-h-[30rem] @3xl:overflow-y-auto">
-              {sentences.map((sentence, i) => {
-                const state = isApi ? (result?.status === 'passed' ? 'passed' : 'next') : stateOfStep(i + 1);
-                const { icon: Icon, label } = isApi ? { icon: Circle, label: 'Step' } : kindOf(definition.steps?.[i]?.action);
-                return (
-                  <li
-                    key={i}
-                    aria-current={state === 'now' ? 'step' : undefined}
-                    className={`flex items-start gap-2.5 rounded-lg px-2 py-1.5 text-sm ${state === 'now' ? 'bg-sky-50 font-medium' : ''} ${state === 'failed' || state === 'error' ? 'bg-red-50' : ''}`}
-                  >
-                    <Icon className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" role="img" aria-label={label} />
-                    <span className="min-w-0 flex-1 break-words text-slate-800">{sentence}</span>
-                    <span className="mt-0.5 shrink-0"><StateIcon state={state} /></span>
-                  </li>
-                );
-              })}
-            </ol>
-          </Fact>
-        </section>
+      <div className="wt-card grid overflow-hidden rounded-xl border border-slate-200 bg-white @3xl:h-[max(42rem,calc(100dvh-12.5rem))] @3xl:grid-cols-[minmax(15rem,3fr)_minmax(0,7.5fr)] @3xl:grid-rows-[minmax(0,1fr)]">
+        <TestPlan test={test} sentences={sentences} locked={going} nowAt={live?.step ?? 0} onTest={onTest} stateOf={(n) => (isApi ? (result?.status === 'passed' ? 'passed' : 'next') : stateOfStep(n))} />
 
-        <div className="min-w-0 space-y-3">
-          <ChoiceTabs<'preview' | 'history'>
-            label="What to show"
-            value={view}
-            onChange={setView}
-            options={[
-              { value: 'preview', label: 'Preview' },
-              { value: 'history', label: `History ${history.length}` },
-            ]}
-          />
-          {view === 'history' ? (
-            history.length === 0 ? (
+        <div className="flex min-h-0 min-w-0 flex-col">
+          <div role="group" aria-label="What to show" className="flex h-11 shrink-0 items-center gap-1 overflow-x-auto border-b border-slate-100 px-1.5">
+            {(
+              [
+                ['preview', 'Preview', null],
+                ['code', 'Code', null],
+                ['history', 'History', history.length],
+              ] as const
+            ).map(([name, label, n]) => (
+              <button key={name} type="button" aria-pressed={view === name} onClick={() => setView(name)} className={tab(view === name)}>
+                {label}
+                {n !== null && (
+                        <>
+                          {' '}
+                          <span className="text-slate-500">{n}</span>
+                        </>
+                      )}
+              </button>
+            ))}
+          </div>
+          {view === 'code' && <Code test={test} />}
+          {view === 'history' &&
+            (history.length === 0 ? (
               <Empty>This test has not ended yet.</Empty>
             ) : (
-              <ul className="wt-card divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
+              <ul className="min-h-0 flex-1 divide-y divide-slate-100 overflow-y-auto">
                 {history.map((h) => (
                   <li key={h.id}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setResult(h);
-                        setView('preview');
-                      }}
-                      className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm hover:bg-slate-50"
-                    >
+                    <button type="button" onClick={() => openHistory(h)} className="flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm hover:bg-slate-50">
                       <StateBadge state={h.status === 'error' ? 'blocked' : h.status} />
                       <span className="flex-1 text-slate-800">{shortDateTime(h.executed_at)}</span>
-                      <span className="text-xs text-slate-500">Run #{h.test_run_id}{h.id === result?.id ? ' · shown' : ''}</span>
+                      <span className="text-xs text-slate-500">
+                        Run #{h.test_run_id}
+                        {h.id === result?.id ? ' · shown' : ''}
+                      </span>
                     </button>
                   </li>
                 ))}
               </ul>
-            )
-          ) : (
+            ))}
+          {view === 'preview' && (
             <>
               {!isApi && (
-                <BrowserFrame
+                <TestPlayer
+                  key={result?.id ?? 'live'}
+                  site={project.name}
                   address={live && !result ? live.url : String(result?.response_snapshot?.final_url ?? result?.response_snapshot?.page_url ?? project.base_url)}
-                  state={going && live ? <LiveBadge /> : result ? (video ? 'Recording' : 'Last picture') : 'Not started'}
-                >
-                  {going && live && job ? (
-                    <LivePicture jobId={job.id} />
-                  ) : video ? (
-                    <video key={video.id} src={`/api/api/v1/evidence/${video.id}`} poster={last && `/api/api/v1/evidence/${last.id}`} controls muted className="h-full w-full bg-black object-contain" />
-                  ) : last ? (
-                    <img src={`/api/api/v1/evidence/${last.id}`} alt="The page at the end of the test" className="h-full w-full object-contain object-top" />
-                  ) : (
-                    <p className="absolute inset-0 flex items-center justify-center px-6 text-center text-sm text-slate-500">
-                      {going ? 'This test has not started yet. Its browser shows here.' : 'No picture was recorded.'}
-                    </p>
-                  )}
-                </BrowserFrame>
+                  badge={going && live ? <LiveBadge /> : undefined}
+                  video={video && evidence(video.id)}
+                  actions={actions}
+                  exact={isExact(result) || !result}
+                  sentences={sentences}
+                  moments={momentsOf(result)}
+                  picture={
+                    going && live && job ? (
+                      <LivePicture jobId={job.id} />
+                    ) : last ? (
+                      <img src={evidence(last.id)} alt="The page at the end of the test" className="absolute inset-0 h-full w-full object-contain" />
+                    ) : (
+                      <p className="absolute inset-0 flex items-center justify-center px-6 text-center text-sm text-slate-500">
+                        {going ? 'This test has not started yet. Its browser shows here.' : 'No picture was recorded.'}
+                      </p>
+                    )
+                  }
+                />
               )}
-              <Timeline actions={actions} network={network.length} console={lines.length} />
-              <div className="wt-card rounded-xl border border-slate-200 bg-white px-4 pb-3 pt-2">
-                <div role="tablist" aria-label="Details of the test" className="flex gap-1 overflow-x-auto border-b border-slate-100 pb-2 text-sm">
+              <div className="flex min-h-0 flex-col @3xl:min-h-52 @3xl:flex-1">
+                <div role="tablist" aria-label="Details of the test" className="flex h-10 shrink-0 items-center gap-1 overflow-x-auto px-1.5">
                   {(
                     [
                       ['analysis', 'Analysis', null],
@@ -369,29 +366,26 @@ export function TestView({ project, overview, session, tests, runId, testCaseId,
                       ['console', 'Console', lines.length],
                     ] as const
                   ).map(([name, label, n]) => (
-                    <button
-                      key={name}
-                      type="button"
-                      role="tab"
-                      aria-selected={part === name}
-                      onClick={() => setPart(name)}
-                      className={`whitespace-nowrap rounded-lg px-2.5 py-1 ${part === name ? 'bg-slate-100 font-medium text-slate-900' : 'text-slate-600 hover:bg-slate-50'}`}
-                    >
+                    <button key={name} type="button" role="tab" aria-selected={part === name} onClick={() => setPart(name)} className={tab(part === name)}>
                       {label}
                       {n !== null && (
                         <>
                           {' '}
-                          <span className="text-xs text-slate-500">{n}</span>
+                          <span className="text-slate-500">{n}</span>
                         </>
                       )}
                     </button>
                   ))}
                 </div>
-                <div className="max-h-80 overflow-y-auto">
+                <div className={`min-h-0 flex-1 overflow-y-auto max-@3xl:max-h-96 ${part === 'analysis' ? '' : 'px-3'}`}>
                   {part === 'analysis' && (
                     <>
-                      <Analysis result={result} running={Boolean(live)} count={actions.filter((a) => a.status !== 'now').length} />
-                      {!result && <RunLog actions={actions} sentences={sentences} test={test} notes={[]} />}
+                      <Analysis result={result} running={Boolean(live)} count={actions.filter((a) => a.status !== 'now').length} environment={environment} />
+                      {!result && (
+                        <div className="px-3">
+                          <RunLog actions={actions} sentences={sentences} test={test} notes={[]} />
+                        </div>
+                      )}
                     </>
                   )}
                   {part === 'log' && <RunLog actions={actions} sentences={sentences} test={test} notes={result?.step_notes ?? []} />}
@@ -407,6 +401,19 @@ export function TestView({ project, overview, session, tests, runId, testCaseId,
                       </ul>
                     ))}
                 </div>
+                {result && wrong && (
+                  <div className="grid shrink-0 gap-2 border-t border-slate-100 px-3 py-2 @md:grid-cols-3">
+                    <button type="button" disabled={busy} onClick={() => onAsk(`Why did the test "${title}" fail? Find the cause.`)} className={ACTION}>
+                      <Search className="h-4 w-4" aria-hidden="true" />
+                      Find the Cause
+                    </button>
+                    <button type="button" disabled={busy} onClick={() => onAsk(`What went wrong in the test "${title}", and how do I fix it?`)} className={ACTION}>
+                      <Lightbulb className="h-4 w-4" aria-hidden="true" />
+                      Find a Fix
+                    </button>
+                    <BugTicket project={project} test={test} result={result} sentences={sentences} codeSource={overview?.code_source} />
+                  </div>
+                )}
               </div>
             </>
           )}
@@ -415,3 +422,5 @@ export function TestView({ project, overview, session, tests, runId, testCaseId,
     </div>
   );
 }
+
+const ACTION = 'flex h-9 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-900 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50';

@@ -146,7 +146,7 @@ def test_validator_rejects_invented_routes_and_endpoints() -> None:
         validate_backend_generation(invented_endpoint, [_sample_endpoint()])
 
 
-def test_ai_generation_end_to_end_persists_pending_tests_without_secrets_or_execution(
+def test_ai_generation_end_to_end_persists_approved_tests_without_secrets_or_execution(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -280,7 +280,7 @@ def test_ai_generation_end_to_end_persists_pending_tests_without_secrets_or_exec
         assert fe_res.status_code == 200
         assert fe_res.json()["job"]["result_reference"]["generated_count"] == 1
         fe_case = fe_res.json()["data"]["test_cases"][0]
-        assert fe_case["approval_status"] == "pending"
+        assert fe_case["approval_status"] == "approved" and fe_case["approved_by"] is None
         assert fe_case["structured_definition"]["test_case_id"] == "FE-001"
         assert fe_case["structured_definition"]["priority"] == "P0"
 
@@ -297,7 +297,7 @@ def test_ai_generation_end_to_end_persists_pending_tests_without_secrets_or_exec
         assert be_res.status_code == 200
         assert be_res.json()["job"]["result_reference"]["generated_count"] == 1
         be_case = be_res.json()["data"]["test_cases"][0]
-        assert be_case["approval_status"] == "pending"
+        assert be_case["approval_status"] == "approved"
         assert be_case["structured_definition"]["test_case_id"] == "BE-001"
 
         # Confirm secrets were never sent in any AI prompt

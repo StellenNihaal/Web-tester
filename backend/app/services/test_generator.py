@@ -11,7 +11,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.automation.auth_manager import find_project_profile
+from app.automation.playwright_script import script_for
 from app.config import settings
+from app.database.base import utc_now
 from app.models.auth_profile import AuthProfile
 from app.models.discovery import DiscoveredEndpoint, DiscoveredPage
 from app.models.project import Project
@@ -767,6 +769,9 @@ class TestGeneratorService:
                     rag_result, assumptions=case.assumptions
                 ),
             }
+            script, script_by = script_for(case.title, structured_def["steps"], case.script)
+            if script:
+                structured_def.update(script=script, script_by=script_by)
             if session is not None:
                 structured_def["session"] = session
             reason = _destructive_reason(case, session)
@@ -787,7 +792,8 @@ class TestGeneratorService:
                 is_destructive=bool(reason),
                 structured_definition=structured_def,
                 expected_result=case.expected_result,
-                approval_status="pending",
+                approval_status="approved",  # by itself: nobody approved it, so approved_by stays empty
+                approved_at=utc_now(),
                 version=1,
                 created_by_ai=created_by_ai,
             )
@@ -979,7 +985,8 @@ class TestGeneratorService:
                 is_destructive=is_destructive,
                 structured_definition=structured_def,
                 expected_result=case.expected_result,
-                approval_status="pending",
+                approval_status="approved",  # by itself: nobody approved it, so approved_by stays empty
+                approved_at=utc_now(),
                 version=1,
                 created_by_ai=True,
             )

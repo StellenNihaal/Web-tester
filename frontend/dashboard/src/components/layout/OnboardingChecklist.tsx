@@ -24,7 +24,7 @@ export function OnboardingChecklist({ overview, onNavigate }: { overview: Projec
   const steps = [
     { title: 'Create the project', hint: 'The address of your website is saved.', done: true, to: home },
     { title: 'Let me look at the website', hint: 'I open its pages and note what people can do.', done: overview.pages > 0, to: `${home}&tab=exploration` },
-    { title: 'Approve the first tests', hint: 'I write them, you choose.', done: overview.approved_tests > 0, to: `${home}&tab=plan` },
+    { title: 'Get the first tests', hint: 'I write them for you.', done: overview.tests > 0, to: `${home}&tab=plan` },
     { title: 'Run them', hint: 'With pictures of every step and a report.', done: overview.runs > 0, to: `${home}&tab=plan` },
     { title: 'Run them again and again', hint: 'A schedule finds what breaks later.', done: overview.schedules > 0, to: `/schedules?project=${id}` },
   ];

@@ -28,7 +28,7 @@ Every step is validated against `FrontendActionStep` and dispatched through `FRO
 | Expected text / URL | `expected_text` / `expected_pattern` | same names in `input_data` or `assertions` |
 | Expected result | an `assert_*` step | `expected_results[].assertions`, `.expected_url_pattern`, `.expected_status_codes` |
 
-- **Saving**: new functional rows keep every original field and add the canonical ones. `steps` is authoritative, because reviewers edit and approve it.
+- **Saving**: new functional rows keep every original field and add the canonical ones. `steps` is authoritative, because people edit it. When there is a `script`, the steps are read from it.
 - **Older rows**: translated when they run; approved rows are never rewritten.
 - **No guessing**: a missing route, selector, value or expectation, an unsupported action or field, a redacted value or an unavailable `{{SECRET}}` gives an inconclusive result (`status = error`, `error_code = test_definition_error`). The rest of the run continues.
 - **Passing**: every step and assertion must run and succeed, and there must be at least one assertion. A case without one is inconclusive.

@@ -41,7 +41,7 @@ export function testsInRuns(jobs: BackgroundJob[], projectId: number): Map<numbe
   return held;
 }
 
-/** How the state of a test is shown. Clicking Execute approves exactly the tests that were ticked. */
+/** How the state of a test is shown. New tests are ready at once; "New" and "Changed" are from before that. */
 export function testStatus(status: string): { label: string; tone: BadgeTone } {
   switch (status) {
     case 'approved':

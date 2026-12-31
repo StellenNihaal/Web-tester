@@ -1,10 +1,12 @@
 """Conversations: one place to set up, explore, plan, run and understand tests."""
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from sqlalchemy import exists
 from sqlalchemy.orm import Session
 
 from app.api.uploads import receive_document
 from app.database.session import get_db
 from app.models.chat import ChatSession
+from app.models.execution import TestResult
 from app.models.job import BackgroundJob
 from app.models.project import Project
 from app.models.test_case import TestCase
@@ -75,8 +77,8 @@ def _whole(db: Session, session: ChatSession) -> ChatSessionResponse:
     ids = {*(state.get("jobs") or []), *([state["crawl_job"]] if state.get("crawl_job") else [])}
     jobs = db.query(BackgroundJob).filter(BackgroundJob.id.in_(ids)).order_by(BackgroundJob.id).all() if ids else []
     proposed = state.get("proposed") or []
-    if proposed:  # some may have been approved or deleted on another page
-        proposed = [i for (i,) in db.query(TestCase.id).filter(TestCase.id.in_(proposed), TestCase.approval_status == "pending").order_by(TestCase.id)]
+    if proposed:  # some may have been deleted or have run from another page
+        proposed = [i for (i,) in db.query(TestCase.id).filter(TestCase.id.in_(proposed), TestCase.approval_status != "rejected", ~exists().where(TestResult.test_case_id == TestCase.id)).order_by(TestCase.id)]
         if not proposed:
             agent._set(session, proposed=[])
             db.commit()
@@ -217,9 +219,9 @@ def apply_plan(payload: ApplyPlan, session: ChatSession = Depends(_with_project)
 
 @router.delete("/sessions/{session_id}/plan", response_model=ChatSessionResponse)
 def leave_plan(session: ChatSession = Depends(_with_project), db: Session = Depends(get_db)) -> ChatSessionResponse:
-    """Not now: the tests stay in the project, not approved."""
+    """Not now: the tests stay in the project."""
     agent._set(session, proposed=[])
-    agent.say(session, "The new tests stay in the test plan without approval, so they do not run.")
+    agent.say(session, "The new tests stay in the test plan. Write /run when they should run.")
     return _whole(db, session)
 
 

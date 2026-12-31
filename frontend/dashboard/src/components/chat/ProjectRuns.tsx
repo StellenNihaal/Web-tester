@@ -12,6 +12,7 @@ import { EmptyList, FilterButton, SearchField, Separator, SortHeader } from './L
 import { Popover } from './Popover';
 import { StateBadge } from './ResultParts';
 import { RunPanel } from './RunPanel';
+import type { TestViewProps } from './TestView';
 import { useTestRun } from './useTestRun';
 
 const RUN_STATE: Record<TestRunRecord['status'], string> = {
@@ -78,7 +79,7 @@ function ReRun({ run, disabled, onAll, onWrong }: { run: TestRunRecord; disabled
   );
 }
 
-export interface ProjectRunsProps {
+export interface ProjectRunsProps extends Pick<TestViewProps, 'onAsk' | 'onTest' | 'onSettings'> {
   project: Project;
   overview: ProjectOverview | null;
   tests: TestCaseRecord[];
@@ -91,7 +92,7 @@ export interface ProjectRunsProps {
 }
 
 /** The past runs. Opening one shows its results and lets it run again. */
-export function ProjectRuns({ project, overview, tests, busy, openId, onOpen, onOpenTest, onRun }: ProjectRunsProps) {
+export function ProjectRuns({ project, overview, tests, busy, openId, onOpen, onOpenTest, onRun, onAsk, onTest, onSettings }: ProjectRunsProps) {
   const projectId = project.id;
   const [runs, setRuns] = useState<TestRunRecord[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -123,7 +124,7 @@ export function ProjectRuns({ project, overview, tests, busy, openId, onOpen, on
   const { run, dialogs } = useTestRun(project, overview, onRun);
   const { showToast } = useToast();
 
-  // Running again never approves anything, and never changes data on a live site.
+  // Running again never changes data on a live site.
   const again = async (of: TestRunRecord, onlyWrong: boolean) => {
     try {
       const results = await getRunResults(of.id);
@@ -156,7 +157,7 @@ export function ProjectRuns({ project, overview, tests, busy, openId, onOpen, on
           </div>
           {rerun(open)}
         </div>
-        <RunPanel key={`${open.id}-${open.status}`} session={null} project={project} tests={tests} lastRunIds={[open.id]} onOpenTest={onOpenTest} />
+        <RunPanel key={`${open.id}-${open.status}`} session={null} project={project} overview={overview} tests={tests} busy={busy} onRun={onRun} onAsk={onAsk} onTest={onTest} onSettings={onSettings} lastRunIds={[open.id]} onOpenTest={onOpenTest} />
       </div>
     );
   }

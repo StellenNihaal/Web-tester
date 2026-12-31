@@ -1,12 +1,10 @@
-import { Check, Circle, CircleDashed, Loader2, Minus, SkipForward, X, type LucideIcon } from 'lucide-react';
+import { Check, Circle, Loader2, Minus, SkipForward, X, type LucideIcon } from 'lucide-react';
 import type { LatestResult } from '../../api/projectHomeApi';
-import type { TestCaseRecord } from '../../api/testGeneration';
 
-export type TestState = 'planned' | 'generated' | 'running' | 'passed' | 'failed' | 'blocked' | 'skipped';
+export type TestState = 'generated' | 'running' | 'passed' | 'failed' | 'blocked' | 'skipped';
 
 export const STATES: Record<TestState, { label: string; hint: string; icon: LucideIcon; chip: string; bar: string }> = {
-  planned: { label: 'Planned', hint: 'Written, but not approved yet', icon: CircleDashed, chip: 'bg-slate-100 text-slate-700', bar: 'bg-slate-200' },
-  generated: { label: 'Generated', hint: 'Approved and ready, but not run yet', icon: Circle, chip: 'bg-slate-100 text-slate-700', bar: 'bg-slate-300' },
+  generated: { label: 'Generated', hint: 'Ready, but not run yet', icon: Circle, chip: 'bg-slate-100 text-slate-700', bar: 'bg-slate-300' },
   running: { label: 'Running', hint: 'Running or waiting for its turn', icon: Loader2, chip: 'bg-sky-100 text-sky-900', bar: 'bg-sky-400' },
   passed: { label: 'Passed', hint: 'Passed the last time', icon: Check, chip: 'bg-emerald-200 text-emerald-950', bar: 'bg-emerald-500' },
   failed: { label: 'Failed', hint: 'Failed the last time', icon: X, chip: 'bg-red-200 text-red-950', bar: 'bg-red-500' },
@@ -14,10 +12,10 @@ export const STATES: Record<TestState, { label: string; hint: string; icon: Luci
   skipped: { label: 'Skipped', hint: 'Left out the last time', icon: SkipForward, chip: 'bg-slate-100 text-slate-700', bar: 'bg-slate-300' },
 };
 
-export function stateOf(test: TestCaseRecord, last: LatestResult | undefined, running: boolean): TestState {
+export function stateOf(last: LatestResult | undefined, running: boolean): TestState {
   if (running) return 'running';
   if (last) return last.status === 'error' ? 'blocked' : last.status;
-  return test.approval_status === 'approved' ? 'generated' : 'planned';
+  return 'generated';
 }
 
 export function StateBadge({ state, text }: { state: TestState; text?: string }) {
@@ -30,7 +28,7 @@ export function StateBadge({ state, text }: { state: TestState; text?: string })
   );
 }
 
-const ORDER: TestState[] = ['passed', 'failed', 'blocked', 'running', 'skipped', 'generated', 'planned'];
+const ORDER: TestState[] = ['passed', 'failed', 'blocked', 'running', 'skipped', 'generated'];
 
 /** How a group of tests stands, as one bar. */
 export function StateBar({ states, className = 'w-20' }: { states: TestState[]; className?: string }) {

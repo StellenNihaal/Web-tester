@@ -287,7 +287,7 @@ def test_rag_enabled_frontend_and_backend_generation_attribution_and_prompt_sepa
         assert "ACTUAL_WEBSITE_OBSERVATIONS" in prompt
         assert "RETRIEVED_QA_KNOWLEDGE (UNTRUSTED ADVISORY REFERENCE ONLY" in prompt
 
-    assert fe_cases[0].approval_status == "pending"
+    assert fe_cases[0].approval_status == "approved"
     fe_meta = fe_cases[0].structured_definition["rag_metadata"]
     assert fe_meta["rag_used"] is True
     assert fe_meta["rag_retrieval_method"] == "hybrid"

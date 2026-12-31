@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { ArrowLeft, ArrowRight, Info, Link2 } from 'lucide-react';
 import type { ProjectOverview } from '../../api/projectHomeApi';
 import type { Project } from '../../api/projects';
+import type { TestCaseRecord } from '../../api/testGeneration';
 import { shortAgo } from '../dateTime';
 import { copyText } from '../copyText';
 import { useToast } from '../ui';
@@ -14,7 +15,7 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 const EVERYONE = 'Counts for everyone who uses this project.';
 
-function state(tab: string, overview: ProjectOverview, project: Project | null): { text: string; hint: string; marks?: { text: string; color: string }[] } | null {
+function state(tab: string, overview: ProjectOverview, project: Project | null, test?: TestCaseRecord): { text: string; hint: string; marks?: { text: string; color: string }[] } | null {
   switch (tab) {
     case 'sources': {
       const count = sourceCount(overview);
@@ -28,7 +29,7 @@ function state(tab: string, overview: ProjectOverview, project: Project | null):
           ...(failed > 0 ? [{ text: `${failed} failed`, color: 'bg-red-500' }] : []),
           ...(blocked > 0 ? [{ text: `${blocked} blocked`, color: 'bg-amber-500' }] : []),
         ],
-        hint: `${overview.approved_tests} approved. Only approved tests run.`,
+        hint: 'Nothing runs before you start it, except schedules and tests that run by themselves.',
       };
     }
     case 'runs': {
@@ -41,9 +42,9 @@ function state(tab: string, overview: ProjectOverview, project: Project | null):
       return ran === 0 ? null : { text: `${Math.round((passed / ran) * 100)}% passing · ${failed + blocked} to fix`, hint: 'By the newest result of each test.' };
     }
     case 'test':
-      return { text: 'Test case', hint: 'The plan of the test, what the browser did, and how it ended.' };
+      return { text: test?.structured_definition?.test_case_id || (test ? `Test #${test.id}` : 'Test case'), hint: 'The plan of the test, what the browser did, and how it ended.' };
     case 'github':
-      return { text: { none: 'Not connected', key: 'Waiting for the first run', connected: 'Connected' }[overview.github ?? 'none'], hint: 'A workflow in your repository starts the approved tests here and waits for the result.' };
+      return { text: { none: 'Not connected', key: 'Waiting for the first run', connected: 'Connected' }[overview.github ?? 'none'], hint: 'A workflow in your repository starts the tests here and waits for the result.' };
     case 'general':
       return project && { text: `${projectType(project, overview)}${project.extra_instructions ? ' · with extra instructions' : ''}`, hint: EVERYONE };
     case 'environment':
@@ -73,11 +74,11 @@ function BarButton({ label, onClick, children }: { label: string; onClick?: () =
 }
 
 /** Below the tabs that the + menu opens: back, forward, how much there is, and a link to exactly this view. */
-export function PanelBar({ panel, projectId, project, overview }: { panel: Panel; projectId: number; project: Project | null; overview: ProjectOverview | null }) {
+export function PanelBar({ panel, test, projectId, project, overview }: { panel: Panel; /** The one that is open. */ test?: TestCaseRecord; projectId: number; project: Project | null; overview: ProjectOverview | null }) {
   const { showToast } = useToast();
-  const now = overview && state(panel.tab, overview, project);
+  const now = overview && state(panel.tab, overview, project, test);
   const copy = async () => {
-    const link = `${window.location.origin}/?project=${projectId}&tab=${panel.tab}${panel.runId ? `&run=${panel.runId}` : ''}`;
+    const link = `${window.location.origin}/?project=${projectId}&tab=${panel.tab}${panel.runId ? `&run=${panel.runId}` : ''}${panel.testId ? `&test=${panel.testId}` : ''}`;
     try {
       await copyText(link);
       showToast({ title: 'Link copied', message: 'It opens this view for everyone who can open the project.', variant: 'success' });
@@ -109,11 +110,9 @@ export function PanelBar({ panel, projectId, project, overview }: { panel: Panel
         </p>
       )}
       <span id={BAR_ACTION_ID} className="ml-auto shrink-0" />
-      <span hidden={panel.tab === 'test'}>
-        <BarButton label="Copy link to this view" onClick={() => void copy()}>
-          <Link2 className="h-4 w-4 -rotate-45" />
-        </BarButton>
-      </span>
+      <BarButton label="Copy link to this view" onClick={() => void copy()}>
+        <Link2 className="h-4 w-4 -rotate-45" />
+      </BarButton>
     </div>
   );
 }

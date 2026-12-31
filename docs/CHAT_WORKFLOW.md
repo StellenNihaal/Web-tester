@@ -4,7 +4,7 @@ How one conversation leads from a website's address to explained test results.
 
 ```text
 address -> draft project -> user creates it -> (test account) -> website_crawl, with a live picture
-        -> frontend_test_generation -> user ticks and approves -> frontend/backend_execution
+        -> frontend_test_generation -> user ticks and runs -> frontend/backend_execution
         -> failure_triage: website wrong, test wrong, something in the way, or not certain
 ```
 
@@ -12,8 +12,9 @@ address -> draft project -> user creates it -> (test account) -> website_crawl, 
 
 1. Open **New Project**, paste the address and say what matters most.
 2. Check the proposed project. If the address does not say it, choose whether it is the live site. Then click **Create Project**.
-3. Watch the exploration. The Exploration tab then explains what was found. When the plan is ready, untick what you do not want and click **Apply and Run**.
+3. Watch the exploration. The Exploration tab then explains what was found. When the plan is ready, untick what you do not want and click **Run**.
    While tests run, the map shows the page each one is at. **Watch Live** opens the test with its browser and steps.
+   When the run has ended, the Run tab opens on its tests, failed and blocked ones first; **Page map** brings the map back. A test shows its plan on the left (click a line to change it; the next run uses it) and on the right its recording with a timeline of the steps, the script that runs, earlier results, the analysis, run log, requests and console. **Find the Cause** and **Find a Fix** ask the agent. **Create Bug Ticket** opens the bug report, copies a ticket or fills in a GitHub issue, which you send yourself.
 4. Click **Look at the Failures**. Copy the fix prompt for a coding assistant, open the bug report, or let a wrong test be written again.
 5. Go on in the same conversation, in your own words or with `/setup`, `/plan`, `/run`, `/rerun`, `/failures`, `/explore`.
 
@@ -29,7 +30,7 @@ The right side has the steps **Setup**, **Exploration**, **Plan** and **Run**. T
 |---|---|
 | Sources | Code, documents, files for upload tests and what came out so far |
 | Test Cases | Every test, grouped by use case, with its latest result |
-| Test Runs | Past runs. Open one to see its results or run its approved tests again |
+| Test Runs | Past runs. Open one to see its results or run its tests again |
 | Insights | What to do next, the results over time and the tests that cause trouble |
 
 The sidebar leads to the same things as whole pages. **Settings** there opens these as tabs next to the conversation:
@@ -60,6 +61,8 @@ GitHub's own machines can only start tests when they can reach this app. On a lo
 ## Rules that always hold
 
 - Nothing is created, opened or run before the user agrees. A message that asks for a run is answered with **Ready to run**, and the tests start with a click on Run or a "yes".
+- New and changed tests are approved by themselves. Unticking a test leaves it out of this run only; `/run`, schedules and GitHub Actions use every test that is not rejected or deleted.
+- The AI writes tests as Playwright scripts. They are read line by line against a fixed list of commands, never executed as code.
 - A message, a schedule or a GitHub Action never runs a test that changes data. That takes the tick and the confirmation in the plan, and it never happens on a production project.
 - Suggested code changes are shown, never applied.
 - A test whose checks were true before it did anything is not reported as a clean pass.
@@ -72,5 +75,6 @@ GitHub's own machines can only start tests when they can reach this app. On a lo
 - The first 20,000 characters of a document are used.
 - Schedules run only while the worker runs. Times missed meanwhile are not made up one by one.
 - The live login needs a single API process, because its browser lives there.
+- In results from before the step times were recorded, the places on the timeline are approximate.
 - Tests run one after another.
 - There are no notifications by email or chat and no command line tool yet.

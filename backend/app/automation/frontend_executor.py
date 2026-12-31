@@ -936,6 +936,7 @@ class FrontendExecutor:
         requests_log: list[dict[str, Any]] = []
         responses_log: list[dict[str, Any]] = []
         step_timings: list[dict[str, Any]] = []
+        page_opened: tuple[str, float] | None = None
         navigation_ms = 0
         exec_ctx: dict[str, Any] = {}
         problems: list[StepProblem] = []  # steps that did not work although the test went on
@@ -967,6 +968,8 @@ class FrontendExecutor:
                     on_crash=_on_page_crash,
                     telemetry=telemetry,
                 )
+                # The recording begins with the page, so this is second 0 of the video.
+                page_opened = (utc_now().isoformat(), time.monotonic())
                 healing_log: list[dict[str, Any]] = []
                 downloads_log: list[dict[str, Any]] = []
                 dialogs_log: list[dict[str, Any]] = []
@@ -1151,6 +1154,15 @@ class FrontendExecutor:
                     try:
                         self._run_step(page, idx, step, handler, exec_ctx, retry_log, max_step_retries)
                     except Exception as exc:
+                        # Saved before anything else: this may be the step that ends the test.
+                        step_timings.append(
+                            {
+                                "step": idx,
+                                "action": action,
+                                "at_ms": int((t_step - page_opened[1]) * 1000),
+                                "duration_ms": int((time.monotonic() - t_step) * 1000),
+                            }
+                        )
                         code = ErrorClassifier.classify(exc).code
                         if page_crashed or not can_carry_on(
                             page, code, str(exc), steps_list, idx - 1, len(problems), exec_ctx
@@ -1169,9 +1181,6 @@ class FrontendExecutor:
                         paused_s += _hold(page, pause_ms * 2)  # the red box stays in the video long enough to see
                         if goes_on:
                             _unmark_problem(page)
-                        step_timings.append(
-                            {"step": idx, "action": action, "duration_ms": int((time.monotonic() - t_step) * 1000)}
-                        )
                         for key in ("timeout_ms", "element_timeout_ms", "action_timeout_ms", "assertion_timeout_ms"):
                             exec_ctx[key] = min(exec_ctx[key], SHORT_TIMEOUT_MS)
                         current_step = None
@@ -1182,6 +1191,7 @@ class FrontendExecutor:
                         {
                             "step": idx,
                             "action": action,
+                            "at_ms": int((t_step - page_opened[1]) * 1000),
                             "duration_ms": int((time.monotonic() - t_step) * 1000),
                         }
                     )
@@ -1495,6 +1505,7 @@ class FrontendExecutor:
                     "navigation_ms": navigation_ms,
                     "steps_ms": sum(s["duration_ms"] for s in step_timings),
                     "step_timings": step_timings,
+                    "started_at": page_opened[0] if page_opened else None,
                 }
             redacted_req_payload = (
                 redact_sensitive_data(

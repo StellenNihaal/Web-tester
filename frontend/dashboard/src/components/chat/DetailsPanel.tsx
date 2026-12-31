@@ -48,7 +48,7 @@ export function lockedTab(tab: DetailsTab, overview: ProjectOverview | null): st
 }
 
 /** The tabs that an address can name. */
-export const TAB_NAMES: DetailsTab[] = [...TABS, ...PAGES, ...SETTINGS].map((t) => t.tab);
+export const TAB_NAMES: DetailsTab[] = [...TABS, ...PAGES, TEST, ...SETTINGS].map((t) => t.tab);
 
 /** The conversation and the panel share the page; on a small screen one of them is in view. */
 export type PanelView = 'both' | 'wide' | 'hidden';

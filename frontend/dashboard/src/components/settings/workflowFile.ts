@@ -29,7 +29,7 @@ jobs:
     runs-on: ${isPrivateAddress(origin) ? 'self-hosted' : 'ubuntu-latest'}
     timeout-minutes: 60
     steps:
-      - name: Run the approved tests
+      - name: Run the tests
         shell: bash
         env:
           WEBTESTER_KEY: \${{ secrets.WEBTESTER_KEY }}

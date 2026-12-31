@@ -27,6 +27,9 @@ export interface TestCaseRecord {
     /** Whether a website test starts signed in. */
     session?: 'anonymous' | 'authenticated';
     steps?: Array<Record<string, unknown>>;
+    /** The Playwright script that says the same as the steps. It decides what runs. */
+    script?: string;
+    script_by?: 'ai' | 'ai_corrected' | 'app' | 'user';
     request?: Record<string, unknown>;
     assertions?: Record<string, unknown>;
     /** Why the test is (or is not) marked destructive, in plain words. */

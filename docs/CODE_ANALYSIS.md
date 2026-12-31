@@ -8,7 +8,7 @@ ZIP or folder -> code_source   text files only, secrets masked
               -> code_rules    likely bugs, by fixed rules
               -> AI review     optional; each problem must quote code that exists
               -> code_analyses row + codebase endpoints + masked code in storage/code/
-              -> backend_test_generation -> approval or auto-run -> run -> bug_reports with suggested_fix
+              -> backend_test_generation -> click or auto-run -> run -> bug_reports with suggested_fix
 ```
 
 ## Using it

@@ -47,7 +47,7 @@ export function RunBehavior({ project, onProject }: { project: Project; onProjec
         </SettingsRow>
         <SettingsRow
           title="Run important new tests by themselves"
-          text={`Right after they are written, up to 20 at once. Switching this on is your approval of critical and important tests${isLive ? '.' : ', also of those that change data.'} The others still wait for you.`}
+          text={`Right after they are written, up to 20 at once. Switching this on starts critical and important tests${isLive ? '.' : ', also those that change data.'} The others run when you start them.`}
         >
           <Switch label="Run important new tests by themselves" checked={values.auto_run_new_tests} onChange={(on) => set({ auto_run_new_tests: on })} />
         </SettingsRow>
@@ -60,7 +60,7 @@ export function RunBehavior({ project, onProject }: { project: Project; onProjec
 
       <SettingsCard
         title="Schedules"
-        text="The approved tests, again and again at fixed times."
+        text="The tests, again and again at fixed times."
         action={
           <Link to={`/schedules?project=${project.id}`} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100">
             {schedules?.length ? 'Change Schedules' : 'Add a Schedule'}
@@ -86,7 +86,7 @@ export function RunBehavior({ project, onProject }: { project: Project; onProjec
 
       <SettingsCard title="Always so" text="These rules protect your website and cannot be switched off.">
         <ul className="list-disc space-y-1.5 pl-5 text-sm text-slate-800 marker:text-slate-400">
-          <li>Only approved tests run.</li>
+          <li>New and changed tests are approved by themselves. Rejected tests never run.</li>
           <li>{isLive ? 'This is the live site: tests that change data never run.' : 'Tests that change data run only after you confirm them.'}</li>
           <li>Schedules and the GitHub Action leave out tests that change data.</li>
           <li>The agent never changes what a test expects just to make it pass.</li>

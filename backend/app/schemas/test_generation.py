@@ -2,7 +2,7 @@ import re
 from datetime import datetime
 from typing import Annotated, Any, Literal, Optional
 
-from pydantic import BaseModel, BeforeValidator, Field
+from pydantic import BaseModel, BeforeValidator, Field, ValidationInfo, field_validator
 
 
 def _category_key(value: Any) -> Any:
@@ -102,7 +102,9 @@ class FrontendGeneratedCase(BaseModel):
     severity: SeverityLevel
     target_route: str = Field(..., min_length=1, max_length=512)
     preconditions: list[str] = Field(default_factory=list)
+    # Read from `script` when the AI wrote one, see playwright_script.
     steps: list[FrontendActionStep] = Field(..., min_length=1)
+    script: Optional[str] = Field(default=None, max_length=20_000)
     expected_result: str = Field(..., min_length=3)
     is_destructive: bool = False
     # Whether the browser starts signed in. None: decided from the page the test is about.
@@ -194,6 +196,17 @@ class TestCaseResponse(BaseModel):
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+    @field_validator("structured_definition")
+    @classmethod
+    def _with_script(cls, value: dict[str, Any], info: ValidationInfo) -> dict[str, Any]:
+        """Tests from before scripts existed show one that says the same as their steps."""
+        if value.get("script") or not value.get("steps") or value.get("request") or value.get("functional_scenario"):
+            return value
+        from app.automation.playwright_script import write_script
+
+        script = write_script(str(info.data.get("title") or ""), value["steps"])
+        return {**value, "script": script, "script_by": "app"} if script else value
 
 
 class TestBatchResponse(BaseModel):

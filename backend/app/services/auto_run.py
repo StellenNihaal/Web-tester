@@ -112,4 +112,4 @@ def start_auto_run(db: Session, project: Project, cases: list[TestCase], *, user
     publish(db, task, job.id, run.id, ids, confirmed, settings.ALLOW_LOCAL_TARGETS, job=job, run=run)
     changes_data = sum(1 for tc in chosen if tc.is_destructive)
     logger.info("Auto-run job %s started %s of %s new %s tests", job.id, len(ids), len(cases), module_type)
-    return {"job_id": job.id, "run_id": run.id, "test_count": len(ids), "waiting_for_click": len(cases) - len(ids), "changes_data": changes_data}
+    return {"job_id": job.id, "run_id": run.id, "test_case_ids": ids, "test_count": len(ids), "waiting_for_click": len(cases) - len(ids), "changes_data": changes_data}

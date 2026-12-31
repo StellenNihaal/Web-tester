@@ -12,12 +12,13 @@ flowchart LR
     Parse --> Scan["Code-Injection Scan (No eval/exec/script)"]
     Scan --> Pydantic["Pydantic Schema Validation (ALLOWED_FRONTEND_ACTIONS)"]
     Pydantic --> Ground["Grounding Check (Target route/endpoint must exist)"]
-    Ground --> Save["Save TestCase (approval_status='pending', version=1)"]
+    Ground --> Save["Save TestCase (approval_status='approved', version=1)"]
 ```
 
 ---
 
-## 2. Human Approval Gate (`test_review.py` & `execution_policy.py`)
-- All AI-generated test cases start with `approval_status="pending"`.
-- Editing a test case via `TestReviewService` increments `version` and resets approval status to `pending`.
+## 2. Approval and execution gate (`test_review.py` & `execution_policy.py`)
+- All AI-generated test cases are saved with `approval_status="approved"` and an empty `approved_by`, once they passed validation. Nothing runs before it is started.
+- Frontend tests are written as Playwright scripts, which are read and never executed as code (`automation/playwright_script.py`).
+- Editing a test case via `TestReviewService` increments `version`, checks the new definition and approves it.
 - `enforce_test_execution_policy` refuses to execute unapproved, rejected, or non-owner test cases, or destructive tests against `production` without `confirm_destructive=true`.

@@ -383,7 +383,7 @@ def test_bridge_maps_reordered_raw_scenarios_by_id(db, env):
         row = db.get(TestCase, result.plan_case_map[f"api_testing:{case_id}"])
         assert row.structured_definition["functional_case_id"] == case_id
         assert row.structured_definition["request"]["path"] == path
-        assert row.approval_status == "pending"
+        assert row.approval_status == "approved"
     for entry in persisted.capability_items[0].raw_scenarios:
         assert entry["test_case_db_id"] == result.plan_case_map[f"api_testing:{entry['test_case_id']}"]
         assert (entry["capability_id"], entry["plan_id"]) == ("api_testing", PLAN_ID)
@@ -575,7 +575,7 @@ def test_review_edit_cannot_change_plan_assignment(db, env):
     assert edited.structured_definition["request"]["path"] == "/edited"
     assert edited.structured_definition["capability_id"] == "api_testing"
     assert edited.structured_definition["plan_id"] == PLAN_ID
-    assert edited.approval_status == "invalidated"
+    assert edited.approval_status == "approved"
 
 
 # --- Blocking, delegation and duplicate execution --------------------------------------------

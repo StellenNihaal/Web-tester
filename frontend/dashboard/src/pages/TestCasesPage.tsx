@@ -124,7 +124,7 @@ export function TestCasesPage({ module, project }: TestCasesPageProps) {
   const [savingAutoRun, setSavingAutoRun] = useState(false);
   useEffect(() => setAutoRun(Boolean(project.auto_run_new_tests)), [project.id, project.auto_run_new_tests]);
 
-  /** Switching it on is the approval of the new tests that will run by themselves. */
+  /** Important new tests then run by themselves. */
   const changeAutoRun = async (on: boolean) => {
     setSavingAutoRun(true);
     try {
@@ -350,7 +350,7 @@ export function TestCasesPage({ module, project }: TestCasesPageProps) {
     setError(null);
     setExecuting(true);
     try {
-      // The click is the approval, for exactly these tests. The server refuses to run any other.
+      // Only tests from before tests were approved by themselves still need it.
       const unapproved = tests.filter((tc) => tc.approval_status !== 'approved').map((tc) => tc.id);
       if (unapproved.length > 0) await batchApproveTestCases(projectId, unapproved, confirmed);
       const payload = {

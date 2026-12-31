@@ -63,6 +63,7 @@ export function ProjectHome({ projectId }: { projectId: number }) {
   const [params] = useSearchParams();
   const asked = params.get('tab') as DetailsTab | null;
   const askedRun = Number(params.get('run')) || null;
+  const askedTest = Number(params.get('test')) || null;
   const { key: visit } = useLocation();
   const [project, setProject] = useState<Project | null>(null);
   const [missing, setMissing] = useState<string | null>(null);
@@ -80,10 +81,11 @@ export function ProjectHome({ projectId }: { projectId: number }) {
 
   useEffect(() => {
     if (!asked || !TAB_NAMES.includes(asked)) return;
-    go(asked, asked === 'runs' ? askedRun : null);
+    if (asked === 'test' && !(askedRun && askedTest)) return;
+    go(asked, asked === 'runs' || asked === 'test' ? askedRun : null, asked === 'test' ? askedTest : null);
     setPanelInView(true);
     // `visit` changes when the same link is followed again.
-  }, [asked, askedRun, visit, go]);
+  }, [asked, askedRun, askedTest, visit, go]);
 
   useEffect(() => {
     let left = false;
@@ -115,6 +117,8 @@ export function ProjectHome({ projectId }: { projectId: number }) {
   const begin = (message: string) => {
     if (message.trim()) void act((id) => sendMessage(id, message.trim()));
   };
+  const startTests = (ids: number[], confirm: boolean) => void act((id) => applyPlan(id, { test_case_ids: ids, run: true, confirm_destructive: confirm }));
+  const changeTest = (changed: TestCaseRecord) => setTests((all) => all.map((t) => (t.id === changed.id ? changed : t)));
   const write = (words: string) => {
     setText((typed) => (typed.startsWith(words) ? typed : words + typed));
     setPanelInView(false);
@@ -231,11 +235,11 @@ export function ProjectHome({ projectId }: { projectId: number }) {
                       picture={<Paper><span className="block">▸ app/</span><span className="block">▸ components/</span><Line width="w-1/2" /></Paper>}
                     />
                   )}
-                  {overview.approved_tests > 0 && (
+                  {overview.tests > 0 && (
                     <StartCard
                       narrow
-                      title="Run the approved tests"
-                      hint={`${plural(overview.approved_tests, 'test')}, none that changes data`}
+                      title="Run the tests"
+                      hint={`${plural(overview.tests, 'test')}, none that changes data`}
                       action="/run"
                       onClick={() => begin('/run')}
                       picture={<Paper><span className="block text-emerald-700">✓ Passed</span><Line width="w-3/4" /><Line width="w-1/2" /></Paper>}
@@ -263,7 +267,7 @@ export function ProjectHome({ projectId }: { projectId: number }) {
         tab={tab}
         testTitle={openTest && plainTitle(openTest.title)}
         onTab={go}
-        bar={<PanelBar panel={panel} projectId={projectId} project={project} overview={overview} />}
+        bar={<PanelBar panel={panel} test={tests.find((t) => t.id === panel.testId)} projectId={projectId} project={project} overview={overview} />}
         tabs={overview?.last_results ? undefined : ['setup', 'exploration', 'plan']}
         projectId={projectId}
         overview={overview}
@@ -289,7 +293,7 @@ export function ProjectHome({ projectId }: { projectId: number }) {
           />
         )}
         {tab === 'run' && overview && (
-          <RunPanel session={null} project={project} tests={tests} lastRunIds={overview.last_results?.run_ids} onOpenTest={(runId, testId) => go('test', runId, testId)} onShowTests={() => go('tests')} />
+          <RunPanel session={null} project={project} overview={overview} tests={tests} busy={busy} onRun={startTests} onAsk={begin} onTest={changeTest} onSettings={() => go('behavior')} lastRunIds={overview.last_results?.run_ids} onOpenTest={(runId, testId) => go('test', runId, testId)} onShowTests={() => go('tests')} />
         )}
         <ExtraTab
           panel={panel}
@@ -299,7 +303,8 @@ export function ProjectHome({ projectId }: { projectId: number }) {
           overview={overview}
           tests={tests}
           busy={busy}
-          onRun={(ids, confirm) => void act((id) => applyPlan(id, { test_case_ids: ids, run: true, confirm_destructive: confirm }))}
+          onRun={startTests}
+          onTest={changeTest}
           onAsk={begin}
           onWrite={write}
           onAttachCode={() => setCodeOpen(true)}

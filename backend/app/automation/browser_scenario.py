@@ -17,6 +17,7 @@ from urllib.parse import urljoin, urlsplit
 
 from pydantic import ValidationError
 
+from app.automation.playwright_script import ScriptError, read_script
 from app.schemas.test_generation import FrontendActionStep
 
 
@@ -289,9 +290,15 @@ def compile_browser_scenario(
 ) -> BrowserScenario:
     """Turn TestCase.structured_definition into the exact steps and assertions to execute.
 
-    `steps` is authoritative, because that is what reviewers edit and approve. Expected results, and
+    A test with a `script` runs what the script says. It is read line by line, never executed as code.
+    Otherwise `steps` is authoritative, because that is what people edit. Expected results, and
     assertions missing from rows saved in the older format, come from the stored functional scenario.
     """
+    if definition.get("script"):
+        try:
+            definition = {**definition, "steps": read_script(str(definition["script"]))}
+        except ScriptError as exc:
+            raise BrowserScenarioError(f"The script of this test cannot be used. {exc}") from exc
     definition = _with_unique_values(definition, f"{time.time_ns() // 1_000_000 % 10**9:09d}")
     stored = definition.get("functional_scenario")
     functional = isinstance(stored, dict)

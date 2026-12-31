@@ -285,7 +285,7 @@ describe('The page of a project', () => {
     const names = () => within(details()).getAllByRole('link').map((l) => l.textContent).filter(Boolean);
     const coupon = await within(details()).findByRole('row', { name: /CHECKOUT-011.*Failed.*Coupon works.*The page did not show what was expected/ });
     expect(within(coupon).getByRole('link').getAttribute('href')).toBe('/frontend-testing/test-cases/11?project=1');
-    expect(within(details()).getByRole('row', { name: /SEARCH-013 Planned Search works/ })).toBeTruthy();
+    expect(within(details()).getByRole('row', { name: /SEARCH-013 Generated Search works/ })).toBeTruthy();
     expect(names()).toEqual(['Address is asked', 'Coupon works', 'Search works']);
     fireEvent.click(screen.getByRole('button', { name: 'Test Name' }));
     expect(names()).toEqual(['Coupon works', 'Address is asked', 'Search works']);
@@ -294,11 +294,11 @@ describe('The page of a project', () => {
     expect(names()).toEqual(['Coupon works']);
     fireEvent.change(screen.getByLabelText('Search Tests'), { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
-    fireEvent.change(screen.getByLabelText('Approval'), { target: { value: 'no' } });
-    expect(names()).toEqual(['Search works']);
+    fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'backend' } });
+    expect(names()).toEqual([]);
     fireEvent.click(screen.getByRole('button', { name: 'Clear Filters' }));
     const chips = screen.getByRole('group', { name: 'Latest status' });
-    expect(within(chips).getAllByRole('button').map((b) => b.textContent)).toEqual(['All 3', 'Planned 1', 'Generated 1', 'Running 0', 'Passed 0', 'Failed 1', 'Blocked 0']);
+    expect(within(chips).getAllByRole('button').map((b) => b.textContent)).toEqual(['All 3', 'Generated 2', 'Running 0', 'Passed 0', 'Failed 1', 'Blocked 0']);
     fireEvent.click(within(chips).getByRole('button', { name: 'Failed 1' }));
     expect(names()).toEqual(['Coupon works']);
     expect(within(details()).getByRole('button', { name: 'Run All 1' })).toBeTruthy();
@@ -307,7 +307,7 @@ describe('The page of a project', () => {
     expect(names()).toHaveLength(0);
   });
 
-  it('runs approved tests at once, but asks before it approves tests or changes data', async () => {
+  it('runs tests at once, but asks before it changes data', async () => {
     tests = [testCase(11, 'Coupon works', 'checkout'), testCase(12, 'Place an order', 'checkout', { is_destructive: true, approval_status: 'pending' })];
     refuse = '/plan';
     open();
@@ -321,9 +321,9 @@ describe('The page of a project', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: 'Tick all tests shown' }));
     fireEvent.click(await within(details()).findByRole('button', { name: 'Run 2' }));
     const dialog = screen.getByRole('dialog', { name: 'These tests change data' });
-    expect(dialog.textContent).toContain('1 of the 2 tests is not approved yet');
+    expect(dialog.textContent).toContain('1 of the 2 tests can create, change or delete data');
     expect(sent).toHaveLength(3);
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Approve and Run' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Run' }));
     await waitFor(() => expect(address).toBe('/chat/9'));
     expect(sent[4].body).toEqual({ test_case_ids: [11, 12], run: true, confirm_destructive: true });
   });
@@ -404,11 +404,11 @@ describe('The page of a project', () => {
     expect(sent).toHaveLength(0);
   });
 
-  it('opens a past run and runs only its approved tests again, after a question about data', async () => {
+  it('opens a past run and runs its tests again without rejected ones, after a question about data', async () => {
     tests = [
       testCase(11, 'Coupon works', 'checkout'),
       testCase(12, 'Place an order', 'checkout', { is_destructive: true }),
-      testCase(13, 'Search works', 'search', { approval_status: 'invalidated' }),
+      testCase(13, 'Search works', 'search', { approval_status: 'rejected' }),
     ];
     open();
     await openTab('Test Runs');
@@ -418,7 +418,7 @@ describe('The page of a project', () => {
     fireEvent.click(within(newest).getByRole('button', { name: 'Re-Run' }));
     fireEvent.click(screen.getByRole('button', { name: 'Re-Run All' }));
     const dialog = await screen.findByRole('dialog', { name: 'These tests change data' });
-    expect(screen.getByText('1 test left out')).toBeTruthy(); // no longer approved
+    expect(screen.getByText('1 test left out')).toBeTruthy(); // rejected
     expect(sent).toHaveLength(0);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Run' }));
     await waitFor(() => expect(address).toBe('/chat/9'));
@@ -663,9 +663,9 @@ describe('nextSteps', () => {
   const titles = (o: Partial<ProjectOverview>) => nextSteps({ ...nothing, ...o }).map((s) => s.label);
   it('puts the most urgent first and names at most three', () => {
     expect(titles({})).toEqual(['Plan the Tests', 'Add Sources']);
-    expect(titles({ tests: 5, approved_tests: 2 })).toEqual(['Review', 'Run Them', 'Add Sources']);
+    expect(titles({ tests: 5, approved_tests: 2 })).toEqual(['Run Them', 'Add Sources']);
     expect(titles({ tests: 5, approved_tests: 2, runs: 1, last_results: { run_ids: [1], passed: 0, failed: 0, blocked: 2, finished_at: null } })).toEqual([
-      'Look at the Failures', 'Review', 'Add Sources',
+      'Look at the Failures', 'Add Sources', 'Set a Schedule',
     ]);
   });
 });

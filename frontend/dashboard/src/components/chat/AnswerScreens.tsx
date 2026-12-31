@@ -28,7 +28,7 @@ const SCREENS: Record<ScreenId, { label: string; hint: string; icon: ReactNode; 
   attach_document: { label: 'Attach requirements', hint: 'A txt, md or docx file.', icon: <FileText className={icon} /> },
   schedule: { label: 'Schedule the tests', hint: 'Every hour, day, week or month.', icon: <CalendarClock className={icon} /> },
   share: { label: 'Share the project', hint: 'Give a colleague access.', icon: <UserPlus className={icon} /> },
-  plan: { label: 'Test plan', hint: 'Read, tick and approve tests.', icon: <ListChecks className={icon} />, tab: 'plan' },
+  plan: { label: 'Test plan', hint: 'Read, tick and run tests.', icon: <ListChecks className={icon} />, tab: 'plan' },
   run: { label: 'Newest run', hint: 'Results, step by step.', icon: <Play className={icon} />, tab: 'run' },
   exploration: { label: 'Exploration', hint: 'The pages I found and what they do.', icon: <Compass className={icon} />, tab: 'exploration' },
   tests: { label: 'Test Cases', hint: 'Every test with its latest result.', icon: <SquareMenu className={icon} />, tab: 'tests' },
@@ -110,7 +110,7 @@ export function AnswerScreens({ ids, isLast, busy, actions }: { ids: ScreenId[];
           onClose={close}
           onSaved={() => {
             close();
-            showToast({ title: 'Schedule created', message: 'The approved tests now run by themselves.', variant: 'success' });
+            showToast({ title: 'Schedule created', message: 'The tests now run by themselves.', variant: 'success' });
           }}
         />
       )}

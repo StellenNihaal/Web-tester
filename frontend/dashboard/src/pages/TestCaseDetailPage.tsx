@@ -115,9 +115,7 @@ export function TestCaseDetailPage() {
       showToast({
         title: `Saved v${updated.version}`,
         message:
-          updated.approval_status === 'invalidated'
-            ? 'The new version runs the next time you click Execute.'
-            : 'Test case updated.',
+          'The new version runs the next time you click Execute.',
         variant: 'success',
       });
     } catch (err) {
@@ -384,7 +382,7 @@ export function TestCaseDetailPage() {
                   <dt className="text-xs text-slate-500">Last approval</dt>
                   <dd className="mt-1 text-slate-700">
                     {testCase.approved_at
-                      ? `Approved by User #${testCase.approved_by ?? '—'} on ${formatDateTime(testCase.approved_at)}`
+                      ? `Approved ${testCase.approved_by ? `by User #${testCase.approved_by}` : 'automatically'} on ${formatDateTime(testCase.approved_at)}`
                       : testCase.rejection_reason
                         ? `Rejected: ${testCase.rejection_reason}`
                         : 'Not executed yet'}

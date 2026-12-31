@@ -130,7 +130,7 @@ Stores API endpoints from OpenAPI, browser network capture, Postman, or manual i
 - **Indexes**: `(project_id, method, path(255))`
 
 ### 3.6 `test_cases`
-Stores AI-generated and user-edited test cases with strict approval tracking.
+Stores AI-generated and user-edited test cases. New ones are saved as `approved` with an empty `approved_by`; `structured_definition` of a frontend test also holds `script` and `script_by` (API_DESIGN.md 3.2).
 - `crawl_batch_id` (FK → `crawl_batches.id`, ON DELETE SET NULL, NULL): the crawl a frontend test was generated from
 - `generation_job_id` (FK → `background_jobs.id`, ON DELETE SET NULL, NULL): the generation job (test batch) that wrote the test
 - `id` (`BIGINT UNSIGNED`, PK, AI)
@@ -154,7 +154,7 @@ Stores AI-generated and user-edited test cases with strict approval tracking.
 - `updated_at` (`DATETIME(6)`, NOT NULL)
 - **Indexes**: `(project_id, module_type, approval_status)`
 
-> **Approval Invalidation Rule**: Any `PATCH` to `structured_definition`, `expected_result`, `target_identifier`, or `is_destructive` when `approval_status == 'approved'` increments `version`, sets `approval_status = 'invalidated'`, and clears `approved_by` / `approved_at`.
+> **Approval of changes**: a `PATCH` that changes a test increments `version`, checks the new definition and saves it as `approved` with the user and time. `pending` and `invalidated` remain only in rows from before tests were approved by themselves; starting such a test approves it.
 
 ### 3.7 `test_runs`
 Tracks execution jobs dispatched to Celery workers.

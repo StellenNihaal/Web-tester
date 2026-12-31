@@ -4,6 +4,7 @@ from typing import Any, Optional
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.database.base import utc_now
 from app.models.project import Project
 from app.models.test_case import TestCase
 from app.models.user import User
@@ -302,9 +303,9 @@ class FunctionalTestCasePersistenceBridge:
                         is_destructive=fc_redacted.is_destructive or _sends_delete(fc_redacted, sdef),
                         structured_definition=sdef,
                         expected_result=str(redact_sensitive_data(expected_summary)),
-                        approval_status="pending",
+                        approval_status="approved",  # by itself, like every new test
                         approved_by=None,
-                        approved_at=None,
+                        approved_at=utc_now(),
                         created_by_ai=True,
                     )
                     self.db.add(new_tc)
@@ -315,7 +316,7 @@ class FunctionalTestCasePersistenceBridge:
                     created_ids.append(new_tc.id)
                     plan_case_map[f"{cid}:{fc.test_case_id}"] = new_tc.id
                     raw_entry["test_case_db_id"] = new_tc.id
-                    raw_entry["approval_status"] = "pending"
+                    raw_entry["approval_status"] = new_tc.approval_status
 
                 updated_items.append(item.model_copy(update={"raw_scenarios": raw_list}))
 

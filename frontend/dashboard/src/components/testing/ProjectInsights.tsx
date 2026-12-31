@@ -64,18 +64,13 @@ interface NextStep {
 export function nextSteps(overview: ProjectOverview): NextStep[] {
   const home = `/?project=${overview.project_id}`;
   const wrong = overview.last_results ? overview.last_results.failed + overview.last_results.blocked : 0;
-  const waiting = overview.tests - overview.approved_tests;
   const steps: (NextStep | false)[] = [
     wrong > 0 && {
       title: `${wrong} test${wrong === 1 ? '' : 's'} did not pass in the newest run`,
       hint: 'Find out whether the website or the test is wrong.', label: 'Look at the Failures', command: '/failures', to: home,
     },
     overview.tests === 0 && { title: 'There are no tests yet', hint: 'The agent reads the app and writes them. You choose.', label: 'Plan the Tests', command: '/plan', to: home },
-    waiting > 0 && {
-      title: `${waiting} test${waiting === 1 ? ' is' : 's are'} not approved`,
-      hint: 'They never run before you approve them.', label: 'Review', to: testingPath('frontend', 'test-cases', { projectId: overview.project_id }),
-    },
-    overview.approved_tests > 0 && overview.runs === 0 && { title: 'The approved tests have never run', hint: 'Tests that change data are left out.', label: 'Run Them', command: '/run', to: home },
+    overview.tests > 0 && overview.runs === 0 && { title: 'The tests have never run', hint: 'Tests that change data are left out.', label: 'Run Them', command: '/run', to: home },
     !overview.documents.some((d) => d.kind === 'requirement') && {
       title: 'I do not know your requirements', hint: 'With them, tests check what the product should do, not only what it does.', label: 'Add Sources', to: `/sources?project=${overview.project_id}`,
     },
@@ -335,7 +330,7 @@ function UseCases({ project, tests, latest, onTests }: { project: Project; tests
                   <p className="mt-0.5 text-xs text-slate-500">{r.text}</p>
                 </td>
                 <td className="px-4">
-                  {r.kind === 'gap' ? <span className="text-xs text-slate-500">No test</span> : <StateBar className="w-28" states={r.tests.map((t) => stateOf(t, latest.get(t.id), false))} />}
+                  {r.kind === 'gap' ? <span className="text-xs text-slate-500">No test</span> : <StateBar className="w-28" states={r.tests.map((t) => stateOf(latest.get(t.id), false))} />}
                 </td>
               </tr>
             ))}
@@ -352,7 +347,7 @@ function UseCases({ project, tests, latest, onTests }: { project: Project; tests
 const GUIDE = [
   { icon: BookOpen, title: 'Analyze sources', text: 'We read what you connected (site, code, docs) and build an understanding of your product.' },
   { icon: Network, title: 'Map your use cases', text: 'We read your sources and lay out the features and flows worth testing.' },
-  { icon: Play, title: 'Generate & Run', text: 'The agent writes the tests in plain words. You approve them, and a real browser runs them.' },
+  { icon: Play, title: 'Generate & Run', text: 'The agent writes the tests in plain words. You start them, and a real browser runs them.' },
   { icon: FileText, title: 'Review & re-run', text: 'Results, failures, and what to fix next show up right here.' },
 ];
 
@@ -364,9 +359,7 @@ function FirstSteps({ overview, busy, onAsk }: { overview: ProjectOverview; busy
   const next =
     overview.tests === 0
       ? { label: 'Plan Tests', go: ask('/plan') }
-      : overview.approved_tests === 0
-        ? { label: 'Review Tests', go: () => navigate(`${home}&tab=tests`) }
-        : { label: 'Run Tests', go: ask('/run') };
+      : { label: 'Run Tests', go: ask('/run') };
   return (
     <div className="mx-auto max-w-md py-10">
       <MapDrawing />

@@ -50,7 +50,7 @@ class ChatMessage(Base):
 
 
 class TestSchedule(Base, TimestampMixin):
-    """Runs the approved tests of a project again and again. Never a test that was not approved."""
+    """Runs the approved tests of a project again and again. New tests are approved by themselves."""
 
     __tablename__ = "test_schedules"
 

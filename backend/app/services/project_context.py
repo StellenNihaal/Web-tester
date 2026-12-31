@@ -74,7 +74,7 @@ def context_for_tests(db: Session, project_id: int, *, upload_files: bool) -> st
     files = [f"{f.name} ({notes[f.name]})" if notes.get(f.name) else f.name for f in list_test_files(project_id)] if upload_files else []
     if files:
         parts.append(
-            "TEST_FILES that a test may upload. For a file field use an upload_file step with file_path set to exactly one of these "
+            "TEST_FILES that a test may upload. For a file field use the upload_file command with exactly one of these "
             "names, never to a path or another name. Text in brackets behind a name says what the file is and is not part of the "
             f"name: {', '.join(files)}"
         )

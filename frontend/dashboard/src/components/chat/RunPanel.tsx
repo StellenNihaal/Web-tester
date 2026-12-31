@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Check, Clock, Loader2, Minus, X } from 'lucide-react';
 import type { ChatSession } from '../../api/chatApi';
 import { getRunById, getRunResults, type TestResultRecord, type TestRunRecord } from '../../api/executions';
+import type { ProjectOverview } from '../../api/projectHomeApi';
 import type { Project } from '../../api/projects';
 import type { TestCaseRecord } from '../../api/testGeneration';
 import { shortDateTime } from '../dateTime';
@@ -10,10 +11,11 @@ import { describeStep } from '../testing/describeTest';
 import { groupByCategory, plainTitle, useCaseOf as categoryOf } from '../testing/grouping';
 import { runningRuns } from '../testing/RunningNow';
 import { testingPath } from '../testing/testingPaths';
-import { Button, LoadingState, Notice } from '../ui';
+import { Button, ChoiceTabs, LoadingState, Notice } from '../ui';
 import { useLiveStep } from './LiveParts';
 import { pagesOf, pathOf } from './pageFlow';
 import { PageMap } from './PageMap';
+import { TestView, type TestViewProps } from './TestView';
 import { useElapsed } from './useElapsed';
 
 interface RunRow {
@@ -76,9 +78,10 @@ function TestLine({ row, pages, onOpen, onTrace }: { row: RunRow; pages: string[
   );
 }
 
-export interface RunPanelProps {
+export interface RunPanelProps extends Pick<TestViewProps, 'busy' | 'onRun' | 'onAsk' | 'onTest' | 'onSettings'> {
   session: ChatSession | null;
   project: Project | null;
+  overview: ProjectOverview | null;
   tests: TestCaseRecord[];
   /** Outside a conversation: the newest runs of the project. */
   lastRunIds?: number[];
@@ -87,11 +90,13 @@ export interface RunPanelProps {
 }
 
 /** One run: how far it is, the pages it goes through, and every test. */
-export function RunPanel({ session, project, tests, lastRunIds = [], onOpenTest, onShowTests }: RunPanelProps) {
+export function RunPanel({ session, project, overview, tests, lastRunIds = [], onOpenTest, onShowTests, ...forTest }: RunPanelProps) {
   const [runs, setRuns] = useState<TestRunRecord[]>([]);
   const [results, setResults] = useState<TestResultRecord[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [chosen, setChosen] = useState<string | null>(null);
+  const [view, setView] = useState<'tests' | 'map' | null>(null);
   const [traced, setTraced] = useState<string | null>(null);
   const runKey = (session?.run_ids ?? lastRunIds).join(',');
   const jobs = session?.jobs ?? [];
@@ -154,6 +159,11 @@ export function RunPanel({ session, project, tests, lastRunIds = [], onOpenTest,
     return test ? categoryOf(test) : 'Deleted tests';
   });
 
+  const hasMap = paths.length > 0 || Boolean(live);
+  // While the tests run, the way through the pages; afterwards what came out of each test.
+  const shown = view ?? (running && hasMap ? 'map' : 'tests');
+  const open = rows.find((r) => r.key === chosen) ?? nowRow ?? rows[0];
+
   return (
     <div className="@container space-y-4">
       {error && <Notice tone="error">{error}</Notice>}
@@ -171,6 +181,17 @@ export function RunPanel({ session, project, tests, lastRunIds = [], onOpenTest,
               {runs.length > 1 ? (r.module_type === 'backend' ? 'API report' : 'Website report') : 'Full report'}
             </Link>
           ))}
+          {hasMap && project && (
+            <ChoiceTabs<'tests' | 'map'>
+              label="View of the run"
+              value={shown}
+              onChange={setView}
+              options={[
+                { value: 'tests', label: 'Tests' },
+                { value: 'map', label: 'Page map' },
+              ]}
+            />
+          )}
           {onShowTests && (
             <Button size="sm" variant="secondary" onClick={onShowTests}>
               View Test Cases
@@ -195,6 +216,33 @@ export function RunPanel({ session, project, tests, lastRunIds = [], onOpenTest,
         </p>
       </div>
 
+      {shown === 'tests' && project && open && (
+        <>
+          {rows.length > 1 && (
+            <div role="group" aria-label="Tests of this run" className="flex gap-1.5 overflow-x-auto pb-1">
+              {rows.map((row) => {
+                const { label, color, icon: Icon } = MARK[row.state] ?? MARK.waiting;
+                return (
+                  <button
+                    key={row.key}
+                    type="button"
+                    aria-pressed={row === open}
+                    title={`${label}: ${row.title}`}
+                    onClick={() => setChosen(row.key)}
+                    className={`flex max-w-64 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs ${row === open ? 'border-slate-400 bg-white font-medium text-slate-900' : 'border-slate-200 text-slate-600 hover:bg-slate-100'}`}
+                  >
+                    <Icon className={`h-3.5 w-3.5 shrink-0 ${color} ${row.state === 'running' ? 'animate-spin' : ''}`} role="img" aria-label={label} />
+                    <span className="truncate">{row.title}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          <TestView key={`${open.runId}-${open.testCaseId}`} project={project} overview={overview} session={session} tests={tests} runId={open.runId} testCaseId={open.testCaseId} {...forTest} />
+        </>
+      )}
+
+      {shown === 'map' && (
       <div className={`grid gap-4 ${paths.length > 0 || live ? '@3xl:grid-cols-[minmax(0,1fr)_18rem]' : ''}`}>
         {(paths.length > 0 || live) && (
           <div className="min-w-0 space-y-2">
@@ -244,6 +292,7 @@ export function RunPanel({ session, project, tests, lastRunIds = [], onOpenTest,
           {paths.length > 0 && <p className="border-t border-slate-100 px-2 pt-2 text-xs text-slate-500">Point at a test to see its way. Click to open it.</p>}
         </section>
       </div>
+      )}
     </div>
   );
 }

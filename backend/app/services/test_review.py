@@ -3,6 +3,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.automation.api_scenario import ApiScenarioError, compile_api_scenario
+from app.automation.playwright_script import ScriptError, plain_steps, read_script, write_script
 from app.database.base import utc_now
 from app.models.reporting import AuditLog
 from app.models.test_case import TestCase
@@ -44,6 +45,23 @@ def _validate_structured_definition(module_type: str, definition: dict[str, Any]
             raise TestValidationError("Backend test case must include 'request' and 'assertions'.")
         BackendRequestSpec.model_validate(req)
         BackendAssertion.model_validate(assertions)
+
+
+def _with_matching_script(title: str, old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
+    """Script and steps always say the same: whichever was changed decides, and the other follows."""
+    if not new.get("steps") or new.get("functional_scenario"):
+        return {k: v for k, v in new.items() if k not in ("script", "script_by")}
+    shown = old.get("script") or write_script(title, old.get("steps"))
+    if new.get("script") and new["script"] != shown:
+        try:
+            return {**new, "steps": read_script(str(new["script"])), "script_by": "user"}
+        except ScriptError as exc:
+            raise TestValidationError(f"The script cannot be used. {exc}") from exc
+    if old.get("script") and plain_steps(new["steps"]) == plain_steps(old.get("steps")):
+        return {**new, "script": old["script"], "script_by": old.get("script_by", "app")}
+    script = write_script(title, new["steps"])
+    rest = {k: v for k, v in new.items() if k not in ("script", "script_by")}
+    return {**rest, "script": script, "script_by": "app"} if script else rest
 
 
 def _record_audit(
@@ -95,7 +113,6 @@ class TestReviewService:
         return query.order_by(TestCase.id.asc()).all()
 
     def update_test_case(self, test_case: TestCase, payload: TestCaseUpdate) -> TestCase:
-        was_approved = test_case.approval_status == "approved"
         changed = False
 
         if payload.title is not None and payload.title != test_case.title:
@@ -117,8 +134,10 @@ class TestReviewService:
 
         new_def = dict(test_case.structured_definition or {})
         if payload.structured_definition is not None:
-            _validate_structured_definition(test_case.module_type, payload.structured_definition)
             new_def = dict(payload.structured_definition)
+            if test_case.module_type == "frontend":
+                new_def = _with_matching_script(test_case.title, test_case.structured_definition or {}, new_def)
+            _validate_structured_definition(test_case.module_type, new_def)
             # Plan assignment is server-owned: edits can neither change nor forge it.
             stored_def = test_case.structured_definition or {}
             for key in ("capability_id", "plan_id", "functional_case_id", "destructive_reason", "destructive_set_by"):
@@ -154,12 +173,11 @@ class TestReviewService:
         if changed:
             test_case.structured_definition = new_def
             test_case.version += 1
-            if was_approved:
-                test_case.approval_status = "invalidated"
-                test_case.approved_by = None
-                test_case.approved_at = None
-            elif test_case.approval_status in ("rejected", "invalidated"):
-                test_case.approval_status = "pending"
+            # Changed tests are approved by themselves, like new ones. The check above has passed.
+            test_case.approval_status = "approved"
+            test_case.approved_by = self._reviewer_id()
+            test_case.approved_at = utc_now()
+            test_case.rejection_reason = None
 
             _record_audit(
                 self.db,
@@ -167,7 +185,7 @@ class TestReviewService:
                 project_id=test_case.project_id,
                 action="test_case.updated",
                 entity_id=test_case.id,
-                metadata={"version": test_case.version, "invalidated_prior_approval": was_approved},
+                metadata={"version": test_case.version, "approved": "automatically"},
             )
             self.db.commit()
             self.db.refresh(test_case)

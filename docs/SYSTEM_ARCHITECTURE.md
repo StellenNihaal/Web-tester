@@ -29,8 +29,8 @@ flowchart TB
 2. **Discovery**:
    - Frontend Website Crawl: `FrontendTestingPage.tsx` -> `POST /api/v1/projects/{id}/jobs/crawl` -> `jobs_worker.execute_crawl_job_sync` -> `RouteDiscoveryService` -> `DiscoveredPage`.
    - Backend API Discovery: `BackendTestingPage.tsx` -> `api_discovery.py` (OpenAPI, Postman, browser network) -> `DiscoveredEndpoint`.
-3. **AI Test Generation & Human Approval**:
-   - `TestCasesPage.tsx` -> `jobs/generate-frontend` or `jobs/generate-backend` -> `TestGeneratorService` + `test_validator.py` -> `TestCase` (`pending`).
+3. **AI Test Generation & Approval**:
+   - `TestCasesPage.tsx` -> `jobs/generate-frontend` or `jobs/generate-backend` -> `TestGeneratorService` + `test_validator.py` -> `TestCase` (`approved`).
    - Execute in `TestCasesPage.tsx` -> `test_review.py` (`batch-approve` of the ticked tests) -> versioned `approved` / `rejected` state (`enforce_test_execution_policy`).
 4. **Test Execution & Evidence**:
    - `TestCasesPage.tsx` -> `jobs/run-frontend` or `jobs/run-backend` -> `FrontendExecutor` / `ApiExecutor` -> `TestRun`, `TestResult`, `EvidenceArtifact`.

@@ -122,7 +122,7 @@ def test_the_test_writer_sees_code_only_when_the_user_allowed_it(client, project
         ai = FakeAI({"test_cases": [case]})
         with SessionLocal() as db:
             [test] = TestGeneratorService(db, llm_client=ai, rag_enabled=False).generate_backend_tests(db.get(Project, project_id))
-            assert test.approval_status == "pending"  # never runs without approval
+            assert test.approval_status == "approved" and test.approved_at
         assert ("PRICES[order.sku]" in ai.prompts[0]) is allowed
         assert "a8f5f167" not in ai.prompts[0]
 

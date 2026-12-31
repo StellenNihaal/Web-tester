@@ -176,7 +176,7 @@ def save(db, env, site, capability_id: str, *cases: FunctionalTestCase, review: 
     raw = saved.capability_items[0].raw_scenarios
     for entry in raw:
         row = db.get(TestCase, entry["test_case_db_id"])
-        assert row.approval_status == "pending"
+        assert row.approval_status == "approved"
         if review:
             TestReviewService(db).approve_test_case(row)
         else:

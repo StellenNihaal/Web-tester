@@ -467,7 +467,7 @@ def test_crawl_generate_and_run_as_a_signed_in_user(
 
     db.rollback()
     cases = db.query(CaseRow).filter(CaseRow.project_id == project_id).all()
-    assert all(c.approval_status == "pending" for c in cases)
+    assert all(c.approval_status == "approved" for c in cases)
     assert {c.target_identifier for c in cases} == set(pages)
     assert not any("Login page is shown" in c.title for c in cases)
     sessions = {c.target_identifier: c.structured_definition["session"] for c in cases}

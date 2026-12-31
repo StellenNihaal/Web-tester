@@ -596,12 +596,12 @@ def test_chunk11_2_persistence_bridge_login_security_idempotency_and_approval(db
         assert existing_api_tc.id in res1.reused_case_ids
         assert "auto_signup" in res1.skipped_capabilities
 
-        # Verify pending approval, no auto-approval, secret redaction, and round-trip
+        # Verify automatic approval, secret redaction, and round-trip
         for cid in res1.created_case_ids:
             row = db_session.query(TestCase).filter(TestCase.id == cid).first()
-            assert row.approval_status == "pending"
-            assert row.approved_by is None
-            assert row.approved_at is None
+            assert row.approval_status == "approved"
+            assert row.approved_by is None  # no person did it
+            assert row.approved_at is not None
             assert "SuperSecretPass123!" not in str(row.structured_definition)
             assert row.structured_definition["plan_id"] == "plan-persist-001"
             assert row.structured_definition["capability_id"] in {"login_testing", "security_testing"}
@@ -617,7 +617,10 @@ def test_chunk11_2_persistence_bridge_login_security_idempotency_and_approval(db
         with pytest.raises(ExecutionPolicyError):
             bridge.persist_plan_cases(plan, project_id=project.id + 999999, user_id=owner.id)
 
-        # Dispatch blocked while pending approval
+        # Dispatch blocked while a test is rejected
+        for cid in res1.created_case_ids:
+            db_session.query(TestCase).filter(TestCase.id == cid).update({"approval_status": "rejected", "approved_at": None})
+        db_session.commit()
         reg = CapabilityRegistry()
         register_login_testing_capability(reg, db=db_session)
         register_security_testing_capability(reg, db=db_session)

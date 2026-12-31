@@ -24,17 +24,19 @@ export interface ExtraTabProps {
   overview: ProjectOverview | null;
   tests: TestCaseRecord[];
   busy: boolean;
-  /** Approves the tests that are not approved yet and starts them, in this conversation or in a new one. */
+  /** Starts the tests, in this conversation or in a new one. */
   onRun: (ids: number[], confirmDestructive: boolean) => void;
   onAsk: (command: string) => void;
   /** Puts words into the message field, for the user to complete. */
   onWrite: (words: string) => void;
   onAttachCode: () => void;
   onAttachDocument: () => void;
+  /** A test was changed. */
+  onTest: (test: TestCaseRecord) => void;
 }
 
 /** What the + menu, the Settings menu and a click on a test open. */
-export function ExtraTab({ panel, session, project, onProject, overview, tests, busy, onRun, onAsk, onWrite, onAttachCode, onAttachDocument }: ExtraTabProps) {
+export function ExtraTab({ panel, session, project, onProject, overview, tests, busy, onRun, onAsk, onWrite, onAttachCode, onAttachDocument, onTest }: ExtraTabProps) {
   if (!project) return null;
   const plan = () => onAsk('/plan');
   switch (panel.tab) {
@@ -43,12 +45,12 @@ export function ExtraTab({ panel, session, project, onProject, overview, tests, 
     case 'tests':
       return <ProjectTests project={project} overview={overview} tests={tests} busy={busy} onRun={onRun} onPlan={plan} onWritePlan={() => onWrite('/plan ')} />;
     case 'runs':
-      return <ProjectRuns project={project} overview={overview} tests={tests} busy={busy} openId={panel.runId} onOpen={(id) => panel.go('runs', id)} onOpenTest={(runId, testId) => panel.go('test', runId, testId)} onRun={onRun} />;
+      return <ProjectRuns project={project} overview={overview} tests={tests} busy={busy} openId={panel.runId} onOpen={(id) => panel.go('runs', id)} onOpenTest={(runId, testId) => panel.go('test', runId, testId)} onRun={onRun} onAsk={onAsk} onTest={onTest} onSettings={() => panel.go('behavior')} />;
     case 'insights':
       return <ProjectInsights project={project} overview={overview} tests={tests} busy={busy} onAsk={onAsk} onRun={onRun} onTab={panel.go} />;
     case 'test':
       return panel.runId && panel.testId ? (
-        <TestView key={`${panel.runId}-${panel.testId}`} project={project} overview={overview} session={session} tests={tests} runId={panel.runId} testCaseId={panel.testId} busy={busy} onRun={onRun} />
+        <TestView key={`${panel.runId}-${panel.testId}`} project={project} overview={overview} session={session} tests={tests} runId={panel.runId} testCaseId={panel.testId} busy={busy} onRun={onRun} onAsk={onAsk} onTest={onTest} onSettings={() => panel.go('behavior')} />
       ) : null;
     case 'general':
       return <GeneralSettings key={project.id} project={project} overview={overview} onProject={onProject} />;

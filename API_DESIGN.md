@@ -121,7 +121,7 @@ Every crawl creates a batch and keeps the pages of earlier batches. Each page ge
 | `GET` | `/api/v1/projects/{project_id}/test-cases` | List test cases (filter by `module_type`, `approval_status`, `severity`) |
 | `GET` | `/api/v1/projects/{project_id}/test-batches` | List test batches of one module (`?module_type=frontend\|backend`), newest first: `[{id, number, crawl_batch_id, test_case_count, created_at}]`. A batch is the tests of one generation job; its `id` is the test cases' `generation_job_id` |
 | `GET` | `/api/v1/test-cases/{test_case_id}` | Get full structured test case definition |
-| `PATCH` | `/api/v1/test-cases/{test_case_id}` | Edit test case (auto-invalidates prior approval if modified) |
+| `PATCH` | `/api/v1/test-cases/{test_case_id}` | Edit test case. The new version is checked and approved by itself. A changed `structured_definition.script` is read into `steps`; changed `steps` rewrite the script |
 | `POST` | `/api/v1/test-cases/{test_case_id}/approve` | Approve a single validated test case |
 | `POST` | `/api/v1/test-cases/{test_case_id}/reject` | Reject a test case with optional reason |
 | `POST` | `/api/v1/projects/{project_id}/test-cases/batch-approve` | Batch-approve a list of test case IDs |
@@ -132,7 +132,7 @@ Every crawl creates a batch and keeps the pages of earlier batches. Each page ge
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/api/v1/runs/{run_id}` | Get run status, progress counts, and timing |
-| `GET` | `/api/v1/runs/{run_id}/results` | Get per-test results for a run. `test_title` names the test; `explanation` says in plain words why a frontend test did not pass or passed with warnings (`null` otherwise). Frontend results also carry `with_warnings`, `step_outcomes` and `step_notes` per step, and `review` (the AI: `goal_reached` yes/no/unsure, `reason`, `evidence`), `error_description` keeps the exact message |
+| `GET` | `/api/v1/runs/{run_id}/results` | Get per-test results for a run. `test_title` names the test; `explanation` says in plain words why a frontend test did not pass or passed with warnings (`null` otherwise). Frontend results also carry `with_warnings`, `step_outcomes` and `step_notes` per step, and `review` (the AI: `goal_reached` yes/no/unsure, `reason`, `evidence`), `error_description` keeps the exact message. `response_snapshot.timing_breakdown` of a frontend test has `started_at` (when its page and recording began) and `step_timings` with `step`, `action`, `at_ms` (since `started_at`) and `duration_ms`; results from before 2027 lack `started_at` and `at_ms` |
 | `GET` | `/api/v1/projects/{project_id}/{module_type}/batch-results` | One entry per test batch that was run (`frontend` or `backend`), newest first: how many of its tests were run, and passed / failed / blocked counted by the **newest result of each test**. `active_run_ids` lists its waiting or running runs. Number `0` holds tests that belong to no batch |
 | `GET` | `/api/v1/projects/{project_id}/{module_type}/batch-results/{number}` | The newest result of each test of that batch (a test that ran again replaces its older result here; skipped tests of cancelled runs do not count), the runs those results come from, and `active_run_ids`. **404** for a batch that does not exist. Older results stay in their runs and reports |
 | `POST` | `/api/v1/runs/{run_id}/cancel` | Cancel a queued or running run, and its background job if it has one |
@@ -195,6 +195,8 @@ See [REPORT_GENERATION_API.md](docs/REPORT_GENERATION_API.md) for full execution
 - **Guard**: If any ID in `test_case_ids` has `approval_status != "approved"`, the API returns `409 Conflict` with the unapproved test IDs.
 
 ### 3.2 Structured AI Frontend Test Case (`structured_definition`)
+
+The AI writes a Playwright script in Python per test (`script`). `automation/playwright_script.py` parses it without executing it and turns each line into one of the steps below; a line outside the fixed list of commands discards the test. `script_by` says who wrote it: `ai`, `ai_corrected` (rewritten after the selectors were checked against the page), `app` or `user`. When a test has a script, the executor takes its steps from it. Older tests get an equal script in the answer only.
 ```json
 {
   "schema_version": "1.0",

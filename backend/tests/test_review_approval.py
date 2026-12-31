@@ -115,18 +115,19 @@ def test_review_edit_invalidation_and_batch_approval_flow(
         assert app_fe.json()["version"] == 1
         assert app_fe.json()["approved_at"] is not None
 
-        # 3. Editing an approved test invalidates approval and bumps version
+        # 3. An edited test is approved by itself and gets a new version
         edit_fe = client.patch(
             f"/api/v1/test-cases/{fe_id}",
             json={"priority": "P0", "expected_result": "Home renders with nav"},
         )
         assert edit_fe.status_code == 200
         assert edit_fe.json()["version"] == 2
-        assert edit_fe.json()["approval_status"] == "invalidated"
-        assert edit_fe.json()["approved_at"] is None
+        assert edit_fe.json()["approval_status"] == "approved"
+        assert edit_fe.json()["approved_at"] is not None
         assert edit_fe.json()["structured_definition"]["priority"] == "P0"
 
-        # 4. Execution queue gate rejects invalidated test
+        # 4. The gate still refuses a test that is not approved, such as a rejected one
+        assert client.post(f"/api/v1/test-cases/{fe_id}/reject", json={}).status_code == 200
         db = SessionLocal()
         try:
             with pytest.raises(PermissionError):
@@ -139,6 +140,22 @@ def test_review_edit_invalidation_and_batch_approval_flow(
         assert reapp_fe.status_code == 200
         assert reapp_fe.json()["approval_status"] == "approved"
         assert reapp_fe.json()["version"] == 2
+
+        # 5b. Script and steps always say the same, whichever is changed
+        definition = reapp_fe.json()["structured_definition"]
+        assert 'page.goto(BASE_URL + "/' in definition["script"]
+        steps = [*definition["steps"], {"action": "click", "selector": "#go"}]
+        by_steps = client.patch(f"/api/v1/test-cases/{fe_id}", json={"structured_definition": {**definition, "steps": steps}}).json()
+        assert 'page.locator("#go").click()' in by_steps["structured_definition"]["script"]
+        changed = by_steps["structured_definition"]["script"].replace("#go", "#start")
+        by_script = client.patch(
+            f"/api/v1/test-cases/{fe_id}", json={"structured_definition": {**by_steps["structured_definition"], "script": changed}}
+        ).json()
+        assert by_script["structured_definition"]["steps"][-1]["selector"] == "#start"
+        assert by_script["structured_definition"]["script_by"] == "user" and by_script["approval_status"] == "approved"
+        evil = {**by_script["structured_definition"], "script": changed + "\nimport os\n"}
+        refused = client.patch(f"/api/v1/test-cases/{fe_id}", json={"structured_definition": evil})
+        assert refused.status_code in (400, 422) and "cannot be imported" in refused.text
 
         # 6. Destructive test requires explicit confirmation
         blocked_dest = client.post(f"/api/v1/test-cases/{be_dest_id}/approve", json={"confirm_destructive": False})

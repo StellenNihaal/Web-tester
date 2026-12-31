@@ -66,7 +66,7 @@ function CommentPreview({ overview }: { overview: ProjectOverview | null }) {
 
 const code = 'font-mono text-xs text-slate-900';
 
-/** Runs the approved tests from a workflow in the user's repository. */
+/** Runs the tests from a workflow in the user's repository. */
 export function GitHubAction({ project, overview }: { project: Project; overview: ProjectOverview | null }) {
   const { showToast } = useToast();
   const [keys, setKeys] = useState<CiKey[] | null>(null);
@@ -126,7 +126,7 @@ export function GitHubAction({ project, overview }: { project: Project; overview
           page at a public address.
         </Notice>
       )}
-      {overview?.approved_tests === 0 && <Notice tone="info">No test is approved yet, so a run from GitHub would have nothing to do.</Notice>}
+      {overview?.tests === 0 && <Notice tone="info">There is no test yet, so a run from GitHub would have nothing to do.</Notice>}
 
       <div>
         <h3 className="mb-3 text-[15px] font-medium text-slate-900">
@@ -135,7 +135,7 @@ export function GitHubAction({ project, overview }: { project: Project; overview
         <ol>
           <Step number={1} done={hasKey} active title="Connect your repository">
             <p className="text-xs leading-relaxed text-slate-500">
-              There is no app to install: a key lets your repository start the approved tests of this project and read how they ended, nothing else. Make one, then save it on GitHub under Settings,
+              There is no app to install: a key lets your repository start the tests of this project and read how they ended, nothing else. Make one, then save it on GitHub under Settings,
               Secrets and variables, Actions, New repository secret, with the name <code className={code}>WEBTESTER_KEY</code>.
             </p>
             {fresh && (

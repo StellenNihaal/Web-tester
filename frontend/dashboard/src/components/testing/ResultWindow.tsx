@@ -108,7 +108,7 @@ export function ResultWindow({ run, result, onClose, onRunAgain }: ResultWindowP
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [result.id]);
 
-  /** Runs this one test again with the same login, browser and screen as this result. The click is the approval. */
+  /** Runs this one test again with the same login, browser and screen as this result. */
   const runAgain = async (confirmed: boolean) => {
     if (!testCase) return;
     if (testCase.is_destructive && !confirmed) {

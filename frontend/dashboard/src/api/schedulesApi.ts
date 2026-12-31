@@ -44,7 +44,7 @@ export function deleteSchedule(id: number): Promise<void> {
   return apiRequest<void>(`/api/v1/schedules/${id}`, { method: 'DELETE' });
 }
 
-/** Runs the approved tests now. The planned times stay as they are. */
+/** Runs the tests now. The planned times stay as they are. */
 export function runScheduleNow(id: number): Promise<TestSchedule> {
   return apiRequest<TestSchedule>(`/api/v1/schedules/${id}/run`, { method: 'POST' });
 }

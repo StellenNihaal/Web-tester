@@ -214,8 +214,8 @@ def test_a_run_from_a_message_waits_for_a_yes(chat) -> None:
     left = chat.delete(f"{url}/run").json()
     assert left["ready_ids"] == [] and "nothing runs" in left["messages"][-1]["text"]
     chat.post(f"{url}/messages", json={"text": "/run"})
-    with SessionLocal() as db:  # changed after the question: its approval is gone
-        db.get(TestCase, case).approval_status = "invalidated"
+    with SessionLocal() as db:  # rejected after the question
+        db.get(TestCase, case).approval_status = "rejected"
         db.commit()
     refused = chat.post(f"{url}/messages", json={"text": "yes"}).json()
     assert refused["ready_ids"] == [] or refused["waiting_for"] != "run"
@@ -235,7 +235,7 @@ def test_tests_that_change_data_never_run_on_a_live_site(chat) -> None:
     assert answer.status_code == 409 and "live site" in answer.text
 
 
-def test_the_ai_cannot_start_a_test_that_was_not_approved(chat, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_ai_cannot_start_a_test_by_itself(chat, monkeypatch: pytest.MonkeyPatch) -> None:
     session = ready_project(chat)
     add_test(session["project_id"])
     monkeypatch.setattr(agent, "ai_is_configured", lambda: True)
@@ -243,7 +243,7 @@ def test_the_ai_cannot_start_a_test_that_was_not_approved(chat, monkeypatch: pyt
     monkeypatch.setattr(agent, "GeminiClient", lambda: ai)
     monkeypatch.setattr(agent, "QuickAI", lambda: ai)
     said = chat.post(f"{CHAT}/{session['id']}/messages", json={"text": "run everything now"}).json()
-    assert said["thinking"] is False and "no approved test" in said["messages"][-1]["text"]
+    assert said["thinking"] is False and "Nothing starts before you say so" in said["messages"][-1]["text"]
     with SessionLocal() as db:
         assert db.query(TestRun).filter_by(project_id=session["project_id"]).count() == 0
 

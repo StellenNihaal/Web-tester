@@ -1,6 +1,7 @@
 import http.server
 import socketserver
 import threading
+from datetime import datetime
 
 import pytest
 from playwright.sync_api import sync_playwright
@@ -375,6 +376,14 @@ def test_execution_isolation_and_browser_crash_continuation() -> None:
         assert run.status == "completed"
         assert run.passed_tests == 1
         assert run.failed_tests == 1
+        # The timeline of a recording needs to know when each step began.
+        for result in db.query(TestResult).filter_by(test_run_id=run.id):
+            timing = result.response_snapshot["timing_breakdown"]
+            assert datetime.fromisoformat(timing["started_at"])
+            begins = [t["at_ms"] for t in timing["step_timings"]]
+            assert begins and begins == sorted(begins) and begins[0] >= 0
+            for one, following in zip(timing["step_timings"], begins[1:]):
+                assert following >= one["at_ms"] + one["duration_ms"] - 1  # both are rounded down
     finally:
         if project_id is not None:
             proj = db.query(Project).filter(Project.id == project_id).first()

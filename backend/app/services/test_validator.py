@@ -6,6 +6,7 @@ from urllib.parse import urlparse
 
 from pydantic import ValidationError
 
+from app.automation.playwright_script import ScriptError, read_script
 from app.automation.browser_scenario import BrowserScenarioError, compile_browser_scenario
 from app.models.discovery import DiscoveredEndpoint, DiscoveredPage
 from app.schemas.test_generation import (
@@ -147,6 +148,26 @@ def parse_json_output(raw_text: str) -> dict[str, Any]:
     return data
 
 
+def _read_scripts(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Turn the script of each test into its steps. A test whose script cannot be read is left out, not the others."""
+    cases = payload.get("test_cases")
+    if not isinstance(cases, list):
+        return payload, []
+    kept: list[Any] = []
+    problems: list[str] = []
+    for case in cases:
+        if isinstance(case, dict) and isinstance(case.get("script"), str) and case["script"].strip():
+            try:
+                case = {**case, "steps": read_script(case["script"])}
+            except ScriptError as exc:
+                if not case.get("steps"):
+                    problems.append(f"{case.get('test_case_id') or 'a test'}: its script cannot be used. {exc}")
+                    continue
+                case = {**case, "script": None}
+        kept.append(case)
+    return {**payload, "test_cases": kept}, problems
+
+
 def _why_not_runnable(case: FrontendGeneratedCase, base_url: str) -> str | None:
     """The reason the executor would refuse this case as written, or None if it can run."""
     definition = {
@@ -196,6 +217,9 @@ def validate_frontend_generation(
         raise TestValidationError("Cannot validate frontend tests without discovered pages.")
 
     payload = parse_json_output(raw_output) if isinstance(raw_output, str) else raw_output
+    payload, unreadable = _read_scripts(payload)
+    if unreadable and not payload["test_cases"]:
+        raise TestValidationError(f"No generated frontend test is usable. {'; '.join(unreadable)}")
     try:
         parsed = FrontendGenerationOutput.model_validate(payload)
     except ValidationError as exc:
@@ -215,7 +239,7 @@ def validate_frontend_generation(
 
     # One incomplete case must not cost the whole batch, but it must not reach approval either.
     runnable: list[FrontendGeneratedCase] = []
-    problems: list[str] = []
+    problems: list[str] = unreadable
     for case in parsed.test_cases:
         problem = _undiscovered_route(case, allowed_routes) or _why_not_runnable(case, discovered_pages[0].url)
         if problem is None:

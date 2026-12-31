@@ -47,7 +47,7 @@ export function ScheduleForm({ schedule, projects, onClose, onSaved }: { schedul
       open
       onClose={onClose}
       title={schedule ? 'Edit schedule' : 'New schedule'}
-      description="Runs all approved tests of the project. Tests that change data are left out."
+      description="Runs all tests of the project. Tests that change data are left out."
       footer={
         <>
           <Button variant="secondary" onClick={onClose} disabled={saving}>

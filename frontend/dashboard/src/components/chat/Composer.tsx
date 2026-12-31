@@ -10,7 +10,7 @@ export interface ComposerMenuItem {
 const COMMANDS = [
   { name: '/setup', hint: 'Learn what the website is for and write a brief' },
   { name: '/plan', hint: 'Write tests, for example /plan expired coupons at checkout' },
-  { name: '/run', hint: 'Run all approved tests' },
+  { name: '/run', hint: 'Run all tests' },
   { name: '/rerun', hint: 'Run the failed tests again' },
   { name: '/failures', hint: 'Say what went wrong' },
   { name: '/explore', hint: 'Look at the website again' },

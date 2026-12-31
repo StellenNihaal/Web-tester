@@ -16,7 +16,7 @@ import { fieldsOf, scheduleText } from '../components/testing/scheduleText';
 import { Badge, Button, Card, ConfirmDialog, EmptyState, LoadingState, Notice, useToast } from '../components/ui';
 import { useBackgroundJobs } from '../context/BackgroundJobsContext';
 
-/** The approved tests of a project, run again and again. */
+/** The tests of a project, run again and again. */
 export function SchedulesPage() {
   const { showToast } = useToast();
   const { refreshActiveJobs } = useBackgroundJobs();
@@ -61,7 +61,7 @@ export function SchedulesPage() {
     <>
       <PageHeader
         title="Test Schedules"
-        description="Approved tests that run by themselves, as long as the worker is running."
+        description="Tests that run by themselves, as long as the worker is running."
         actions={
           <Button size="sm" icon={<Plus className="h-3.5 w-3.5" />} disabled={projects.length === 0} onClick={() => setForm('new')}>
             New Schedule
@@ -79,7 +79,7 @@ export function SchedulesPage() {
         <EmptyState
           icon={<CalendarClock className="h-5 w-5" />}
           title="No schedules yet"
-          description={projects.length ? 'Let the approved tests of a project run every night, and see in the morning what broke.' : 'Create a project first.'}
+          description={projects.length ? 'Let the tests of a project run every night, and see in the morning what broke.' : 'Create a project first.'}
         />
       ) : (
         <Card>

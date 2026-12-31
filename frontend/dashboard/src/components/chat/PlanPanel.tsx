@@ -49,7 +49,6 @@ function TestRow({
         <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex min-w-0 flex-1 items-center gap-2 text-left">
           <span className="min-w-0 flex-1 text-sm text-slate-900">{title}</span>
           {test.is_destructive && <Badge tone="amber">{neverRuns ? 'Changes data: not on a live site' : 'Changes data'}</Badge>}
-          {!isNew && test.approval_status !== 'approved' && <Badge tone="neutral">Not approved</Badge>}
           <span className="hidden whitespace-nowrap text-xs text-slate-500 sm:inline">{plural(stepCount(test), test.module_type === 'backend' ? 'request' : 'step')}</span>
           {open ? <ChevronDown className="h-4 w-4 shrink-0 text-slate-500" /> : <ChevronRight className="h-4 w-4 shrink-0 text-slate-500" />}
         </button>
@@ -90,14 +89,14 @@ export interface PlanPanelProps {
   onEdit?: () => void;
 }
 
-/** The tests of the project, the new ones of this conversation first. Ticking and applying is the approval. */
+/** The tests of the project, the new ones of this conversation first. The ticked ones run with a click. */
 export function PlanPanel({ session, project, tests, login, busy, onApply, onPlan, onEdit }: PlanPanelProps) {
   const isLive = project?.environment_type === 'production';
   const neverRuns = (t: TestCaseRecord) => Boolean(isLive && t.is_destructive);
   const proposedKey = (session?.proposed_ids ?? []).join(',');
   const [ticked, setTicked] = useState<Set<number>>(new Set());
   const signedIn = useSignedInRun(project, login);
-  const [confirmRun, setConfirmRun] = useState<boolean | null>(null);
+  const [confirming, setConfirming] = useState(false);
 
   const shown = useMemo(() => tests.filter((t) => t.approval_status !== 'rejected'), [tests]);
   const proposed = useMemo(() => new Set(proposedKey ? proposedKey.split(',').map(Number) : []), [proposedKey]);
@@ -127,7 +126,7 @@ export function PlanPanel({ session, project, tests, login, busy, onApply, onPla
           <PlanPicture />
           <h3 className="mt-6 text-base font-medium text-slate-900">{writing ? 'The plan is being written' : 'No test plan yet'}</h3>
           <p className="mt-1.5 max-w-sm text-sm leading-relaxed text-slate-500">
-            The agent reads the app, then writes the plan here. Nothing runs until you apply it.
+            The agent reads the app, then writes the plan here. Nothing runs before you start it.
           </p>
           {!writing && project && (
             <Button size="sm" className="mt-5" disabled={busy} onClick={onPlan}>
@@ -140,7 +139,6 @@ export function PlanPanel({ session, project, tests, login, busy, onApply, onPla
   }
 
   const chosen = shown.filter((t) => ticked.has(t.id));
-  const toApprove = chosen.some((t) => t.approval_status !== 'approved');
   const groupOf = (t: TestCaseRecord) => `${t.module_type === 'backend' ? 'API: ' : ''}${testCategoryLabel(t.category)}`;
   const sections = [
     { name: null, isNew: true, items: shown.filter((t) => proposed.has(t.id)) },
@@ -156,15 +154,11 @@ export function PlanPanel({ session, project, tests, login, busy, onApply, onPla
       }
       return next;
     });
-  const runLabel = `${toApprove ? 'Apply and Run' : 'Run'} ${plural(chosen.length, 'Test')}`;
-  const go = (run: boolean, confirmed: boolean) => {
-    const start = () => onApply(chosen.map((t) => t.id), run, confirmed);
-    if (run) signedIn.run(chosen, runLabel, start);
-    else start();
-  };
-  const apply = (run: boolean) => {
-    if (chosen.some((t) => t.is_destructive)) setConfirmRun(run);
-    else go(run, false);
+  const runLabel = `Run ${plural(chosen.length, 'Test')}`;
+  const go = (confirmed: boolean) => signedIn.run(chosen, runLabel, () => onApply(chosen.map((t) => t.id), true, confirmed));
+  const start = () => {
+    if (chosen.some((t) => t.is_destructive)) setConfirming(true);
+    else go(false);
   };
   const changing = chosen.filter((t) => t.is_destructive).length;
 
@@ -186,12 +180,7 @@ export function PlanPanel({ session, project, tests, login, busy, onApply, onPla
               Edit Tests
             </Button>
           )}
-          {toApprove && (
-            <Button size="sm" variant="secondary" disabled={busy} onClick={() => apply(false)}>
-              Apply Only
-            </Button>
-          )}
-          <Button size="sm" disabled={busy || chosen.length === 0} icon={<Play className="h-3.5 w-3.5" />} onClick={() => apply(true)}>
+          <Button size="sm" disabled={busy || chosen.length === 0} icon={<Play className="h-3.5 w-3.5" />} onClick={start}>
             {runLabel}
           </Button>
         </div>
@@ -233,16 +222,16 @@ export function PlanPanel({ session, project, tests, login, busy, onApply, onPla
 
       {signedIn.dialog}
       <ConfirmDialog
-        open={confirmRun !== null}
-        onClose={() => setConfirmRun(null)}
+        open={confirming}
+        onClose={() => setConfirming(false)}
         onConfirm={() => {
-          go(confirmRun ?? false, true);
-          setConfirmRun(null);
+          go(true);
+          setConfirming(false);
         }}
         danger
         title="These tests change data"
         message={`${changing} of the ticked tests can create, change or delete data on ${project?.base_url ?? 'the website'}. Go on only if that is a test system.`}
-        confirmLabel={confirmRun ? 'Approve and Run' : 'Approve'}
+        confirmLabel="Run"
       />
     </div>
   );

@@ -301,6 +301,7 @@ function Conversation({ id }: { id: number }) {
     showChat();
     void send(command);
   };
+  const changeTest = (changed: TestCaseRecord) => setTests((all) => all.map((t) => (t.id === changed.id ? changed : t)));
   const startTests = (ids: number[], confirm: boolean) =>
     void act(() => applyPlan(id, { test_case_ids: ids, run: true, confirm_destructive: confirm })).then((ok) => ok && go('run'));
 
@@ -331,7 +332,7 @@ function Conversation({ id }: { id: number }) {
         )}
       </AskCard>
     ) : session.waiting_for === 'plan' ? (
-      <AskCard title={`${session.proposed_ids.length} new test${session.proposed_ids.length === 1 ? '' : 's'} wait for you`} text="Nothing runs before you approve it.">
+      <AskCard title={`${session.proposed_ids.length} new test${session.proposed_ids.length === 1 ? '' : 's'} ready`} text="Choose which of them run now.">
         <Button size="sm" variant="secondary" disabled={busy} onClick={() => void act(() => leavePlan(id))}>
           Not Now
         </Button>
@@ -483,7 +484,7 @@ function Conversation({ id }: { id: number }) {
         tab={tab}
         testTitle={testTitle(tests, panel.lastTestId)}
         onTab={go}
-        bar={projectId ? <PanelBar panel={panel} projectId={projectId} project={project} overview={overview} /> : undefined}
+        bar={projectId ? <PanelBar panel={panel} test={tests.find((t) => t.id === panel.testId)} projectId={projectId} project={project} overview={overview} /> : undefined}
         newTests={session.proposed_ids.length}
         projectId={projectId}
         overview={overview}
@@ -532,7 +533,7 @@ function Conversation({ id }: { id: number }) {
               />
             )}
             {tab === 'run' && (
-              <RunPanel session={session} project={project} tests={tests} onOpenTest={(runId, testId) => go('test', runId, testId)} onShowTests={() => go('tests')} />
+              <RunPanel session={session} project={project} overview={overview} tests={tests} busy={locked || working} onRun={startTests} onAsk={askInChat} onTest={changeTest} onSettings={() => go('behavior')} onOpenTest={(runId, testId) => go('test', runId, testId)} onShowTests={() => go('tests')} />
             )}
             <ExtraTab
               panel={panel}
@@ -551,6 +552,7 @@ function Conversation({ id }: { id: number }) {
               }}
               onAttachCode={addCode}
               onAttachDocument={addDocument}
+              onTest={changeTest}
             />
       </DetailsPanel>
 

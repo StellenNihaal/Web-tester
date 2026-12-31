@@ -248,23 +248,23 @@ describe('Conversations', () => {
     expect(within(await screen.findByRole('dialog', { name: 'New schedule' })).getByLabelText('How often')).toBeTruthy();
   });
 
-  it('approves and runs exactly the ticked tests, and asks before tests that change data', async () => {
+  it('runs exactly the ticked tests, and asks before tests that change data', async () => {
     current = session({ waiting_for: 'plan', status: 'waiting', proposed_ids: [11, 12, 13] });
     tests = [testCase(11, 'Search works'), testCase(12, 'Coupon works'), testCase(13, 'Place an order', { is_destructive: true }), testCase(5, 'Old test', { approval_status: 'approved' })];
     open();
     // New tests are ticked, the one that changes data is not.
-    expect(await screen.findByRole('button', { name: 'Apply and Run 2 Tests' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Run 2 Tests' })).toBeTruthy();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Coupon works' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Apply and Run 1 Test' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Run 1 Test' }));
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(last()).toMatchObject({ body: { test_case_ids: [11], run: true, confirm_destructive: false } });
 
     await waitFor(() => expect((screen.getByRole('checkbox', { name: 'Place an order' }) as HTMLInputElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole('checkbox', { name: 'Place an order' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Apply and Run 2 Tests' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Run 2 Tests' }));
     const dialog = await screen.findByRole('dialog', { name: 'These tests change data' });
     expect(sent).toHaveLength(1);
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Approve and Run' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Run' }));
     await waitFor(() => expect(sent).toHaveLength(2));
     expect(last()).toMatchObject({ body: { test_case_ids: [11, 13], confirm_destructive: true } });
   });
@@ -357,7 +357,13 @@ describe('Conversations', () => {
     current = session({ run_ids: [90], failed_count: 1, messages: [say(3, '1 of 2 tests passed.', { type: 'run', run_ids: [90], total: 2, passed: 1, failed: 1, blocked: 0 })] });
     open();
     expect(await screen.findByText('1 of 2 passed')).toBeTruthy();
-    expect(screen.getByText('The total stayed the same.')).toBeTruthy();
+    expect(await screen.findByText('The total stayed the same.')).toBeTruthy();
+    expect(screen.getByText('Test failed')).toBeTruthy();
+    // The failed test is open; the others are one click away.
+    const picks = within(screen.getByRole('group', { name: 'Tests of this run' }));
+    expect(picks.getByRole('button', { name: /Coupon works/ }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(picks.getByRole('button', { name: /Search works/ }));
+    expect(await screen.findByText('Test passed')).toBeTruthy();
 
     answer = () =>
       json(session({
@@ -378,6 +384,53 @@ describe('Conversations', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Write this test again' }));
     await waitFor(() => expect(last().url).toContain('/messages'));
     expect((last().body as { text: string }).text).toMatch(/^\/plan Write the test "Menu opens" again/);
+  });
+
+  it('shows a test with its recording, timeline and code, lets it be changed, and asks the agent about it', async () => {
+    const steps = [{ action: 'navigate', url: '/cart' }, { action: 'fill', selector: '#code', value: 'SAVE10', target_description: 'coupon field', alternative_selectors: ['.code'] }, { action: 'assert_text', selector: '#total', expected_text: '9.00' }];
+    tests = [testCase(12, 'Coupon works', { approval_status: 'approved', structured_definition: { test_case_id: 'FE-002', steps, script_by: 'ai', script: 'page.locator("#code").fill("SAVE10")' } })];
+    results = [{
+      ...failed, step_outcomes: ['passed', 'passed', 'failed'], artifacts: [{ id: 5, artifact_type: 'video' }], console_errors: [{ message: 'price is undefined', timestamp: '2026-12-31T10:00:03Z' }],
+      response_snapshot: {
+        captured_responses: [{ method: 'GET', url: 'https://staging.shop.com/cart', status: 200, timestamp: '2026-12-31T10:00:01Z' }],
+        timing_breakdown: { started_at: '2026-12-31T10:00:00Z', step_timings: [{ step: 1, duration_ms: 1500, at_ms: 500 }, { step: 2, duration_ms: 300, at_ms: 2000 }, { step: 3, duration_ms: 900, at_ms: 2800 }] },
+      },
+    }];
+    current = session({ run_ids: [90] });
+    open();
+    expect(await screen.findByLabelText('Recording of the test')).toBeTruthy();
+    const line = within(screen.getByRole('list', { name: 'Timeline' }));
+    expect(line.getByRole('button', { name: /^Step 3/ }).getAttribute('aria-current')).toBe('step'); // where it went wrong
+    fireEvent.click(line.getByRole('button', { name: 'Step 2, 0.8 seconds' }));
+    const film = screen.getByLabelText('Recording of the test') as HTMLVideoElement;
+    expect(film.currentTime).toBe(2);
+    // At the very end, where a failed last step is shown, playing starts over.
+    Object.defineProperty(film, 'duration', { value: 2.2, configurable: true });
+    const play = vi.spyOn(film, 'play').mockResolvedValue(undefined);
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+    expect(film.currentTime).toBe(0);
+    expect(play).toHaveBeenCalled();
+    expect(screen.getByRole('img', { name: 'Network: 1 moments' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Code' }));
+    const code = screen.getByLabelText('Code of the test').textContent;
+    expect(code).toBe('page.locator("#code").fill("SAVE10")'); // as the server says it, which is what runs
+    expect(screen.getByText(/^Written by the AI\. /)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+
+    answer = () => json({ ...(tests[0] as object), approved_at: '2027-01-02T10:00:00Z', structured_definition: { test_case_id: 'FE-002', steps: [steps[0], { ...steps[1], value: 'SAVE20' }, steps[2]] } });
+    fireEvent.click(screen.getByRole('button', { name: 'Edit step 2' }));
+    fireEvent.change(screen.getByLabelText('Text'), { target: { value: 'SAVE20' } });
+    fireEvent.click(within(screen.getByRole('form', { name: 'Step 2' })).getByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('button', { name: 'Edit step 2' })).toBeTruthy();
+    expect(last()).toMatchObject({ method: 'PATCH', url: expect.stringMatching(/test-cases\/12$/), body: { structured_definition: { steps: [steps[0], { ...steps[1], value: 'SAVE20' }, steps[2]] } } });
+    expect(screen.getByText(/changed after this run/)).toBeTruthy(); // and it needs no approval
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create Bug Ticket' }));
+    expect(await screen.findByRole('menuitem', { name: 'Copy as a ticket' })).toBeTruthy();
+    answer = () => json(session({ run_ids: [90] }));
+    fireEvent.click(screen.getByRole('button', { name: 'Find the Cause' }));
+    await waitFor(() => expect(last()).toMatchObject({ url: expect.stringMatching(/\/messages$/), body: { text: 'Why did the test "Coupon works" fail? Find the cause.' } }));
   });
 
   it('follows the work without a click, and stops asking when it is done', async () => {

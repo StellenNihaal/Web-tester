@@ -17,7 +17,7 @@ import { useLatestResults } from './useLatestResults';
 import { mayRun, useTestRun } from './useTestRun';
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
-const SHOWN_STATES: TestState[] = ['planned', 'generated', 'running', 'passed', 'failed', 'blocked'];
+const SHOWN_STATES: TestState[] = ['generated', 'running', 'passed', 'failed', 'blocked'];
 
 export interface ProjectTestsProps {
   project: Project;
@@ -40,7 +40,6 @@ export function ProjectTests({ project, overview, tests, busy, onRun, onPlan, on
   const [search, setSearch] = useState('');
   const [state, setState] = useState<TestState | null>(null);
   const [kind, setKind] = useState('');
-  const [approval, setApproval] = useState('');
   const [up, setUp] = useState(true);
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const [ticked, setTicked] = useState<Set<number>>(new Set());
@@ -48,7 +47,7 @@ export function ProjectTests({ project, overview, tests, busy, onRun, onPlan, on
   const known = useMemo(() => tests.filter((t) => t.approval_status !== 'rejected'), [tests]);
   const states = useMemo(() => {
     const held = testsInRuns(activeJobs, projectId);
-    return new Map(known.map((t) => [t.id, stateOf(t, latest?.get(t.id), held.has(t.id))]));
+    return new Map(known.map((t) => [t.id, stateOf(latest?.get(t.id), held.has(t.id))]));
   }, [known, latest, activeJobs, projectId]);
   const groups = useMemo(() => {
     const words = search.trim().toLowerCase();
@@ -56,12 +55,11 @@ export function ProjectTests({ project, overview, tests, busy, onRun, onPlan, on
       (t) =>
         `${testCode(t)} ${t.title}`.toLowerCase().includes(words) &&
         (!state || states.get(t.id) === state) &&
-        (!kind || t.module_type === kind) &&
-        (!approval || (t.approval_status === 'approved') === (approval === 'yes')),
+        (!kind || t.module_type === kind)
     );
     shown.sort((a, b) => plainTitle(a.title).localeCompare(plainTitle(b.title)) * (up ? 1 : -1));
     return groupByCategory(shown, useCaseOf);
-  }, [known, states, search, state, kind, approval, up]);
+  }, [known, states, search, state, kind, up]);
 
   const idle = (t: TestCaseRecord) => mayRun(project, t) && states.get(t.id) !== 'running';
   const shown = groups.flatMap((g) => g.items).filter(idle);
@@ -120,20 +118,19 @@ export function ProjectTests({ project, overview, tests, busy, onRun, onPlan, on
         <FilterButton
           filters={[
             { label: 'Kind', value: kind, onChange: setKind, options: [{ value: '', label: 'All' }, { value: 'frontend', label: 'Website' }, { value: 'backend', label: 'API' }] },
-            { label: 'Approval', value: approval, onChange: setApproval, options: [{ value: '', label: 'All' }, { value: 'yes', label: 'Approved' }, { value: 'no', label: 'Not approved' }] },
           ]}
         />
         <div className="ml-auto flex items-center gap-2">
           <Link
             to={testingPath(chosen.length === 1 ? chosen[0].module_type : 'frontend', 'test-cases', editAt)}
             aria-label="Edit tests"
-            title={chosen.length === 1 ? 'Edit the ticked test' : 'Edit, approve or delete tests'}
+            title={chosen.length === 1 ? 'Edit the ticked test' : 'Edit or delete tests'}
             className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
           >
             <Pencil className="h-4 w-4" />
           </Link>
           <Button variant="secondary" className="w-9 !px-0" aria-label="Test something else" title="Test something else" icon={<Plus className="h-4 w-4" />} onClick={onWritePlan} />
-          <Button icon={<Play className="h-4 w-4" />} disabled={busy || toRun.length === 0} onClick={() => run(toRun, { approve: true })}>
+          <Button icon={<Play className="h-4 w-4" />} disabled={busy || toRun.length === 0} onClick={() => run(toRun)}>
             {chosen.length > 0 ? `Run ${chosen.length}` : `Run All ${toRun.length}`}
           </Button>
         </div>
@@ -187,14 +184,14 @@ export function ProjectTests({ project, overview, tests, busy, onRun, onPlan, on
                       {isOpen ? <ChevronDown className="h-3.5 w-3.5 text-slate-500" /> : <ChevronRight className="h-3.5 w-3.5 text-slate-500" />}
                       <span className="min-w-0 flex-1 truncate font-medium text-slate-900">{group.category}</span>
                       <span className="text-xs text-slate-600">{plural(group.items.length, 'test')}</span>
-                      <StateBar states={group.items.map((t) => states.get(t.id) ?? 'planned')} />
+                      <StateBar states={group.items.map((t) => states.get(t.id) ?? 'generated')} />
                     </button>
                   </th>
                 </tr>
                 {isOpen &&
                   group.items.map((t) => {
                     const last = latest?.get(t.id);
-                    const now = states.get(t.id) ?? 'planned';
+                    const now = states.get(t.id) ?? 'generated';
                     const title = plainTitle(t.title);
                     return (
                       <tr key={t.id} className="border-b border-slate-100 last:border-b-0 hover:bg-slate-50">
@@ -222,7 +219,6 @@ export function ProjectTests({ project, overview, tests, busy, onRun, onPlan, on
                           <Link to={testingPath(t.module_type, 'test-cases', { projectId, id: t.id })} className="mr-2 text-slate-900 hover:underline">
                             {title}
                           </Link>{' '}
-                          {t.approval_status !== 'approved' && now !== 'planned' && <Badge tone="neutral">Not approved</Badge>}{' '}
                           {t.is_destructive && <Badge tone="amber">Changes data</Badge>}
                           {last?.cause && now !== 'running' && (
                             <span className={`mt-0.5 line-clamp-1 text-xs ${now === 'failed' ? 'text-red-700' : 'text-amber-800'}`}>{last.cause}</span>
