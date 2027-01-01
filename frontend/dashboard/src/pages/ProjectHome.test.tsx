@@ -630,7 +630,7 @@ describe('The page of a project', () => {
   it('lets the user set the width of the conversation, and remembers it', async () => {
     const { unmount } = open();
     const line = await screen.findByRole('separator', { name: 'Width of the conversation' });
-    const chat = () => screen.getByRole('region', { name: 'New session' }).style.getPropertyValue('--chat-width');
+    const chat = () => screen.getByRole('main').style.getPropertyValue('--chat-width');
     expect(chat()).toBe('min(42%, 36rem)');
     vi.spyOn(line.parentElement as HTMLElement, 'getBoundingClientRect').mockReturnValue({ left: 200, width: 1000 } as DOMRect);
     fireEvent.pointerMove(line, { clientX: 900 }); // without pressing, nothing happens

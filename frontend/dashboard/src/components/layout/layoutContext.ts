@@ -1,12 +1,11 @@
 import { createContext, useContext } from 'react';
 
 export interface LayoutState {
-  /** The sidebar is folded away on a wide screen. */
-  sidebarHidden: boolean;
+  /** Slides the sidebar over the page on a small screen. */
   openMenu: () => void;
 }
 
-export const LayoutContext = createContext<LayoutState>({ sidebarHidden: false, openMenu: () => {} });
+export const LayoutContext = createContext<LayoutState>({ openMenu: () => {} });
 
 export function useLayout(): LayoutState {
   return useContext(LayoutContext);

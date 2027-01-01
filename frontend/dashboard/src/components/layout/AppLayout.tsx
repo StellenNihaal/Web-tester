@@ -9,11 +9,11 @@ export interface AppLayoutProps {
   apiHealthy?: boolean | null;
 }
 
-const HIDDEN_KEY = 'wt-sidebar-hidden';
+const FOLDED_KEY = 'wt-sidebar-hidden';
 
-function savedHidden(): boolean {
+function savedFolded(): boolean {
   try {
-    return window.localStorage.getItem(HIDDEN_KEY) === '1';
+    return window.localStorage.getItem(FOLDED_KEY) === '1';
   } catch {
     return false;
   }
@@ -22,30 +22,20 @@ function savedHidden(): boolean {
 export function AppLayout({ children, apiHealthy }: AppLayoutProps) {
   const { pathname } = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [sidebarHidden, setSidebarHidden] = useState(savedHidden);
+  const [folded, setFolded] = useState(savedFolded);
   // The start page and the conversations use the whole height and have their own heading.
   const wholePage = pathname === '/' || pathname.startsWith('/chat/');
 
-  const hideSidebar = (hidden: boolean) => {
-    setSidebarHidden(hidden);
+  const fold = (next: boolean) => {
+    setFolded(next);
     try {
-      window.localStorage.setItem(HIDDEN_KEY, hidden ? '1' : '0');
+      window.localStorage.setItem(FOLDED_KEY, next ? '1' : '0');
     } catch {
       // Then the choice lasts until the page is reloaded.
     }
   };
 
-  const layout = useMemo(
-    () => ({
-      sidebarHidden,
-      openMenu: () => {
-        // On a wide screen the sidebar comes back; on a small one it slides over the page.
-        if (window.matchMedia?.('(min-width: 1024px)').matches) hideSidebar(false);
-        else setMobileOpen(true);
-      },
-    }),
-    [sidebarHidden],
-  );
+  const layout = useMemo(() => ({ openMenu: () => setMobileOpen(true) }), []);
 
   return (
     <LayoutContext.Provider value={layout}>
@@ -53,12 +43,12 @@ export function AppLayout({ children, apiHealthy }: AppLayoutProps) {
         <Sidebar
           mobileOpen={mobileOpen}
           onCloseMobile={() => setMobileOpen(false)}
-          hidden={sidebarHidden}
-          onHide={() => hideSidebar(true)}
+          folded={folded}
+          onFold={fold}
           apiHealthy={apiHealthy}
         />
 
-        <div className={`flex min-h-screen flex-col ${sidebarHidden ? '' : 'wt-content lg:pl-64'}`}>
+        <div className={`flex min-h-screen flex-col wt-content lg:transition-[padding] lg:duration-300 lg:ease-in-out motion-reduce:transition-none ${folded ? 'wt-folded lg:pl-16' : 'lg:pl-64'}`}>
           {wholePage ? (
             children
           ) : (

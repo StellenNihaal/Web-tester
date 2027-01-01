@@ -45,8 +45,8 @@ export function OnboardingChecklist({ overview, onNavigate }: { overview: Projec
     <>
       <button type="button" onClick={() => setOpen(true)} className="flex w-full items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2.5 text-left hover:bg-white/15">
         <span className="min-w-0 flex-1">
-          <span className="block text-sm font-medium text-white">Onboarding Checklist</span>
-          <span className="block text-xs text-slate-400">{done === 1 ? "Let's go!" : `${done} of ${steps.length} done`}</span>
+          <span className="block truncate text-sm font-medium text-white">Onboarding Checklist</span>
+          <span className="block truncate text-xs text-slate-400">{done === 1 ? "Let's go!" : `${done} of ${steps.length} done`}</span>
         </span>
         <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
       </button>

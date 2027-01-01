@@ -67,9 +67,11 @@ export const TAB_NAMES: DetailsTab[] = [...TABS, ...OPENED].map((t) => t.tab);
 /** The conversation and the panel share the page; on a small screen one of them is in view. */
 export type PanelView = 'both' | 'wide' | 'hidden';
 
+/** Both keep their width while they slide out, so nothing inside them is squeezed; `wt-split` in index.css moves them. */
 export function chatColumnClass(view: PanelView, panelInView: boolean): string {
-  const width = view === 'hidden' ? 'lg:w-full' : 'lg:w-[var(--chat-width)] lg:shrink-0';
-  return `min-w-0 w-full flex-col ${panelInView ? 'hidden lg:flex' : 'flex'} ${view === 'wide' ? 'lg:hidden' : ''} ${width}`;
+  const width = view === 'hidden' ? 'lg:w-full' : 'lg:w-[var(--chat-width)]';
+  const out = view === 'wide' ? 'lg:invisible lg:-ml-[var(--chat-width)]' : '';
+  return `min-w-0 w-full flex-col lg:shrink-0 ${panelInView ? 'hidden lg:flex' : 'flex'} ${out} ${width}`;
 }
 
 function MorePages({ overview, onOpen }: { overview: ProjectOverview | null; onOpen: (tab: OpenedTab) => void }) {
@@ -152,7 +154,7 @@ export function DetailsPanel({ tab, onTab, bar, tabs, titles, newTests = 0, proj
   return (
     <section
       aria-label="Details"
-      className={`min-w-0 flex-1 flex-col ${inView ? 'flex' : 'hidden lg:flex'} ${view === 'hidden' ? 'lg:hidden' : ''}`}
+      className={`min-w-0 w-full flex-col lg:shrink-0 ${inView ? 'flex' : 'hidden lg:flex'} ${wide ? '' : 'lg:w-[calc(100%-var(--chat-width))]'} ${view === 'hidden' ? 'lg:invisible' : ''}`}
     >
       <div className="flex h-14 shrink-0 items-center gap-1 border-b border-slate-200 px-4">
         <div ref={list} className={`flex min-w-0 items-center gap-1 ${small ? '' : 'overflow-x-auto'}`} role="tablist" aria-label="Details">

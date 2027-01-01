@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   BookOpen,
@@ -44,10 +44,14 @@ const icon = 'h-4 w-4 shrink-0';
 interface SidebarProps {
   mobileOpen: boolean;
   onCloseMobile: () => void;
-  hidden: boolean;
-  onHide: () => void;
+  /** On a wide screen only a strip of icons shows. */
+  folded: boolean;
+  onFold: (folded: boolean) => void;
   apiHealthy?: boolean | null;
 }
+
+/** Only the icons show; each says its name when pointed at. */
+const IconsOnly = createContext(false);
 
 function numberAfter(pathname: string, start: string): number | null {
   if (!pathname.startsWith(start)) return null;
@@ -87,14 +91,16 @@ function Item({
   badge?: string;
   onClick: () => void;
 }) {
+  const iconsOnly = useContext(IconsOnly);
   return (
     <NavLink
       to={to}
       end={end}
+      title={iconsOnly && typeof children === 'string' ? children : undefined}
       onClick={onClick}
       aria-current={active === undefined ? undefined : active ? 'page' : false}
       className={({ isActive }) =>
-        `wt-nav-link flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+        `wt-nav-link flex items-center rounded-lg py-2 text-sm font-medium transition-colors gap-3 px-3 ${
           (active ?? isActive)
             ? 'wt-nav-active bg-blue-600 text-white shadow-sm'
             : 'text-slate-300 hover:bg-white/10 hover:text-white'
@@ -102,8 +108,8 @@ function Item({
       }
     >
       {picture}
-      <span className="min-w-0 flex-1 truncate">{children}</span>
-      {badge && (
+      <span className={iconsOnly ? 'sr-only' : 'min-w-0 flex-1 truncate'}>{children}</span>
+      {badge && !iconsOnly && (
         // Said by the page itself, so a link is found by its name.
         <span aria-hidden="true" className="shrink-0 text-xs tabular-nums text-slate-400">
           {badge}
@@ -114,6 +120,7 @@ function Item({
 }
 
 function GroupTitle({ children }: { children: string }) {
+  if (useContext(IconsOnly)) return <Divider />;
   return <p className="wt-nav-group px-3 pb-1 pt-4 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-400">{children}</p>;
 }
 
@@ -139,17 +146,45 @@ function SessionLink({ session, active, onClick }: { session: ChatSessionSummary
 
 /** There is nothing to see there yet. */
 function LockedItem({ icon: picture, why, children }: { icon: ReactNode; why: string; children: string }) {
+  const iconsOnly = useContext(IconsOnly);
   return (
-    <button type="button" disabled title={why} aria-label={`${children}, not started. ${why}`} className="flex w-full cursor-not-allowed items-center gap-3 rounded-lg px-3 py-2 text-left text-sm font-medium text-slate-300">
+    <button
+      type="button"
+      disabled
+      title={iconsOnly ? `${children}: ${why}` : why}
+      aria-label={`${children}, not started. ${why}`}
+      className="flex w-full cursor-not-allowed items-center rounded-lg py-2 text-left text-sm font-medium text-slate-300 gap-3 px-3"
+    >
       <span className="opacity-50">{picture}</span>
-      <span className="min-w-0 flex-1 truncate opacity-50">{children}</span>
-      <span className="shrink-0 rounded-md border border-white/15 px-1.5 py-0.5 text-[11px] text-slate-400">Not Started</span>
+      {!iconsOnly && (
+        <>
+          <span className="min-w-0 flex-1 truncate opacity-50">{children}</span>
+          <span className="shrink-0 rounded-md border border-white/15 px-1.5 py-0.5 text-[11px] text-slate-400">Not Started</span>
+        </>
+      )}
     </button>
   );
 }
 
 const Divider = () => <hr className="-mx-3 !my-2 border-white/10" />;
-const rowClass = 'wt-nav-link flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm font-medium text-slate-300 hover:bg-white/10 hover:text-white';
+
+/** A row that does something in the sidebar itself instead of opening a page. */
+function RowButton({ icon: picture, label, more = false, onClick, children }: { icon: ReactNode; label?: string; more?: boolean; onClick: () => void; children: string }) {
+  const iconsOnly = useContext(IconsOnly);
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={iconsOnly ? (label ?? children) : undefined}
+      onClick={onClick}
+      className="wt-nav-link flex w-full items-center rounded-lg py-2 text-left text-sm font-medium text-slate-300 hover:bg-white/10 hover:text-white gap-3 px-3"
+    >
+      {picture}
+      <span className={iconsOnly ? 'sr-only' : 'min-w-0 flex-1 truncate'}>{children}</span>
+      {more && !iconsOnly && <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />}
+    </button>
+  );
+}
 
 function ProjectMenu({
   project,
@@ -195,16 +230,13 @@ function ProjectMenu({
           ['settings', 'Settings', Settings],
         ] as const
       ).map(([menu, name, Icon]) => (
-        <button key={menu} type="button" onClick={() => onMenu(menu)} className={rowClass}>
-          <Icon className={icon} />
-          <span className="flex-1">{name}</span>
-          <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
-        </button>
+        <RowButton key={menu} icon={<Icon className={icon} />} more onClick={() => onMenu(menu)}>
+          {name}
+        </RowButton>
       ))}
-      <button type="button" onClick={onShare} className={rowClass}>
-        <UserPlus className={icon} />
+      <RowButton icon={<UserPlus className={icon} />} onClick={onShare}>
         Share
-      </button>
+      </RowButton>
     </>
   );
 }
@@ -225,10 +257,9 @@ function TabMenu({ menu, projectId, onBack, onClick }: { menu: Submenu; projectI
   const query = `?project=${projectId}`;
   return (
     <>
-      <button type="button" aria-label="Back to the project" onClick={onBack} className={rowClass}>
-        <ChevronLeft className={icon} />
+      <RowButton icon={<ChevronLeft className={icon} />} label="Back to the project" onClick={onBack}>
         {MENUS[menu].name}
-      </button>
+      </RowButton>
       <Divider />
       {MENUS[menu].tabs.map((s) => (
         <Item key={s.tab} to={placeAddress(projectId, s.tab, {}, pathname)} active={open === s.tab} icon={s.icon} onClick={onClick}>
@@ -251,6 +282,7 @@ function TabMenu({ menu, projectId, onBack, onClick }: { menu: Submenu; projectI
 }
 
 function UserBox({ apiHealthy }: { apiHealthy?: boolean | null }) {
+  const iconsOnly = useContext(IconsOnly);
   const { userEmail, fullName, logout } = useAuth();
   const navigate = useNavigate();
   const [theme, setTheme] = useTheme();
@@ -274,9 +306,13 @@ function UserBox({ apiHealthy }: { apiHealthy?: boolean | null }) {
 
   return (
     <div ref={box} className="relative border-t border-white/10 px-3 py-2.5">
-      {apiHealthy === false && <p className="px-1 pb-2 text-xs font-medium text-red-400">The server does not answer.</p>}
+      {apiHealthy === false && (
+        <p title="The server does not answer." className={`pb-2 font-medium text-red-400 ${iconsOnly ? 'text-center text-[10px]' : 'px-1 text-xs'}`}>
+          {iconsOnly ? 'Offline' : 'The server does not answer.'}
+        </p>
+      )}
       {open && (
-        <div className="wt-popover absolute inset-x-3 bottom-full z-20 mb-1 rounded-xl border border-slate-200 bg-white p-1.5 text-sm text-slate-700 shadow-xl">
+        <div className={`wt-popover absolute bottom-full z-20 mb-1 ${iconsOnly ? 'left-3 w-56' : 'inset-x-3'} rounded-xl border border-slate-200 bg-white p-1.5 text-sm text-slate-700 shadow-xl`}>
           <p className="truncate px-2.5 py-1.5 text-xs text-slate-500">{userEmail}</p>
           <label className="wt-look flex items-center gap-2.5 rounded-lg px-2.5 py-2 hover:bg-slate-100">
             <Palette className="h-4 w-4 shrink-0" aria-hidden />
@@ -313,23 +349,28 @@ function UserBox({ apiHealthy }: { apiHealthy?: boolean | null }) {
         type="button"
         aria-label="Account menu"
         aria-expanded={open}
+        title={iconsOnly ? name : undefined}
         onClick={() => setOpen(!open)}
-        className="flex w-full items-center gap-2.5 rounded-lg px-1 py-1.5 text-left hover:bg-white/10"
+        className="flex w-full items-center gap-2.5 rounded-lg py-1.5 text-left hover:bg-white/10 px-1"
       >
         <span aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-800 text-xs font-semibold text-emerald-50">
           {initialsOf(name)}
         </span>
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-semibold text-white">{name}</span>
-          <span className="block truncate text-xs text-slate-400">My workspace</span>
-        </span>
-        <ChevronsUpDown className="h-4 w-4 shrink-0 text-slate-400" />
+        {!iconsOnly && (
+          <>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm font-semibold text-white">{name}</span>
+              <span className="block truncate text-xs text-slate-400">My workspace</span>
+            </span>
+            <ChevronsUpDown className="h-4 w-4 shrink-0 text-slate-400" />
+          </>
+        )}
       </button>
     </div>
   );
 }
 
-export function Sidebar({ mobileOpen, onCloseMobile, hidden, onHide, apiHealthy }: SidebarProps) {
+export function Sidebar({ mobileOpen, onCloseMobile, folded, onFold, apiHealthy }: SidebarProps) {
   const { pathname, search } = useLocation();
   const [projects, setProjects] = useState<Project[]>([]);
   const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
@@ -367,118 +408,123 @@ export function Sidebar({ mobileOpen, onCloseMobile, hidden, onHide, apiHealthy 
     <SessionLink key={s.id} session={s} active={s.id === sessionId} onClick={close} />
   ));
 
-  const navContent = (
-    <div className="wt-sidebar flex h-full flex-col bg-slate-900">
-      <div className="wt-sidebar-head flex h-14 shrink-0 items-center justify-between border-b border-white/10 px-4">
-        <div className="flex items-center gap-2.5">
-          <div className="wt-brand-mark flex h-7 w-7 items-center justify-center rounded-lg bg-blue-600 text-white shadow-xs">
-            <ShieldCheck className="h-4 w-4" />
-          </div>
-          <span className="text-base font-semibold text-white">WebTester AI</span>
+  const navContent = (iconsOnly: boolean) => (
+    <IconsOnly.Provider value={iconsOnly}>
+      <div className="wt-sidebar flex h-full flex-col bg-slate-900">
+        <div className={`wt-sidebar-head flex h-14 shrink-0 items-center overflow-hidden border-b border-white/10 ${iconsOnly ? 'justify-end px-[18px]' : 'justify-between px-4'}`}>
+          {!iconsOnly && (
+            <div className="flex items-center gap-2.5">
+              <div className="wt-brand-mark flex h-7 w-7 items-center justify-center rounded-lg bg-blue-600 text-white shadow-xs">
+                <ShieldCheck className="h-4 w-4" />
+              </div>
+              <span className="whitespace-nowrap text-base font-semibold text-white">WebTester AI</span>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => onFold(!iconsOnly)}
+            aria-label={iconsOnly ? 'Show navigation' : 'Hide navigation'}
+            title={iconsOnly ? 'Show navigation' : 'Hide navigation'}
+            className="hidden rounded-lg p-1.5 text-slate-400 hover:bg-white/10 lg:block"
+          >
+            <PanelLeft className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={close}
+            aria-label="Close navigation"
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10 lg:hidden"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={onHide}
-          aria-label="Hide navigation"
-          className="hidden rounded-lg p-1.5 text-slate-400 hover:bg-white/10 lg:block"
-        >
-          <PanelLeft className="h-4 w-4" />
-        </button>
-        <button
-          type="button"
-          onClick={close}
-          aria-label="Close navigation"
-          className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10 lg:hidden"
-        >
-          <X className="h-4 w-4" />
-        </button>
-      </div>
 
-      <nav aria-label="Sidebar Navigation" className="flex-1 space-y-0.5 overflow-y-auto px-3 py-3">
-        {project && menu ? (
-          <TabMenu menu={menu} projectId={project.id} onBack={() => setMenu(null)} onClick={close} />
-        ) : project ? (
-          <>
-            <NavLink
-              to="/projects"
-              onClick={close}
-              aria-label="Back to all projects"
-              className="wt-nav-link flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-white hover:bg-white/10"
-            >
-              <ChevronLeft className={icon} />
-              <span className="min-w-0 truncate font-semibold text-white">{project.name}</span>
-            </NavLink>
-            <Divider />
-            <ProjectMenu project={project} overview={overview} running={shownSessions.some((s) => s.activity?.startsWith('Running'))} onMenu={setMenu} onShare={() => setSharing(true)} onClick={close} />
-            <p className="px-3 pb-1.5 pt-4 text-xs text-slate-400">Sessions</p>
-            <NavLink
-              to={`/?project=${project.id}`}
-              onClick={close}
-              aria-current={isStart && search.includes('project=') ? 'page' : false}
-              className="wt-nav-link mb-1 flex items-center gap-3 rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm font-medium text-slate-300 hover:bg-white/10 hover:text-white"
-            >
-              <Plus className={icon} />
-              New Session
-            </NavLink>
-            {sessionsLoaded && shownSessions.length === 0 ? (
-              <p className="px-3 pt-2 text-xs leading-relaxed text-slate-400">Ask the agent to test something, and the conversation shows here.</p>
-            ) : (
-              sessionList
-            )}
-          </>
-        ) : (
-          <>
-            <Item to="/dashboard" icon={<Home className={icon} />} onClick={close}>
-              Home
-            </Item>
-            <Item to="/projects" icon={<Layers className={icon} />} onClick={close}>
-              All Projects
-            </Item>
-            <Item to="/schedules" icon={<CalendarClock className={icon} />} onClick={close}>
-              Test Schedules
-            </Item>
-            <Item to="/settings" icon={<Settings className={icon} />} onClick={close}>
-              Settings
-            </Item>
-            <GroupTitle>Recent Projects</GroupTitle>
-            <Item to="/" end active={isStart} icon={<Plus className={icon} />} onClick={close}>
-              New Project
-            </Item>
-            {recent.map((p) => (
-              <Item key={p.id} to={`/?project=${p.id}`} active={false} icon={<Layers className={icon} />} onClick={close}>
-                {p.name}
+        <nav aria-label="Sidebar Navigation" className="wt-sidebar-nav flex-1 space-y-0.5 overflow-y-auto overflow-x-hidden px-3 py-3">
+          {project && menu ? (
+            <TabMenu menu={menu} projectId={project.id} onBack={() => setMenu(null)} onClick={close} />
+          ) : project ? (
+            <>
+              <NavLink
+                to="/projects"
+                onClick={close}
+                aria-label="Back to all projects"
+                title={iconsOnly ? `${project.name}: back to all projects` : undefined}
+                className={`wt-nav-link flex items-center gap-2 rounded-lg py-1.5 text-sm text-white hover:bg-white/10 ${iconsOnly ? 'px-3' : 'px-2'}`}
+              >
+                <ChevronLeft className={icon} />
+                {!iconsOnly && <span className="min-w-0 truncate font-semibold text-white">{project.name}</span>}
+              </NavLink>
+              <Divider />
+              <ProjectMenu project={project} overview={overview} running={shownSessions.some((s) => s.activity?.startsWith('Running'))} onMenu={setMenu} onShare={() => setSharing(true)} onClick={close} />
+              {iconsOnly ? <Divider /> : <p className="px-3 pb-1.5 pt-4 text-xs text-slate-400">Sessions</p>}
+              <NavLink
+                to={`/?project=${project.id}`}
+                onClick={close}
+                aria-current={isStart && search.includes('project=') ? 'page' : false}
+                title={iconsOnly ? 'New Session' : undefined}
+                className="wt-nav-link mb-1 flex items-center rounded-lg border border-white/15 bg-white/5 py-2 text-sm font-medium text-slate-300 hover:bg-white/10 hover:text-white gap-3 px-3"
+              >
+                <Plus className={icon} />
+                <span className={iconsOnly ? 'sr-only' : 'truncate'}>New Session</span>
+              </NavLink>
+              {iconsOnly ? null : sessionsLoaded && shownSessions.length === 0 ? (
+                <p className="px-3 pt-2 text-xs leading-relaxed text-slate-400">Ask the agent to test something, and the conversation shows here.</p>
+              ) : (
+                sessionList
+              )}
+            </>
+          ) : (
+            <>
+              <Item to="/dashboard" icon={<Home className={icon} />} onClick={close}>
+                Home
               </Item>
-            ))}
-            {shownSessions.length > 0 && <GroupTitle>Not a project yet</GroupTitle>}
-            {sessionList}
-          </>
-        )}
-      </nav>
+              <Item to="/projects" icon={<Layers className={icon} />} onClick={close}>
+                All Projects
+              </Item>
+              <Item to="/schedules" icon={<CalendarClock className={icon} />} onClick={close}>
+                Test Schedules
+              </Item>
+              <Item to="/settings" icon={<Settings className={icon} />} onClick={close}>
+                Settings
+              </Item>
+              <GroupTitle>Recent Projects</GroupTitle>
+              <Item to="/" end active={isStart} icon={<Plus className={icon} />} onClick={close}>
+                New Project
+              </Item>
+              {recent.map((p) => (
+                <Item key={p.id} to={`/?project=${p.id}`} active={false} icon={iconsOnly ? <span aria-hidden="true" className="flex w-4 shrink-0 justify-center text-xs font-semibold leading-4">{initialsOf(p.name)}</span> : <Layers className={icon} />} onClick={close}>
+                  {p.name}
+                </Item>
+              ))}
+              {!iconsOnly && shownSessions.length > 0 && <GroupTitle>Not a project yet</GroupTitle>}
+              {!iconsOnly && sessionList}
+            </>
+          )}
+        </nav>
 
-      {project && (
-        <div className="px-3 pb-2">
-          {overview && <OnboardingChecklist key={project.id} overview={overview} onNavigate={close} />}
-          <Divider />
-          <Item to={`/activity?project=${project.id}`} icon={<History className={icon} />} onClick={close}>
-            Activity Log
-          </Item>
-        </div>
-      )}
-      <UserBox apiHealthy={apiHealthy} />
-    </div>
+        {project && (
+          <div className="px-3 pb-2">
+            {overview && !iconsOnly && <OnboardingChecklist key={project.id} overview={overview} onNavigate={close} />}
+            <Divider />
+            <Item to={`/activity?project=${project.id}`} icon={<History className={icon} />} onClick={close}>
+              Activity Log
+            </Item>
+          </div>
+        )}
+        <UserBox apiHealthy={apiHealthy} />
+      </div>
+    </IconsOnly.Provider>
   );
 
   return (
     <>
-      {!hidden && (
-        <aside className="wt-sidebar-frame hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-30 lg:block lg:w-64">{navContent}</aside>
-      )}
+      <aside className={`wt-sidebar-frame hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-30 lg:block lg:transition-[width] lg:duration-300 lg:ease-in-out motion-reduce:transition-none ${folded ? 'wt-folded lg:w-16' : 'lg:w-64'}`}>{navContent(folded)}</aside>
 
       {/* Slides over the page on small screens. */}
       {mobileOpen && (
         <div className="fixed inset-0 z-40 flex lg:hidden">
           <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px]" onClick={close} aria-hidden="true" />
-          <aside className="relative z-50 w-72 max-w-[85vw]">{navContent}</aside>
+          <aside className="wt-slide-in relative z-50 w-72 max-w-[85vw]">{navContent(false)}</aside>
         </div>
       )}
       {sharing && project && (

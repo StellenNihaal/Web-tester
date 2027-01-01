@@ -207,6 +207,40 @@ html[data-theme='indigo'] .wt-page-title {
   color: #1c1a36;
 }
 
+/* The sidebar scrolls without a bar; the fade at its end shows that there is more. */
+html .wt-sidebar .wt-sidebar-nav {
+  scrollbar-width: none;
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 1rem), transparent);
+}
+.wt-sidebar-nav::-webkit-scrollbar {
+  display: none;
+}
+
+/* The conversation and the panel beside it slide when one of them is closed or opened. Dragging the line between them is direct. */
+@media (min-width: 1024px) and (prefers-reduced-motion: no-preference) {
+  .wt-split > * {
+    transition: width 0.3s ease-in-out, margin-left 0.3s ease-in-out, visibility 0.3s;
+  }
+  .wt-split:has(> [data-dragging]) > * {
+    transition: none;
+  }
+}
+
+/* On small screens the sidebar slides in over the page. */
+@keyframes wt-slide-in {
+  from {
+    transform: translateX(-100%);
+  }
+}
+.wt-slide-in {
+  animation: wt-slide-in 0.3s ease-in-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .wt-slide-in {
+    animation: none;
+  }
+}
+
 /* Group headings in the sidebar show only in the Glass look. */
 .wt-nav-group {
   display: none;
@@ -297,6 +331,16 @@ html[data-theme='glass'] .bg-white\/95 {
   }
   html[data-theme='glass'] .wt-sidebar-frame .wt-sidebar {
     border-radius: 1.5rem;
+  }
+  html[data-theme='glass'] .wt-sidebar-frame.wt-folded {
+    width: 4.25rem;
+  }
+  html[data-theme='glass'] .wt-content.wt-folded {
+    padding-left: 5.95rem;
+  }
+  /* The account menu is wider than the strip of icons. */
+  html[data-theme='glass'] .wt-folded .wt-sidebar {
+    overflow: visible;
   }
 }
 html[data-theme='glass'] .wt-sidebar {

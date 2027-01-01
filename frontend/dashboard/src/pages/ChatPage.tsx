@@ -360,12 +360,8 @@ function Conversation({ id }: { id: number }) {
     ) : null;
 
   return (
-    <main className="flex h-dvh min-h-0">
-      <section
-        aria-label="Chat"
-        className={chatColumnClass(view, panelInView)}
-        style={width.style}
-      >
+    <main className="wt-split flex h-dvh min-h-0 overflow-x-clip" style={width.style}>
+      <section aria-label="Chat" className={chatColumnClass(view, panelInView)}>
         <header className="flex h-14 shrink-0 items-center gap-2 border-b border-slate-200 px-4">
           <MenuButton className="-ml-2" />
           <h1 className="min-w-0 flex-1 truncate text-sm font-medium text-slate-900">{session.title}</h1>
@@ -477,7 +473,7 @@ function Conversation({ id }: { id: number }) {
         </div>
       </section>
 
-      {view === 'both' && <Splitter percent={width.percent} onChange={width.change} />}
+      <Splitter shown={view === 'both'} percent={width.percent} onChange={width.change} />
       <DetailsPanel
         tab={tab}
         titles={tabTitles(panel, tests)}
