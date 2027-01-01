@@ -12,10 +12,14 @@ import {
   getStoredUserEmail,
   setUnauthorizedHandler,
 } from '../api/client';
+import { getAccount } from '../api/account';
 import { useToast } from '../components/ui/Toast';
 
 interface AuthContextValue {
   userEmail: string | null;
+  /** Null until it is known, and when the account has none. */
+  fullName: string | null;
+  setFullName: (name: string | null) => void;
   isAuthenticated: boolean;
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
@@ -27,6 +31,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [userEmail, setUserEmail] = useState<string | null>(() => getStoredUserEmail());
+  const [fullName, setFullName] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const { showToast } = useToast();
 
@@ -59,6 +64,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
     return () => setUnauthorizedHandler(null);
   }, [logout]);
+
+  useEffect(() => {
+    let left = false;
+    setFullName(null);
+    if (!userEmail) return;
+    getAccount()
+      .then((me) => !left && setFullName(me?.full_name?.trim() || null))
+      .catch(() => undefined); // Then the first part of the email address stands for it.
+    return () => {
+      left = true;
+    };
+  }, [userEmail]);
 
   const login = useCallback(
     async (email: string, password: string) => {
@@ -116,6 +133,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     <AuthContext.Provider
       value={{
         userEmail,
+        fullName,
+        setFullName,
         isAuthenticated: Boolean(userEmail),
         loading,
         login,

@@ -28,12 +28,13 @@ from app.api.seo import router as seo_router
 from app.api.test_cases import router as test_cases_router
 from app.api.batch_results import router as batch_results_router
 from app.config import settings
-from app.database.session import check_database_connection
+from app.database.session import SessionLocal, check_database_connection
 from app.schemas.common import ErrorDetail, ErrorResponse, HealthResponse
 from app.security.credential_vault import SecretRedactionFilter
 from app.security.execution_policy import ExecutionPolicyError
 from app.security.target_validation import TargetValidationError
 from app.services.test_validator import TestValidationError
+from app.services.worker_status import worker_is_running
 
 logging.getLogger().addFilter(SecretRedactionFilter())
 logger = logging.getLogger(__name__)
@@ -138,7 +139,8 @@ async def validation_exception_handler(
         error=ErrorDetail(
             code="VALIDATION_ERROR",
             message="Request validation failed",
-            details=jsonable_encoder(exc.errors()),  # an error of a custom check holds an exception object
+            # Without what was typed: it may be a password. An error of a custom check holds an exception object.
+            details=jsonable_encoder([{k: v for k, v in e.items() if k != "input"} for e in exc.errors()]),
         )
     )
     return JSONResponse(
@@ -222,14 +224,14 @@ def health_check() -> JSONResponse:
     except Exception:
         components["redis"] = "unavailable"
 
-    # Celery worker ping (best effort, short timeout)
-    try:
-        from app.workers.celery_app import celery_app
-
-        insp = celery_app.control.inspect(timeout=0.5)
-        active_workers = insp.ping() if components["redis"] == "connected" else None
-        components["celery"] = "connected" if active_workers else "no_workers_or_unavailable"
-    except Exception:
+    # A running worker. "unknown": Redis works, but does not tell who waits on it.
+    if components["redis"] == "connected":
+        try:
+            with SessionLocal() as db:
+                components["celery"] = "connected" if worker_is_running(r, db) else "no_workers_or_unavailable"
+        except Exception:
+            components["celery"] = "unknown"
+    else:
         components["celery"] = "unavailable"
 
     # Playwright package availability check

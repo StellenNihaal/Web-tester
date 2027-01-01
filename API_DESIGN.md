@@ -23,11 +23,15 @@
 
 **Signing in**: every `/api/v1` address except `auth/register`, `auth/login` and `auth/logout` needs the `wt_session` cookie that a login sets. Without it the answer is 401, in every `APP_ENV`. An `X-User-Email` header is ignored. With `SIGNUP_OPEN=false`, `auth/register` answers 403 and creates no account.
 
+**Own account**: `GET /api/v1/auth/me` is the signed-in user. `PATCH /api/v1/auth/me` (`{full_name}`) changes the name and nothing else. `POST /api/v1/auth/password` (`{current_password, new_password}`, at least 8 characters) sets a new password: this session gets a new cookie, every other one ends with 401. A wrong current password is a `400`, not a `401`, because the session is fine. Both are audit-logged, without the values.
+
+**Refused input**: a 422 names the field and the reason in `error.details`, never what was typed, as that may be a password.
+
 ### 2.1 System & Health (`app/main.py`)
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/` | Service banner |
-| `GET` | `/health` | Liveness & DB/Redis connectivity status |
+| `GET` | `/health` | Liveness, and `components`: `database`, `redis`, `storage`, `playwright`, and `celery` (`connected` when a worker waits on the queue or a running job has a fresh heartbeat) |
 
 ### 2.2 Projects (`app/api/projects.py`)
 | Method | Path | Description |

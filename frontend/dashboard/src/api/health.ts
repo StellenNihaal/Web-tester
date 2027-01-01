@@ -3,6 +3,8 @@ export interface HealthStatus {
   app_name: string;
   environment: string;
   database: string;
+  /** State of each part: database, redis, celery, playwright, storage. */
+  components?: Record<string, string>;
   error?: string | null;
 }
 

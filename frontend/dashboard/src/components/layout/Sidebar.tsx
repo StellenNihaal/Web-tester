@@ -25,7 +25,6 @@ import {
   X,
 } from 'lucide-react';
 import { listSessions, onSessionsChanged, type ChatSessionSummary } from '../../api/chatApi';
-import { apiRequest } from '../../api/client';
 import type { ProjectOverview } from '../../api/projectHomeApi';
 import { listProjects, type Project } from '../../api/projects';
 import { useAuth } from '../../auth/AuthContext';
@@ -252,24 +251,12 @@ function TabMenu({ menu, projectId, onBack, onClick }: { menu: Submenu; projectI
 }
 
 function UserBox({ apiHealthy }: { apiHealthy?: boolean | null }) {
-  const { userEmail, logout } = useAuth();
+  const { userEmail, fullName, logout } = useAuth();
   const navigate = useNavigate();
   const [theme, setTheme] = useTheme();
   const [open, setOpen] = useState(false);
-  const [fullName, setFullName] = useState<string | null>(null);
   const box = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    let left = false;
-    setFullName(null);
-    if (!userEmail) return;
-    apiRequest<{ full_name?: string | null }>('/api/v1/auth/me')
-      .then((me) => !left && setFullName(me?.full_name?.trim() || null))
-      .catch(() => undefined); // Then the first part of the email address stands there.
-    return () => {
-      left = true;
-    };
-  }, [userEmail]);
   const name = fullName ?? userEmail?.split('@')[0] ?? 'Guest';
 
   useEffect(() => {

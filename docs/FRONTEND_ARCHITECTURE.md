@@ -7,11 +7,11 @@
 - **Reusable UI Kit (`components/ui/`)**: `Button.tsx`, `Card.tsx`, `Feedback.tsx`, `FormInputs.tsx`, `Modal.tsx`, `Panels.tsx` (messages, job progress, foldable cards and groups, result bars, number strips), `Table.tsx`, `Toast.tsx`.
 - **Page layout rules**: the list a user works with comes first; forms used once (login, generating tests, adding endpoints) fold away when there is already something saved or listed, and keep what was typed. Runs and reports are named by test batch, with the run number small. Titles are shown without their bracketed code (`plainTitle`) and states in plain words (`statusLabel`). Technical data is behind a "Technical details" or "More options" line.
 - **Global State & Auth**:
-  - `auth/AuthContext.tsx`: session state (`wt_session` cookie + `sessionStorage` email), login/register/logout.
+  - `auth/AuthContext.tsx`: session state (`wt_session` cookie + `sessionStorage` email), the user's name, login/register/logout.
   - `theme.ts` + `index.css`: five looks, "Studio" (default: near-black sidebar, warm paper, serif titles, black main buttons, deep teal accent), "Soft Light" (off-white, grey and soft blue; large cards, segmented controls via `wt-segmented`/`wt-segment`, filled form fields, spacious type-led layout), "Glass" (frosted see-through panels on a soft colour backdrop, floating sidebar and top bar), "Indigo Studio" and "Classic", picked in the Look menu at the bottom of the sidebar and kept in `localStorage` (`wt-look`). Indigo Studio sets `html[data-theme='indigo']`, which swaps Tailwind's blue and slate colour variables for violet and an indigo grey, and reshapes the shared parts through `wt-*` class hooks (sidebar, top bar, cards, buttons, tables, windows). Pages and behaviour are the same in each. `Modal` renders through a portal on `document.body`, so a frosted (backdrop-filter) panel never traps a window inside itself.
   - `context/BackgroundJobsContext.tsx`: polls `/api/v1/jobs/active` independently of route navigation, handles tab visibility throttling, and fires deduplicated completion/failure toasts. `testsInRuns` (components/testing/grouping.ts) reads the `test_case_ids` of active run jobs, so a test already running shows "Running" and cannot be started again. `runningRuns.ts` matches each active run job to its run by `result_reference.run_id`.
 - **Feature Pages (`pages/`)**:
-  - `StartPage.tsx`, `ProjectHome.tsx`, `ChatPage.tsx`, `ActivityPage.tsx`, `SchedulesPage.tsx`, `DashboardPage.tsx`, `ProjectsPage.tsx`, `SettingsPage.tsx` (user menu in the top bar), `LoginPage.tsx`, and `OldAddress.tsx`
+  - `StartPage.tsx`, `ProjectHome.tsx`, `ChatPage.tsx`, `ActivityPage.tsx`, `SchedulesPage.tsx`, `DashboardPage.tsx`, `ProjectsPage.tsx`, `SettingsPage.tsx`, `LoginPage.tsx`, and `OldAddress.tsx`
   - There are no separate Frontend Testing, Backend Testing or SEO Testing modules any more. Everything about a project is a tab next to its conversation.
 - **Tabs of a project** (`components/chat/DetailsPanel.tsx`; the tools behind them are in `components/project/`). Each tab is `?tab=`; `places.ts` builds the addresses, `usePanel.ts` reads them:
 
@@ -30,6 +30,7 @@
   | `code` | `CodePanel.tsx` | Code analysis |
   | `insights`, `sources` | `components/chat/` | Results over time; code and documents |
   | `general`, `environment`, `behavior`, `files`, `github` | `components/settings/` | Settings |
+- **App settings** (`/settings?section=`, parts in `components/appSettings/`): `account` (name, password, sign out), `appearance` (look), `models` (which AI services have a key, from `GET /ai/models`), `projects` (links to the settings tabs of each project) and `status` (`GET /health` in plain words). Nothing that belongs to one project is edited here.
 
   The tools lay themselves out by the width of the panel (container queries), not of the window, because the panel can be dragged.
 - **Writing tests** (`components/project/GenerateTests.tsx`): the card "Write new tests" of the Website and API tabs, for all or for the ticked pages or endpoints. `useFinishedJob.ts` loads tests and numbers again when a job of the project ends.

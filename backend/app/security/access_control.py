@@ -59,11 +59,17 @@ def verify_password(password: str, stored_hash: str) -> bool:
     return hmac.compare_digest(computed, expected)
 
 
+def _password_mark(user: User) -> str:
+    """Changes with the password, so that a new password ends every older session. Says nothing about the password."""
+    return hmac.new(_session_secret(), user.hashed_password.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+
+
 def create_session_token(user: User, ttl_seconds: int = SESSION_TTL_SECONDS) -> str:
     """Create an HMAC-SHA256 signed session cookie token."""
     payload = {
         "uid": user.id,
         "email": user.email,
+        "pw": _password_mark(user),
         "exp": int(time.time()) + ttl_seconds,
     }
     raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
@@ -109,6 +115,12 @@ def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User session is no longer active.",
+        )
+    # Sessions from before this check have no mark. They end by themselves within a day.
+    if "pw" in claims and not hmac.compare_digest(str(claims["pw"]), _password_mark(user)):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="The password was changed. Please sign in again.",
         )
     return user
 

@@ -87,7 +87,7 @@ def batch_overview(db: Session, project_id: int, module_type: str) -> list[dict[
     for batch in found.values():
         if batch["number"] == 0:
             batch["test_case_count"] = _job_of(db, project_id, module_type, 0)[1]
-    return sorted(found.values(), key=lambda b: b["last_run_at"] or datetime.min, reverse=True)
+    return sorted(found.values(), key=lambda b: (b["last_run_at"] or datetime.min, b["number"]), reverse=True)
 
 
 def batch_results(db: Session, project_id: int, module_type: str, number: int) -> dict[str, Any]:

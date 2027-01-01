@@ -1,7 +1,7 @@
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -29,6 +29,22 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: str = Field(..., min_length=3, max_length=255)
     password: str = Field(..., min_length=1, max_length=128)
+
+
+class ProfileUpdate(BaseModel):
+    full_name: str = Field(..., max_length=150)
+
+    @field_validator("full_name")
+    @classmethod
+    def _not_empty(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Enter a name.")
+        return value.strip()
+
+
+class PasswordChange(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=8, max_length=128)
 
 
 class UserSessionInfo(BaseModel):
@@ -150,3 +166,39 @@ def logout_user(response: Response) -> dict[str, str]:
 @router.get("/me", response_model=UserSessionInfo)
 def get_me(current_user: User = Depends(get_current_user)) -> User:
     return current_user
+
+
+@router.patch("/me", response_model=UserSessionInfo)
+def update_me(
+    payload: ProfileUpdate, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)
+) -> User:
+    current_user.full_name = payload.full_name
+    record_audit_event(
+        db, user_id=current_user.id, project_id=None, action="auth.profile_changed", entity_type="user", entity_id=current_user.id
+    )
+    db.commit()
+    db.refresh(current_user)
+    return current_user
+
+
+@router.post("/password", response_model=AuthSessionResponse)
+def change_password(
+    payload: PasswordChange,
+    response: Response,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> AuthSessionResponse:
+    """Ends the sessions on other devices. This one goes on with a new cookie."""
+    # 400, not 401: the session is fine, and the dashboard signs out at a 401.
+    if not verify_password(payload.current_password, current_user.hashed_password):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The current password is not correct.")
+    if payload.new_password == payload.current_password:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The new password is the same as the current one.")
+    current_user.hashed_password = hash_password(payload.new_password)
+    record_audit_event(
+        db, user_id=current_user.id, project_id=None, action="auth.password_changed", entity_type="user", entity_id=current_user.id
+    )
+    db.commit()
+    db.refresh(current_user)
+    _set_session_cookie(response, current_user)
+    return AuthSessionResponse(user=UserSessionInfo.model_validate(current_user))
