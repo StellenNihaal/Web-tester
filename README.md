@@ -1,6 +1,6 @@
 # WebTester AI
 
-**Paste the address of a website. WebTester AI explores it, writes tests, runs them in a real browser while you watch, and explains what is broken and how to fix it.**
+**WebTester AI explores it, writes tests, runs them in a real browser while you watch, and explains what is broken and how to fix it.**
 
 You work with it in a chat, in your own words. It runs on your own computer or server.
 
