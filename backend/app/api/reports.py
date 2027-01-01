@@ -1,12 +1,10 @@
 from datetime import datetime
-from pathlib import Path
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
-from app.config import settings
 from app.database.session import get_db
 from app.models.execution import TestResult, TestRun
 from app.models.project import Project
@@ -20,6 +18,7 @@ from app.schemas.reporting import (
     ExecutionTestCaseResultSchema,
 )
 from app.security.access_control import get_current_user, record_audit_event, verify_project_access
+from app.services.evidence_files import stored_file
 from app.services.report_generator import ReportGeneratorService, fix_places, fix_text
 
 router = APIRouter(tags=["reports"])
@@ -190,9 +189,8 @@ def get_evidence_artifact(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Associated test run not found")
     verify_project_access(_get_project_or_404(run.project_id, db), current_user)
 
-    storage_root = Path(settings.STORAGE_DIR).resolve()
-    target_path = (storage_root / artifact.file_path).resolve()
-    if not target_path.is_relative_to(storage_root) or not target_path.exists():
+    target_path = stored_file(artifact.file_path)
+    if target_path is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence file not found")
 
     return FileResponse(path=str(target_path), media_type=artifact.mime_type)

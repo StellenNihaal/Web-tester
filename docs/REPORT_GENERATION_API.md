@@ -149,7 +149,7 @@ Each test case result is assigned a `failure_category`:
 
 ## 5. Export Functionality
 
-- **PDF (`format=pdf`)**: Returns `application/pdf` with `Content-Disposition: attachment; filename="execution_{run_id}_report.pdf"` rendered as a multi-page report with word-wrapped text (no truncated error messages) covering:
+- **PDF (`format=pdf`)**: Returns `application/pdf` with `Content-Disposition: attachment; filename="execution_{run_id}_report.pdf"`: an A4 report with the verdict, each problem with its screenshot, and a table of all tests. It contains screenshots of the website, also of pages behind the login. Videos, traces and full messages stay in the online report and the JSON export.
   1. Execution overview
   2. Test statistics
   3. Test result distribution bar chart

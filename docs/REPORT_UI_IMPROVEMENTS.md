@@ -51,7 +51,7 @@ The Execution Report detail experience (`frontend/dashboard/src/pages/ExecutionR
   6. Execution Completed (`end_time`, `overall_status`, `total_duration_ms`)
 
 ### G. Multi-Page PDF Report Design
-- Styled dark header banner, 5-card statistics grid, stacked distribution bar chart, separate timing breakdown, wrapped per-test details with complete error messages, failed/blocked analysis, separated confirmed bugs vs. suspected failures, evidence references, and page numbers + generation timestamps in the footer.
+- Replaced by the design described in [REPORTING_ARCHITECTURE.md](REPORTING_ARCHITECTURE.md).
 
 ---
 

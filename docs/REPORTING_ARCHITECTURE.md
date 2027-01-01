@@ -18,5 +18,5 @@ flowchart LR
 
 ## 2. Classification & Accuracy Rules
 - `generate_for_run` creates `BugReport`s **strictly** for `TestResult.status == "failed"`. Execution errors (`status == "error"` — navigation timeouts, hidden/missing/disabled/covered locators, browser crashes) are classified as `BLOCKED` or `INFRASTRUCTURE_ERROR` and never become confirmed bugs.
-- `export_execution_report_pdf` generates a multi-page ReportLab PDF with a styled header banner, 5-card statistics grid, distribution bar, separate timing breakdown, word-wrapped test details, failure analysis, and evidence references.
+- `export_execution_report_pdf` (`services/run_report_pdf.py`) makes the PDF of a run on A4: the verdict with a bar of all results, what needs attention, each problem once (reason, expected and actual, suggested fix, steps, its last screenshot), a table of all tests, and times. The bug list and the SEO report use the same look and building blocks (`services/pdf_kit.py`). Screenshots are made smaller and only the top of a long page is shown; at most 40 are included. Steps never tell what was typed. The built-in PDF fonts have western letters only, so other alphabets are replaced by a short note.
 - Authorized evidence streaming (`/api/v1/evidence/{artifact_id}`) enforces `verify_project_access` and `Path.resolve().relative_to(STORAGE_DIR)` path-traversal protection.

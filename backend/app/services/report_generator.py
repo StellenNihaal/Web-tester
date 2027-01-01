@@ -7,10 +7,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from openpyxl import Workbook
-from reportlab.lib import colors
-from reportlab.lib.pagesizes import letter
-from reportlab.lib.utils import simpleSplit
-from reportlab.pdfgen import canvas
+from reportlab.platypus import Paragraph, Spacer
 from sqlalchemy.orm import Session, joinedload
 
 from app.config import settings
@@ -43,6 +40,8 @@ from app.services.fix_suggester import (
     suggest_by_rules,
 )
 from app.services import ai_models
+from app.services import pdf_kit as kit
+from app.services.run_report_pdf import run_report_pdf
 from app.services.test_generator import GeminiClient, ai_is_configured
 
 logger = logging.getLogger(__name__)
@@ -253,43 +252,34 @@ class ReportGeneratorService:
         )
 
     def export_pdf(self, project: Project, reports: list[BugReport]) -> bytes:
-        """Render project bug reports as a PDF document."""
-        buffer = io.BytesIO()
-        c = canvas.Canvas(buffer, pagesize=letter)
-        width, height = letter
-        y = height - 50
-
-        c.setFont("Helvetica-Bold", 14)
-        c.drawString(40, y, f"Bug Report Summary - {project.name}")
-        y -= 24
-        c.setFont("Helvetica", 10)
-        c.drawString(40, y, f"Target: {project.base_url} | Total Reports: {len(reports)}")
-        y -= 28
-
-        for idx, rep in enumerate(reports, start=1):
-            fix_lines = simpleSplit(f"Suggested fix: {fix_text(rep.details_json)}", "Helvetica", 9, width - 92)[:8]
-            if where := fix_places(rep.details_json):
-                fix_lines += simpleSplit(f"In the code: {where}", "Helvetica", 9, width - 92)[:3]
-            if y < 100 + 12 * len(fix_lines):
-                c.showPage()
-                y = height - 50
-            c.setFont("Helvetica-Bold", 10)
-            c.drawString(40, y, f"{idx}. [{rep.severity.upper()}] [{rep.module_type}] {rep.title[:80]}")
-            y -= 15
-            c.setFont("Helvetica", 9)
-            c.drawString(52, y, f"Target: {rep.route_or_endpoint[:90]} | Status: {rep.status} | {'Confirmed' if rep.confirmation else 'Possible bug'}")
-            y -= 13
-            c.drawString(52, y, f"Expected: {rep.expected_result[:90]}")
-            y -= 13
-            c.drawString(52, y, f"Actual: {rep.actual_result[:90]}")
-            for line in fix_lines if fix_text(rep.details_json) else []:
-                y -= 12
-                c.drawString(52, y, line)
-            y -= 20
-
-        c.save()
-        buffer.seek(0)
-        return buffer.getvalue()
+        """The bugs of a project as a PDF, the serious ones first."""
+        rank = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+        color = {"critical": kit.RED, "high": kit.RED, "medium": kit.AMBER, "low": kit.GREY}
+        confirmed = sum(1 for r in reports if r.confirmation)
+        story: list[Any] = [
+            *kit.title_block("Bug report", project.name, project.base_url),
+            kit.figures([
+                ("Bugs", len(reports), kit.INK), ("Confirmed", confirmed, kit.RED if confirmed else kit.INK),
+                ("Critical or high", sum(1 for r in reports if rank.get(r.severity, 3) < 2), kit.INK),
+                ("Still open", sum(1 for r in reports if r.status == "open"), kit.INK),
+                ("Resolved", sum(1 for r in reports if r.status == "resolved"), kit.GREEN),
+            ]),
+        ]
+        if not reports:
+            story += [*kit.heading("No bugs"), Paragraph("The tests of this project have found no bugs so far.", kit.BODY)]
+        for number, rep in enumerate(sorted(reports, key=lambda r: rank.get(r.severity, 3)), start=1):
+            badges = [
+                kit.Badge(rep.severity.capitalize(), color.get(rep.severity, kit.GREY)),
+                kit.Badge("Confirmed" if rep.confirmation else "Possible bug", kit.RED if rep.confirmation else kit.AMBER),
+                kit.Badge(rep.status.capitalize(), kit.GREEN if rep.status == "resolved" else kit.GREY),
+            ]
+            about = [f"Bug {rep.id}", "API" if rep.module_type == "backend" else "Website", rep.route_or_endpoint, kit.when(rep.created_at)]
+            proof = [Paragraph(kit.safe(rep.confirmation), kit.BODY), Spacer(1, 5)] if rep.confirmation else []
+            story.append(kit.together([
+                *kit.item_head(badges, f"{number}. {kit.plain_title(rep.title)}", about), *proof, kit.compared(rep.expected_result, rep.actual_result),
+                *kit.fix_box(fix_text(rep.details_json), fix_places(rep.details_json)),
+            ]))
+        return kit.build(story, title="Bug report", footer=f"{project.name}  ·  created {kit.when(utc_now())}")
 
     def export_excel(self, project: Project, reports: list[BugReport]) -> bytes:
         """Render project bug reports as an Excel (.xlsx) workbook."""
@@ -888,293 +878,7 @@ class ReportGeneratorService:
         return items
 
     def export_execution_report_pdf(self, report: ExecutionReportResponse) -> bytes:
-        """Render an ExecutionReportResponse as a multi-page structured PDF document."""
-        buffer = io.BytesIO()
-        c = canvas.Canvas(buffer, pagesize=letter)
-        page_w, page_h = letter
-        margin_x = 42
-        max_text_w = page_w - (margin_x * 2)
-        y = page_h - 52
-        page_num = 1
-
-        def _fmt_ms(val: int | None) -> str:
-            return f"{val} ms" if val is not None else "N/A"
-
-        def _draw_footer() -> None:
-            c.setFont("Helvetica", 8)
-            c.setFillColor(colors.grey)
-            c.drawString(
-                margin_x,
-                28,
-                f"Execution #{report.summary.execution_id} - {report.summary.project_name} | Generated {report.generated_at.strftime('%Y-%m-%d %H:%M:%S')} UTC",
-            )
-            c.drawRightString(page_w - margin_x, 28, f"Page {page_num}")
-            c.setFillColor(colors.black)
-
-        def _ensure_space(needed: int = 24) -> None:
-            nonlocal y, page_num
-            if y - needed < 48:
-                _draw_footer()
-                c.showPage()
-                page_num += 1
-                y = page_h - 52
-
-        def draw_section_header(title: str) -> None:
-            nonlocal y
-            _ensure_space(34)
-            y -= 6
-            c.setFillColor(colors.HexColor("#1E293B"))
-            c.setFont("Helvetica-Bold", 12)
-            c.drawString(margin_x, y, title)
-            y -= 5
-            c.setStrokeColor(colors.HexColor("#CBD5E1"))
-            c.line(margin_x, y, page_w - margin_x, y)
-            c.setFillColor(colors.black)
-            y -= 14
-
-        def draw_wrapped(
-            text: str,
-            *,
-            bold: bool = False,
-            size: int = 9,
-            indent: int = 0,
-            gap: int = 12,
-            color: Any = colors.black,
-        ) -> None:
-            nonlocal y
-            font_name = "Helvetica-Bold" if bold else "Helvetica"
-            avail_w = max(100, max_text_w - indent)
-            lines = simpleSplit(str(text or ""), font_name, size, avail_w) or [""]
-            c.setFillColor(color)
-            for line in lines:
-                _ensure_space(gap + 4)
-                c.setFont(font_name, size)
-                c.drawString(margin_x + indent, y, line)
-                y -= gap
-            c.setFillColor(colors.black)
-
-        s = report.summary
-        st = report.statistics
-        tm = s.timing
-
-        # 1. Execution Overview Header Banner
-        c.setFillColor(colors.HexColor("#0F172A"))
-        c.roundRect(margin_x, y - 34, max_text_w, 42, 6, stroke=0, fill=1)
-        c.setFillColor(colors.white)
-        c.setFont("Helvetica-Bold", 14)
-        c.drawString(margin_x + 12, y - 10, f"Test Execution Report #{s.execution_id} - {s.project_name}")
-        c.setFont("Helvetica", 9)
-        c.drawString(
-            margin_x + 12,
-            y - 26,
-            f"Env: {s.environment.upper()} | Type: {s.execution_type.upper()} | Status: {s.overall_status.upper()}",
-        )
-        c.setFillColor(colors.black)
-        y -= 48
-        draw_section_header("1. Execution Overview")
-        draw_wrapped(f"Project: {s.project_name} (ID: {s.project_id}) | Environment: {s.environment}", bold=True)
-        draw_wrapped(f"Target URL: {s.website_url}")
-        draw_wrapped(
-            f"Queued: {s.queued_at.isoformat() if s.queued_at else 'N/A'} | "
-            f"Start Time: {s.start_time.isoformat() if s.start_time else 'N/A'} | "
-            f"End Time: {s.end_time.isoformat() if s.end_time else 'N/A'}"
-        )
-
-        # 2. Test Statistics Cards Grid
-        draw_section_header("2. Test Statistics")
-        _ensure_space(46)
-        stat_boxes = [
-            ("TOTAL", str(st.total_test_cases), "#334155"),
-            ("PASSED", f"{st.passed_tests} ({st.pass_percentage}%)", "#16A34A"),
-            ("FAILED", f"{st.failed_tests} ({st.failure_percentage}%)", "#DC2626"),
-            ("BLOCKED", str(st.blocked_tests), "#D97706"),
-            ("CONF. BUGS", str(st.confirmed_bugs), "#991B1B"),
-        ]
-        box_gap = 6
-        box_w = (max_text_w - box_gap * (len(stat_boxes) - 1)) / len(stat_boxes)
-        box_h = 34
-        for idx_b, (b_label, b_val, b_hex) in enumerate(stat_boxes):
-            bx = margin_x + idx_b * (box_w + box_gap)
-            c.setFillColor(colors.HexColor("#F8FAFC"))
-            c.setStrokeColor(colors.HexColor("#CBD5E1"))
-            c.roundRect(bx, y - box_h, box_w, box_h, 4, stroke=1, fill=1)
-            c.setFillColor(colors.HexColor(b_hex))
-            c.setFont("Helvetica-Bold", 7)
-            c.drawString(bx + 6, y - 12, b_label)
-            c.setFont("Helvetica-Bold", 11)
-            c.drawString(bx + 6, y - 27, b_val)
-        c.setFillColor(colors.black)
-        y -= box_h + 12
-        draw_wrapped(
-            f"Executed: {st.executed_test_cases} | Skipped: {st.skipped_tests} | "
-            f"Inconclusive: {st.inconclusive_tests} | Infrastructure Errors: {st.infrastructure_errors} | "
-            f"Suspected Failures: {st.suspected_failures}"
-        )
-
-        # 3. Test Result Distribution
-        draw_section_header("3. Test Result Distribution")
-        total_for_bar = max(1, st.total_test_cases)
-        bar_w = max_text_w
-        bar_h = 14
-        _ensure_space(36)
-        segments = [
-            ("Passed", st.passed_tests, colors.HexColor("#16A34A")),
-            ("Failed", st.failed_tests, colors.HexColor("#DC2626")),
-            ("Blocked", st.blocked_tests, colors.HexColor("#D97706")),
-            ("Infra Error", st.infrastructure_errors, colors.HexColor("#9333EA")),
-            ("Skipped", st.skipped_tests, colors.HexColor("#64748B")),
-            ("Inconclusive", st.inconclusive_tests, colors.HexColor("#2563EB")),
-        ]
-        if st.total_test_cases == 0:
-            c.setFillColor(colors.HexColor("#E2E8F0"))
-            c.rect(margin_x, y - bar_h, bar_w, bar_h, stroke=0, fill=1)
-        else:
-            cursor_x = margin_x
-            for _, count, seg_color in segments:
-                if count <= 0:
-                    continue
-                seg_w = (count / total_for_bar) * bar_w
-                c.setFillColor(seg_color)
-                c.rect(cursor_x, y - bar_h, seg_w, bar_h, stroke=0, fill=1)
-                cursor_x += seg_w
-        c.setFillColor(colors.black)
-        y -= bar_h + 12
-        legend_parts = [f"{label}: {count}" for label, count, _ in segments if count > 0]
-        draw_wrapped("Distribution: " + (", ".join(legend_parts) if legend_parts else "No test cases recorded"))
-
-        # 4. Execution Timing Information
-        draw_section_header("4. Execution Timing Information")
-        draw_wrapped(
-            f"Queue Wait Time: {_fmt_ms(tm.queue_wait_ms)} | "
-            f"Overall Execution Duration: {_fmt_ms(tm.overall_execution_duration_ms)}"
-        )
-        draw_wrapped(
-            f"Sum of Individual Test Durations: {_fmt_ms(tm.sum_test_durations_ms)} | "
-            f"Browser Init / Teardown / Overhead: {_fmt_ms(tm.browser_and_overhead_ms)}"
-        )
-
-        # 5. Individual Test Case Details
-        draw_section_header(f"5. Individual Test Case Details ({len(report.test_case_results)})")
-        if not report.test_case_results:
-            draw_wrapped("No test case results recorded for this execution.", indent=8)
-        for idx, tc in enumerate(report.test_case_results, start=1):
-            _ensure_space(60)
-            code_label = tc.test_code or f"TC-{tc.test_case_id}"
-            draw_wrapped(
-                f"{idx}. [{tc.failure_category}] {code_label} - {tc.test_title}",
-                bold=True,
-                size=9,
-                indent=6,
-            )
-            draw_wrapped(
-                f"Status: {tc.execution_status.upper()} | Priority: {tc.priority or 'N/A'} | "
-                f"Type: {tc.test_type} | Duration: {_fmt_ms(tc.execution_duration_ms)}",
-                indent=14,
-            )
-            draw_wrapped(f"Target: {tc.related_target}", indent=14)
-            if tc.relevant_action:
-                draw_wrapped(f"Relevant Action: {tc.relevant_action}", indent=14)
-            if tc.started_at or tc.ended_at:
-                draw_wrapped(
-                    f"Started: {tc.started_at.isoformat() if tc.started_at else 'N/A'} | "
-                    f"Ended: {tc.ended_at.isoformat() if tc.ended_at else 'N/A'}",
-                    indent=14,
-                )
-            draw_wrapped(f"Expected: {tc.expected_result or 'N/A'}", indent=14)
-            draw_wrapped(f"Actual: {tc.explanation or tc.actual_result or 'N/A'}", indent=14)
-            if tc.error_message:
-                draw_wrapped(
-                    f"Error: {tc.error_message}",
-                    indent=14,
-                    color=colors.HexColor("#991B1B"),
-                )
-            y -= 4
-
-        # 6. Failed and Blocked Test Analysis
-        bf = report.bugs_and_failures
-        draw_section_header(f"6. Failed and Blocked Test Analysis ({len(bf.failed_test_cases)})")
-        if not bf.failed_test_cases:
-            draw_wrapped("No failed, blocked, or errored test cases in this execution.", indent=8)
-        for item in bf.failed_test_cases:
-            draw_wrapped(
-                f"- [{item.failure_category}] {item.test_code or f'TC-{item.test_case_id}'}: {item.test_title} "
-                f"(Target: {item.related_target})",
-                bold=True,
-                indent=8,
-            )
-            if item.explanation or item.error_message or item.actual_result:
-                draw_wrapped(
-                    f"Reason: {item.explanation or item.error_message or item.actual_result}",
-                    indent=16,
-                )
-
-        # 7. Confirmed Bugs and Suspected Failures
-        draw_section_header(
-            f"7. Confirmed Bugs ({len(bf.confirmed_bugs)}) and Suspected Failures ({len(bf.suspected_failures)})"
-        )
-        if not bf.confirmed_bugs and not bf.suspected_failures:
-            draw_wrapped("No confirmed bugs or suspected failures recorded.", indent=8)
-        if bf.confirmed_bugs:
-            draw_wrapped("Confirmed Bugs:", bold=True, indent=6)
-            for bug in bf.confirmed_bugs:
-                draw_wrapped(
-                    f"- Bug #{bug.bug_id} [{bug.severity.upper()} / {bug.status}] {bug.title} -> {bug.related_target}",
-                    indent=14,
-                )
-                if bug.failure_reason or bug.actual_behavior:
-                    draw_wrapped(f"Details: {bug.failure_reason or bug.actual_behavior}", indent=22)
-                if bug.suggested_fix:
-                    draw_wrapped(f"Suggested fix: {bug.suggested_fix}", indent=22)
-                if bug.code_places:
-                    draw_wrapped(f"In the code: {bug.code_places}", indent=22)
-        if bf.suspected_failures:
-            draw_wrapped("Suspected Failures (Pending Triage):", bold=True, indent=6)
-            for sf in bf.suspected_failures:
-                draw_wrapped(
-                    f"- [{sf.execution_status.upper()}] {sf.test_title} -> {sf.related_target}",
-                    indent=14,
-                )
-                if sf.failure_reason or sf.actual_behavior:
-                    draw_wrapped(f"Details: {sf.failure_reason or sf.actual_behavior}", indent=22)
-
-        # 8. Screenshots and Evidence References
-        draw_section_header("8. Screenshots and Evidence References")
-        any_evidence = False
-        for tc in report.test_case_results:
-            ev = tc.evidence
-            has_any = (
-                ev.screenshots
-                or ev.videos
-                or ev.traces
-                or ev.console_logs
-                or ev.network_errors
-            )
-            if not has_any:
-                continue
-            any_evidence = True
-            draw_wrapped(
-                f"{tc.test_code or f'TC-{tc.test_case_id}'} - {tc.test_title}:",
-                bold=True,
-                indent=6,
-            )
-            if tc.screenshot_references:
-                draw_wrapped(f"Screenshots: {', '.join(tc.screenshot_references)}", indent=14)
-            if tc.video_reference:
-                draw_wrapped(f"Video: {tc.video_reference}", indent=14)
-            if tc.trace_reference:
-                draw_wrapped(f"Trace: {tc.trace_reference}", indent=14)
-            if ev.console_logs or ev.network_errors:
-                draw_wrapped(
-                    f"Console Errors: {len(ev.console_logs)} | Network Errors: {len(ev.network_errors)}",
-                    indent=14,
-                )
-        if not any_evidence:
-            draw_wrapped("No artifacts, console errors, or network errors recorded.", indent=8)
-
-        _draw_footer()
-        c.save()
-        buffer.seek(0)
-        return buffer.getvalue()
+        return run_report_pdf(report)
 
     def export_execution_report_csv(self, report: ExecutionReportResponse) -> bytes:
         """Render an ExecutionReportResponse as a UTF-8 CSV document."""

@@ -55,6 +55,31 @@ def _path(url: Any) -> str:
     return _clean(parts.path or "/")
 
 
+def describe_step(step: dict[str, Any]) -> str:
+    """One step of a test in plain words. What is typed is not told: it may be a password."""
+    action, url = str(step.get("action") or ""), step.get("url") or step.get("target")
+    if not action and step.get("method"):
+        return f"Send {_clean(step['method'])} {_clean(step.get('path') or step.get('url') or '/', 160)}"
+    code = re.search(r"""(?:name|id|placeholder|aria-label|title)[*^$~|]?=["']?([^"'\]]+)|#([\w-]+)""", str(step.get("selector") or ""))
+    item = _item(step)
+    if item == "an item that the test needs":
+        item = f"“{_clean(re.sub(r'[_.-]+', ' ', code[1] or code[2]))}”" if code else "an item on the page"
+    page = f"the page {_path(url)}" if url else "the page"
+    expected = _clean(step.get("expected_text") or step.get("expected_pattern") or "")
+    said = f" “{expected}”" if expected else " the expected text"
+    words = {
+        "navigate": f"Open {page}", "click": f"Click {item}", "double_click": f"Double-click {item}", "fill": f"Fill in {item}", "type": f"Fill in {item}",
+        "clear": f"Clear {item}", "select": f"Choose in {item}", "select_option": f"Choose in {item}", "check": f"Tick {item}", "uncheck": f"Untick {item}",
+        "toggle": f"Change {item}", "hover": f"Move the mouse over {item}", "press": "Press a key", "scroll": "Scroll down the page", "upload_file": f"Upload a file in {item}",
+        "download_file": f"Download the file from {item}", "screenshot": "Take a picture of the page", "restore_value": f"Put back the old setting of {item}",
+        "wait_for_text": f"Wait until the page shows{said}", "wait_for_url": f"Wait until {page} opens", "wait_for_selector": f"Wait until {item} appears", "wait_for_element": f"Wait until {item} appears",
+        "assert_visible": f"Check that {item} is shown", "assert_hidden": f"Check that {item} is not shown", "assert_text": f"Check that the page shows{said}",
+        "assert_url": f"Check that {page} is open", "assert_title": f"Check that the browser tab says{said}", "assert_enabled": f"Check that {item} can be used",
+        "assert_disabled": f"Check that {item} cannot be used", "assert_checked": f"Check that {item} is ticked", "check_responsive": "Check the page on a small screen",
+    }
+    return words.get(action) or _capital(action.replace("_", " ")) or "Step"
+
+
 def _capital(text: str) -> str:
     return text[:1].upper() + text[1:]
 

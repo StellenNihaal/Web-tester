@@ -1,107 +1,60 @@
 """SEO report as a file to send around: PDF to read, Excel to work through."""
 import io
 from typing import Any
-from xml.sax.saxutils import escape
 
 from openpyxl import Workbook
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.worksheet.worksheet import Worksheet
-from reportlab.lib import colors
-from reportlab.lib.pagesizes import A4
-from reportlab.lib.styles import ParagraphStyle
-from reportlab.lib.units import mm
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import Paragraph, Spacer
 
 from app.models.project import Project
 from app.models.seo import SeoReport
+from app.services import pdf_kit as kit
 
 SEVERITY_LABEL = {"high": "High", "medium": "Medium", "low": "Low"}
-_SEVERITY_COLOR = {"high": "#B91C1C", "medium": "#B45309", "low": "#475569"}
+_SEVERITY_COLOR = {"high": kit.RED, "medium": kit.AMBER, "low": kit.GREY}
 _PDF_PAGES_PER_PROBLEM = 15
-
-_TEXT = ParagraphStyle("text", fontName="Helvetica", fontSize=9, leading=12)
-_SMALL = ParagraphStyle("small", parent=_TEXT, fontSize=8, leading=10, textColor=colors.HexColor("#475569"), leftIndent=8)
-_TITLE = ParagraphStyle("title", parent=_TEXT, fontName="Helvetica-Bold", fontSize=16, leading=20)
-_HEADING = ParagraphStyle("heading", parent=_TEXT, fontName="Helvetica-Bold", fontSize=12, leading=16, spaceBefore=10)
-_PROBLEM = ParagraphStyle(
-    "problem", parent=_TEXT, fontName="Helvetica-Bold", fontSize=10, leading=13, spaceBefore=8, keepWithNext=1
-)
-
-
-def _pdf_text(text: Any) -> str:
-    """The fonts inside every PDF reader know western letters only; others become a question mark."""
-    return escape(str(text).encode("cp1252", "replace").decode("cp1252"))
 
 
 def export_pdf(project: Project, report: SeoReport) -> bytes:
     results = report.results
+    score_color = kit.GREEN if report.score >= 80 else kit.AMBER if report.score >= 50 else kit.RED
+    found = report.high_count + report.medium_count + report.low_count
     story: list[Any] = [
-        Paragraph(f"SEO report - {_pdf_text(project.name)}", _TITLE),
-        Paragraph(_pdf_text(project.base_url), _TEXT),
-        Paragraph(f"Checked on {report.created_at:%Y-%m-%d %H:%M} UTC", _TEXT),
-        Spacer(1, 4 * mm),
+        *kit.title_block("SEO report", project.name, project.base_url),
+        kit.figures([
+            ("Score of 100", report.score, score_color), ("Pages checked", report.pages_checked, kit.INK), ("High", report.high_count, kit.RED if report.high_count else kit.INK),
+            ("Medium", report.medium_count, kit.AMBER if report.medium_count else kit.INK), ("Low", report.low_count, kit.INK),
+        ]),
+        Spacer(1, 10),
     ]
-    numbers = Table(
-        [
-            ["Score", "Pages checked", "High", "Medium", "Low"],
-            [f"{report.score} / 100", report.pages_checked, report.high_count, report.medium_count, report.low_count],
-        ],
-        colWidths=[34 * mm] * 5,
-    )
-    numbers.setStyle(
-        TableStyle(
-            [
-                ("FONT", (0, 0), (-1, 0), "Helvetica", 8),
-                ("FONT", (0, 1), (-1, 1), "Helvetica-Bold", 13),
-                ("TEXTCOLOR", (0, 0), (-1, 0), colors.HexColor("#475569")),
-                ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
-                ("BOTTOMPADDING", (0, 1), (-1, 1), 8),
-            ]
-        )
-    )
-    story.append(numbers)
-
-    story.append(Paragraph("Problems", _HEADING))
-    if not results["problems"]:
-        story.append(Paragraph("No problems were found.", _TEXT))
-    for problem in results["problems"]:
-        color = _SEVERITY_COLOR[problem["severity"]]
+    if found:
+        story.append(kit.Bar([("High", report.high_count, kit.RED), ("Medium", report.medium_count, kit.AMBER), ("Low", report.low_count, kit.GREY)], kit.WIDTH))
+    story += kit.heading("Problems", "" if results["problems"] else "No problems were found.")
+    for number, problem in enumerate(results["problems"], start=1):
         places = problem["pages"]
-        story += [
-            Paragraph(
-                f'<font color="{color}">[{SEVERITY_LABEL[problem["severity"]]}]</font> {_pdf_text(problem["title"])}',
-                _PROBLEM,
-            ),
-            Paragraph(f"{_pdf_text(problem['area'])}. {_pdf_text(problem['why'])}", _TEXT),
-            Paragraph(f"<b>How to fix:</b> {_pdf_text(problem['fix'])}", _TEXT),
-        ]
+        badge = kit.Badge(SEVERITY_LABEL[problem["severity"]], _SEVERITY_COLOR[problem["severity"]])
+        story.append(kit.together([
+            *kit.item_head([badge], f"{number}. {problem['title']}", [problem["area"], kit.count(len(places), "page") if places else ""]),
+            Paragraph(kit.safe(problem["why"]), kit.BODY), *kit.fix_box(problem["fix"], label="HOW TO FIX"), Spacer(1, 6),
+        ]))
         for place in places[:_PDF_PAGES_PER_PROBLEM]:
-            detail = f" - {_pdf_text(place['detail'])}" if place.get("detail") else ""
-            story.append(Paragraph(f"{_pdf_text(place['url'])}{detail}", _SMALL))
+            detail = f" - {kit.safe(place['detail'])}" if place.get("detail") else ""
+            story.append(Paragraph(f'<font color="#3B3B37">{kit.safe(place["url"])}</font>{detail}', kit.SMALL))
         if len(places) > _PDF_PAGES_PER_PROBLEM:
-            story.append(
-                Paragraph(f"and {len(places) - _PDF_PAGES_PER_PROBLEM} more. The Excel file lists all of them.", _SMALL)
-            )
+            story.append(Paragraph(f"and {len(places) - _PDF_PAGES_PER_PROBLEM} more. The Excel file lists all of them.", kit.SMALL))
 
     if results.get("suggestions"):
-        story.append(Paragraph("Suggested by AI - read them before you use them", _HEADING))
+        story += kit.heading("Suggested by AI", "Read them before you use them.")
         for item in results["suggestions"]:
-            story += [
-                Paragraph(_pdf_text(item["url"]), _PROBLEM),
-                Paragraph(f"<b>Title:</b> {_pdf_text(item['title'])}", _TEXT),
-                Paragraph(f"<b>Description:</b> {_pdf_text(item['description'])}", _TEXT),
-            ]
+            story.append(kit.together([
+                Paragraph(kit.safe(item["url"]), kit.STRONG), Paragraph(f"<b>Title:</b> {kit.safe(item['title'])}", kit.BODY),
+                Paragraph(f"<b>Description:</b> {kit.safe(item['description'])}", kit.BODY), Spacer(1, 8),
+            ]))
     if results.get("notes"):
-        story.append(Paragraph("Good to know", _HEADING))
-        story += [Paragraph(_pdf_text(note), _TEXT) for note in results["notes"]]
-
-    buffer = io.BytesIO()
-    SimpleDocTemplate(
-        buffer, pagesize=A4, title="SEO report", leftMargin=18 * mm, rightMargin=18 * mm, topMargin=16 * mm,
-        bottomMargin=16 * mm,
-    ).build(story)
-    return buffer.getvalue()
+        story += [*kit.heading("Good to know"), *(Paragraph(kit.safe(note), kit.BODY) for note in results["notes"])]
+    return kit.build(story, title="SEO report", footer=f"{project.name}  ·  checked {kit.when(report.created_at)}")
 
 
 def _add_sheet(book: Workbook, name: str, widths: dict[str, int], rows: list[list[Any]]) -> None:

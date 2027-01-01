@@ -80,7 +80,7 @@ Web tester/
 │   │   │   ├── api_discovery.py
 │   │   │   ├── test_generator.py
 │   │   │   ├── test_validator.py
-│   │   │   ├── report_generator.py
+│   │   │   ├── report_generator.py, run_report_pdf.py, pdf_kit.py, evidence_files.py
 │   │   │   ├── seo_checker.py, seo_rules.py, seo_export.py
 │   │   │   ├── code_source.py, code_routes.py, code_rules.py, code_analyzer.py
 │   │   │   ├── fix_suggester.py
@@ -139,7 +139,7 @@ Web tester/
    - **Result review (`services/result_review.py`)**: after each browser test the AI compares the goal of the test with what each step did and what the website said (`AI_RESULT_REVIEW`). It is asked only about results in doubt: a failure, a block, a step that did not work, or a pass while the page still shows an error message or a field marked wrong. A clean pass costs no AI request, so the AI's daily limit is kept for writing tests. It only gives an opinion (`yes`, `no`, `unsure`), which counts only when the words it quotes were on the page. `no` turns a pass into a pass with warnings; `yes` turns a wrong-words check into inconclusive instead of a bug, and a missed action into a pass with warnings when every check passed. It never gives a clean pass, never reports a bug, and never adds or runs a step. Without an answer the result stays as it is.
    - **Backend Executor**: Verifies `approval_status == "approved"`, executes HTTP calls via Playwright `APIRequestContext` with timeouts, rate limits, and destructive-operation guards.
 8. **Evidence Manager (`automation/evidence_collector.py`)**: Saves screenshots, `.webm` recordings, `.zip` Playwright traces, and redacted console/network logs to `storage/` and registers paths in MySQL.
-9. **Reporting Engine (`services/report_generator.py`)**: Aggregates `test_results` and `evidence_artifacts` into structured `bug_reports` with severity classification and exportable formats (JSON/HTML/Markdown).
+9. **Reporting Engine (`services/report_generator.py`)**: Aggregates `test_results` and `evidence_artifacts` into structured `bug_reports` with severity classification and exportable formats (PDF/Excel/CSV/JSON/Markdown). `run_report_pdf.py` lays out the PDF of a run; `pdf_kit.py` holds the look that all PDF files share.
 10. **SEO Check (`services/seo_checker.py`, `services/seo_rules.py`, `services/seo_export.py`)**: Opens the public pages of one crawl batch in a phone-sized browser without a login, reads them, `robots.txt`, the sitemap and the links, and saves an `seo_reports` row. `seo_rules.py` is plain Python without browser or AI and alone decides what is a problem and how the score is counted. The AI can only add suggested titles and descriptions. The module shares crawl batches with Frontend Testing and nothing else: no test cases, runs or bug reports.
 
 11. **Code Analysis (`services/code_source.py`, `code_routes.py`, `code_rules.py`, `code_analyzer.py`)**: Reads a project's source code from a ZIP file or an allowed folder, always as text: it is never unpacked, imported, installed or run. Secrets are masked while reading. Fixed rules find addresses and likely bugs; with the user's permission the AI adds problems, which count only when the code they quote is in the file. The API endpoints found become `codebase` endpoints, so the existing test generator, approval and auto-run rules apply to them unchanged. Details: [CODE_ANALYSIS.md](docs/CODE_ANALYSIS.md).
