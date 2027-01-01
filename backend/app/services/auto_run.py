@@ -16,6 +16,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app.automation.auth_manager import backend_profile_id
 from app.config import settings
 from app.models.execution import TestRun
 from app.models.job import BackgroundJob
@@ -70,7 +71,9 @@ def start_auto_run(db: Session, project: Project, cases: list[TestCase], *, user
     enforce_test_execution_policy(project, chosen, confirm_destructive=confirmed)
 
     frontend = module_type == "frontend"
-    payload: dict[str, Any] = {"test_case_ids": ids, "auth_profile_id": None, "confirm_destructive": confirmed}
+    # In the browser the project's saved login is used where a test needs one.
+    login_id = None if frontend else backend_profile_id(db, project.id)
+    payload: dict[str, Any] = {"test_case_ids": ids, "auth_profile_id": login_id, "confirm_destructive": confirmed}
     width, height = size_of(project) if frontend else (None, None)
     if frontend:
         payload.update(browser="chromium", viewport_width=width, viewport_height=height)
@@ -79,7 +82,7 @@ def start_auto_run(db: Session, project: Project, cases: list[TestCase], *, user
     run = TestRun(
         project_id=project.id,
         module_type=module_type,
-        auth_profile_id=None,  # the project's saved login is used where a test needs one
+        auth_profile_id=login_id,
         browser="chromium" if frontend else None,
         viewport_width=width,
         viewport_height=height,

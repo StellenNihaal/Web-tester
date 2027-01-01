@@ -873,6 +873,7 @@ class TestGeneratorService:
             raise ValueError(errors[0] if errors else "No test could be generated for the discovered pages.")
         if progress_cb:
             progress_cb(90, "Saving generated test cases")
+        baseline, kept = self._without_known(project, baseline)
         for number, case in enumerate(baseline + ai_cases, start=1):
             case.test_case_id = f"FE-{number:03d}"
         self.generation_note = (
@@ -881,10 +882,34 @@ class TestGeneratorService:
             if errors
             else None
         )
-        stored = self._store_frontend_cases(project, pages, baseline, None, created_by_ai=False)
+        stored = kept + self._store_frontend_cases(project, pages, baseline, None, created_by_ai=False)
         for cases, rag_result in answers:
             stored += self._store_frontend_cases(project, pages, cases, rag_result)
         return stored
+
+    def _without_known(
+        self, project: Project, cases: list[FrontendGeneratedCase]
+    ) -> tuple[list[FrontendGeneratedCase], list[TestCase]]:
+        """The built-in tests that are new, and those the project already has: they are the same every time."""
+        rows = (
+            self.db.query(TestCase)
+            .filter(
+                TestCase.project_id == project.id, TestCase.module_type == "frontend",
+                TestCase.created_by_ai.is_(False), TestCase.approval_status == "approved",
+            )
+            .order_by(TestCase.id.desc())
+            .all()
+        )
+        known = {(_CODE_RE.sub("", r.title), r.target_identifier, str((r.structured_definition or {}).get("steps"))): r for r in rows}
+        new: list[FrontendGeneratedCase] = []
+        kept: list[TestCase] = []
+        for case in cases:
+            row = known.get((case.title, case.target_route, str([s.model_dump(exclude_none=True) for s in case.steps])))
+            if row is None:
+                new.append(case)
+            else:
+                kept.append(row)
+        return new, kept
 
     def _auth_baseline(self, project: Project, pages: list[DiscoveredPage]) -> list[FrontendGeneratedCase]:
         profile = find_project_profile(self.db, project.id)

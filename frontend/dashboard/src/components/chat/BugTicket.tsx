@@ -8,8 +8,8 @@ import type { TestCaseRecord } from '../../api/testGeneration';
 import { copyText } from '../copyText';
 import { shortDateTime } from '../dateTime';
 import { plainTitle } from '../testing/grouping';
-import { testingPath } from '../testing/testingPaths';
 import { useToast } from '../ui';
+import { usePlaces } from './places';
 import { Popover } from './Popover';
 
 /** The failure as a ticket: what was done, expected and seen. */
@@ -45,6 +45,7 @@ export interface BugTicketProps {
 
 export function BugTicket({ project, test, result, sentences, codeSource }: BugTicketProps) {
   const navigate = useNavigate();
+  const place = usePlaces(project.id);
   const { showToast } = useToast();
   const [bugId, setBugId] = useState<number | null>(null);
   const module = test?.module_type ?? 'frontend';
@@ -85,7 +86,7 @@ export function BugTicket({ project, test, result, sentences, codeSource }: BugT
       {(close) => (
         <div role="menu" aria-label="Bug ticket">
           {bugId && (
-            <button type="button" role="menuitem" className={item} onClick={() => navigate(testingPath(module, 'bugs', { projectId: project.id, id: bugId }))}>
+            <button type="button" role="menuitem" className={item} onClick={() => navigate(place('bugs', { bug: bugId }))}>
               <Bug className="h-4 w-4" aria-hidden="true" />
               Open the bug report
             </button>

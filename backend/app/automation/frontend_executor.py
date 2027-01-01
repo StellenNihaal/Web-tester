@@ -57,6 +57,7 @@ from app.automation.step_review import (
 from app.config import settings
 from app.database.base import utc_now
 from app.models.auth_profile import AuthProfile
+from app.models.discovery import DiscoveredPage
 from app.models.execution import TestResult, TestRun
 from app.models.project import Project
 from app.models.test_case import TestCase
@@ -558,8 +559,28 @@ FRONTEND_ACTION_REGISTRY: dict[str, Callable[[Page, dict[str, Any], dict[str, An
 }
 
 
-def _is_signed_in(test_case: TestCase) -> bool:
-    return (test_case.structured_definition or {}).get("session") != "anonymous"
+def _opens_as_visitor(db: Session, test_case: TestCase, profile: AuthProfile | None) -> bool:
+    """Whether the test starts without the login of the run.
+
+    A test written before the project had a login does not say so. Signed in, pages such as "Forgot password" send the
+    browser on to the dashboard, and the test would fail although the page is fine. Then the exploration tells.
+    """
+    session = (test_case.structured_definition or {}).get("session")
+    if session or profile is None:
+        return session == "anonymous"
+    route = test_case.target_identifier or "/"
+    pages = (
+        db.query(DiscoveredPage)
+        .filter(DiscoveredPage.project_id == test_case.project_id, DiscoveredPage.route_path.in_({route, route.rstrip("/") or "/"}))
+        .order_by(DiscoveredPage.id.desc())
+        .all()
+    )
+    if not pages:
+        return False
+    newest = [p for p in pages if p.crawl_batch_id == pages[0].crawl_batch_id]
+    access = {(p.interactive_elements or {}).get("access") for p in newest} - {None}
+    # Found before there was a login: so a visitor can open it.
+    return "public" in access if access else newest[0].discovered_at < profile.created_at
 
 
 class FrontendExecutor:
@@ -718,8 +739,9 @@ class FrontendExecutor:
                 if should_continue is not None and not should_continue():
                     break
                 ExecutionRecoveryService.recover_browser_if_needed(browser_manager)
+                as_visitor = _opens_as_visitor(self.db, tc, auth_profile)
                 # After a login that failed no other is tried: that could lock the account.
-                if storage_state_path and auth_profile is not None and not project.login_once_per_run and _is_signed_in(tc):
+                if storage_state_path and auth_profile is not None and not project.login_once_per_run and not as_visitor:
                     storage_state_path = self._log_in_again(auth_profile, project, allow_local)
                 result_status = self._execute_single_test(
                     browser_manager=browser_manager,
@@ -730,6 +752,7 @@ class FrontendExecutor:
                     storage_state_path=storage_state_path,
                     allow_local=allow_local,
                     base_config=browser_config,
+                    as_visitor=as_visitor,
                 )
                 if result_status == "passed":
                     passed += 1
@@ -813,6 +836,7 @@ class FrontendExecutor:
         storage_state_path: str | None,
         allow_local: bool,
         base_config: BrowserConfig | None = None,
+        as_visitor: bool = False,
     ) -> str:
         t0 = time.monotonic()
         telemetry = TelemetryCollector(
@@ -831,7 +855,7 @@ class FrontendExecutor:
         scenario: BrowserScenario | None = None
         scenario_error: BrowserScenarioError | None = None
         session = definition.get("session")
-        if session == "anonymous":
+        if as_visitor or session == "anonymous":
             storage_state_path = None
             if "{{AUTH_" not in str(definition.get("steps")):
                 secret_map = {}
@@ -839,7 +863,7 @@ class FrontendExecutor:
             if session == "authenticated" and not storage_state_path:
                 raise BrowserScenarioError(
                     "This test needs a signed-in browser, but the project has no login that works. "
-                    "Check the login under the project's authentication profiles."
+                    "Check the login in the Website tab of the project."
                 )
             scenario = compile_browser_scenario(
                 definition,

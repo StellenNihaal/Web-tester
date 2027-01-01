@@ -46,6 +46,11 @@ export function shortDateTime(iso: string): string {
   return parseApiDate(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 
+/** "Dec 31, 2026, 2:42 PM" in the language of the browser. */
+export function longDateTime(iso: string): string {
+  return parseApiDate(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
 /** "just now", "5 minutes ago", "3 hours ago", "2 days ago"; older than a week as a date. */
 export function timeAgo(iso: string): string {
   const minutes = Math.floor((Date.now() - parseApiDate(iso).getTime()) / 60_000);

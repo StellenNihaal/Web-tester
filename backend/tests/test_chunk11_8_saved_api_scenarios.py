@@ -302,6 +302,21 @@ def test_authentication_references_resolve_without_exposing_secrets(db, env, sit
         assert definition_of(row.test_case_id)["request"]["headers"] == headers
 
 
+def test_a_single_request_that_should_be_refused_goes_without_the_login(db, env, site):
+    """Otherwise "without a login it answers 401" would always fail as soon as a login is saved."""
+    profile_id = add_profile(db, env, "bearer", token=TOKEN)
+    _, results = run(
+        db, env, site, "api_testing",
+        api("API-1", call(1, "GET", "/api/me"), expected_status_codes=[401]),
+        api("API-2", call(1, "GET", "/api/me"), expected_status_codes=[200]),
+        api("API-3", call(1, "GET", "/admin"), expected_status_codes=[403]),
+        auth_profile_id=profile_id,
+    )
+    assert [results[k].status for k in ("API-1", "API-2", "API-3")] == ["passed"] * 3
+    assert [r["headers"].get("Authorization") for r in site.received] == [None, f"Bearer {TOKEN}", f"Bearer {TOKEN}"]
+    assert "Authorization" not in str(row_of(results["API-1"]).redacted_request)
+
+
 def test_api_key_in_the_query_is_sent_but_not_stored(db, env, site):
     profile_id = add_profile(db, env, "api_key", key_name="k", api_key=TOKEN, location="query")
     _, results = run(db, env, site, "api_testing", ok("API-1"), auth_profile_id=profile_id)

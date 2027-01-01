@@ -736,26 +736,6 @@ html[data-theme='soft'] .wt-segment.wt-segment-active {
     0 1px 2px rgba(27, 27, 26, 0.06),
     0 4px 12px -4px rgba(27, 27, 26, 0.12);
 }
-html[data-theme='soft'] .wt-steps {
-  margin-bottom: 2rem;
-}
-html[data-theme='soft'] .wt-step {
-  justify-content: center;
-  padding: 0.7rem 1rem;
-}
-html[data-theme='soft'] .wt-step-arrow {
-  display: none;
-}
-html[data-theme='soft'] .wt-step-number {
-  background: #fff;
-  color: #74746f;
-  box-shadow: 0 0 0 1px var(--soft-line);
-}
-html[data-theme='soft'] .wt-segment-active .wt-step-number {
-  background: var(--soft-blue);
-  color: #fff;
-  box-shadow: none;
-}
 html[data-theme='soft'] .wt-segment-active .text-blue-800 {
   color: #1b1b1a;
 }
@@ -1006,9 +986,6 @@ html[data-theme='studio'] .wt-segmented {
 html[data-theme='studio'] .wt-segment.wt-segment-active {
   color: var(--studio-ink);
   background: #fff;
-}
-html[data-theme='studio'] .wt-segment-active .wt-step-number {
-  background: var(--studio-ink);
 }
 html[data-theme='studio'] .wt-segment-active .text-blue-800 {
   color: var(--studio-ink);

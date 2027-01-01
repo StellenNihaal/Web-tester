@@ -2,13 +2,13 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   BookOpen,
+  Bug,
   CalendarClock,
   ChartLine,
   ChartNoAxesColumn,
   ChevronLeft,
   ChevronRight,
   ChevronsUpDown,
-  FileCode2,
   History,
   Home,
   Layers,
@@ -17,11 +17,11 @@ import {
   Palette,
   PanelLeft,
   Plus,
-  Search,
   Settings,
   ShieldCheck,
   SquareMenu,
   UserPlus,
+  Wrench,
   X,
 } from 'lucide-react';
 import { listSessions, onSessionsChanged, type ChatSessionSummary } from '../../api/chatApi';
@@ -30,15 +30,16 @@ import type { ProjectOverview } from '../../api/projectHomeApi';
 import { listProjects, type Project } from '../../api/projects';
 import { useAuth } from '../../auth/AuthContext';
 import { THEMES, useTheme, type ThemeName } from '../../theme';
-import { lockedTab, SETTINGS, type DetailsTab } from '../chat/DetailsPanel';
+import { lockedTab, SETTINGS, TOOLS, type DetailsTab } from '../chat/DetailsPanel';
+import { placeAddress } from '../chat/places';
 import { useProjectOverview } from '../chat/useProjectOverview';
 import { timeAgo } from '../dateTime';
+import { initialsOf } from '../initials';
 import { OnboardingChecklist } from './OnboardingChecklist';
 import { ShareDialog } from './ShareDialog';
 
 const SELECTED_PROJECT_KEY = 'wt_selected_project'; // shared with useSelectedProject
-const PROJECT_PAGES = ['/frontend-testing', '/backend-testing', '/code-analysis', '/seo-testing', '/insights', '/activity', '/sources'];
-const SETTINGS_PAGES = /^\/(projects\/\d|schedules|settings|code-analysis|seo-testing)/;
+const SETTINGS_PAGES = /^\/(schedules|settings)/;
 const icon = 'h-4 w-4 shrink-0';
 
 interface SidebarProps {
@@ -63,10 +64,8 @@ function useOpenProject(projects: Project[], sessions: ChatSessionSummary[]): Pr
   if (pathname === '/' || pathname === '/settings' || pathname === '/schedules') return byId(fromAddress);
   const sessionId = numberAfter(pathname, '/chat/');
   if (sessionId) return byId(sessions.find((s) => s.id === sessionId)?.project_id);
-  const projectId = numberAfter(pathname, '/projects/');
-  if (projectId) return byId(projectId);
-  if (!PROJECT_PAGES.some((page) => pathname.startsWith(page))) return null;
-  // The same choice as useSelectedProject makes for these pages.
+  if (pathname !== '/activity') return null;
+  // The same choice as useSelectedProject makes there.
   return byId(fromAddress ?? Number(window.sessionStorage.getItem(SELECTED_PROJECT_KEY))) ?? projects[0] ?? null;
 }
 
@@ -157,7 +156,7 @@ function ProjectMenu({
   project,
   overview,
   running,
-  onSettings,
+  onMenu,
   onShare,
   onClick,
 }: {
@@ -165,21 +164,20 @@ function ProjectMenu({
   overview: ProjectOverview | null;
   /** Tests run right now. */
   running: boolean;
-  onSettings: () => void;
+  onMenu: (menu: Submenu) => void;
   onShare: () => void;
   onClick: () => void;
 }) {
   const { pathname } = useLocation();
-  const to = (tab: DetailsTab) => tabAddress(pathname, project.id, tab);
-  const step = /^\/(frontend|backend)-testing/.test(pathname) ? pathname.split('/')[2] || 'setup' : null;
-  const item = (tab: DetailsTab, picture: ReactNode, name: string, active: boolean, badge?: number) => {
+  const open = useOpenTab();
+  const item = (tab: DetailsTab, picture: ReactNode, name: string, badge?: number) => {
     const locked = lockedTab(tab, overview);
     return locked ? (
       <LockedItem icon={picture} why={locked}>
         {name}
       </LockedItem>
     ) : (
-      <Item to={to(tab)} active={active} icon={picture} badge={badge ? String(badge) : undefined} onClick={onClick}>
+      <Item to={placeAddress(project.id, tab, {}, pathname)} active={open === tab} icon={picture} badge={badge ? String(badge) : undefined} onClick={onClick}>
         {name}
       </Item>
     );
@@ -187,15 +185,23 @@ function ProjectMenu({
 
   return (
     <>
-      {item('sources', <BookOpen className={icon} />, 'Sources', pathname === '/sources')}
-      {item('tests', <SquareMenu className={icon} />, 'Test Cases', step === 'test-cases', overview?.tests)}
-      {item('runs', running ? <Loader2 className={`${icon} animate-spin`} aria-label="Running" /> : <ChartNoAxesColumn className={icon} />, 'Test Runs', step === 'execution' || step === 'reports' || step === 'bugs', overview?.runs)}
-      {item('insights', <ChartLine className={icon} />, 'Insights', false)}
-      <button type="button" onClick={onSettings} className={rowClass}>
-        <Settings className={icon} />
-        <span className="flex-1">Settings</span>
-        <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
-      </button>
+      {item('sources', <BookOpen className={icon} />, 'Sources')}
+      {item('tests', <SquareMenu className={icon} />, 'Test Cases', overview?.tests)}
+      {item('runs', running ? <Loader2 className={`${icon} animate-spin`} aria-label="Running" /> : <ChartNoAxesColumn className={icon} />, 'Test Runs', overview?.runs)}
+      {item('bugs', <Bug className={icon} />, 'Bugs')}
+      {item('insights', <ChartLine className={icon} />, 'Insights')}
+      {(
+        [
+          ['tools', 'Testing Tools', Wrench],
+          ['settings', 'Settings', Settings],
+        ] as const
+      ).map(([menu, name, Icon]) => (
+        <button key={menu} type="button" onClick={() => onMenu(menu)} className={rowClass}>
+          <Icon className={icon} />
+          <span className="flex-1">{name}</span>
+          <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
+        </button>
+      ))}
       <button type="button" onClick={onShare} className={rowClass}>
         <UserPlus className={icon} />
         Share
@@ -204,38 +210,43 @@ function ProjectMenu({
   );
 }
 
-/** In a conversation a tab opens next to it. */
-const tabAddress = (pathname: string, projectId: number, tab: DetailsTab) => (numberAfter(pathname, '/chat/') ? `${pathname}?tab=${tab}` : `/?project=${projectId}&tab=${tab}`);
+/** The menus that open in place of the project's own. */
+type Submenu = 'tools' | 'settings';
+const MENUS = { tools: { name: 'Testing Tools', tabs: TOOLS }, settings: { name: 'Settings', tabs: SETTINGS } };
 
-function SettingsMenu({ projectId, onBack, onClick }: { projectId: number; onBack: () => void; onClick: () => void }) {
+/** The tab of the project that the address names. */
+function useOpenTab(): string | null {
   const { pathname, search } = useLocation();
-  const open = pathname === '/' || numberAfter(pathname, '/chat/') ? new URLSearchParams(search).get('tab') : null;
+  return pathname === '/' || numberAfter(pathname, '/chat/') ? new URLSearchParams(search).get('tab') : null;
+}
+
+function TabMenu({ menu, projectId, onBack, onClick }: { menu: Submenu; projectId: number; onBack: () => void; onClick: () => void }) {
+  const { pathname } = useLocation();
+  const open = useOpenTab();
   const query = `?project=${projectId}`;
   return (
     <>
       <button type="button" aria-label="Back to the project" onClick={onBack} className={rowClass}>
         <ChevronLeft className={icon} />
-        Settings
+        {MENUS[menu].name}
       </button>
       <Divider />
-      {SETTINGS.map((s) => (
-        <Item key={s.tab} to={tabAddress(pathname, projectId, s.tab)} active={open === s.tab} icon={s.icon} onClick={onClick}>
+      {MENUS[menu].tabs.map((s) => (
+        <Item key={s.tab} to={placeAddress(projectId, s.tab, {}, pathname)} active={open === s.tab} icon={s.icon} onClick={onClick}>
           {s.label}
         </Item>
       ))}
-      <GroupTitle>More</GroupTitle>
-      <Item to={`/schedules${query}`} icon={<CalendarClock className={icon} />} onClick={onClick}>
-        Test Schedules
-      </Item>
-      <Item to={`/code-analysis${query}`} icon={<FileCode2 className={icon} />} onClick={onClick}>
-        Code Analysis
-      </Item>
-      <Item to={`/seo-testing${query}`} icon={<Search className={icon} />} onClick={onClick}>
-        SEO Testing
-      </Item>
-      <Item to={`/settings${query}`} icon={<Settings className={icon} />} onClick={onClick}>
-        App Settings
-      </Item>
+      {menu === 'settings' && (
+        <>
+          <GroupTitle>More</GroupTitle>
+          <Item to={`/schedules${query}`} icon={<CalendarClock className={icon} />} onClick={onClick}>
+            Test Schedules
+          </Item>
+          <Item to={`/settings${query}`} icon={<Settings className={icon} />} onClick={onClick}>
+            App Settings
+          </Item>
+        </>
+      )}
     </>
   );
 }
@@ -260,8 +271,6 @@ function UserBox({ apiHealthy }: { apiHealthy?: boolean | null }) {
     };
   }, [userEmail]);
   const name = fullName ?? userEmail?.split('@')[0] ?? 'Guest';
-  const words = name.split(/[\s._-]+/).filter(Boolean);
-  const initials = (words.length > 1 ? words[0][0] + words[words.length - 1][0] : name.slice(0, 2)).toUpperCase();
 
   useEffect(() => {
     if (!open) return;
@@ -321,7 +330,7 @@ function UserBox({ apiHealthy }: { apiHealthy?: boolean | null }) {
         className="flex w-full items-center gap-2.5 rounded-lg px-1 py-1.5 text-left hover:bg-white/10"
       >
         <span aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-800 text-xs font-semibold text-emerald-50">
-          {initials}
+          {initialsOf(name)}
         </span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-semibold text-white">{name}</span>
@@ -343,10 +352,11 @@ export function Sidebar({ mobileOpen, onCloseMobile, hidden, onHide, apiHealthy 
   const isStart = pathname === '/';
   const { overview } = useProjectOverview(project?.id ?? null, pathname);
   const [sharing, setSharing] = useState(false);
-  const onSettingsPage = SETTINGS_PAGES.test(pathname) || ((pathname === '/' || sessionId !== null) && SETTINGS.some((s) => s.tab === new URLSearchParams(search).get('tab')));
-  const [inSettings, setInSettings] = useState(onSettingsPage);
+  const openTab = useOpenTab();
+  const fittingMenu: Submenu | null = SETTINGS_PAGES.test(pathname) || SETTINGS.some((s) => s.tab === openTab) ? 'settings' : TOOLS.some((t) => t.tab === openTab) ? 'tools' : null;
+  const [menu, setMenu] = useState(fittingMenu);
   // The menu follows the page; going back in the menu does not leave the page.
-  useEffect(() => setInSettings(onSettingsPage), [onSettingsPage, pathname]);
+  useEffect(() => setMenu(fittingMenu), [fittingMenu, pathname]);
 
   const load = useCallback(async () => {
     const [p, s] = await Promise.all([listProjects().catch(() => null), listSessions().catch(() => null)]);
@@ -398,8 +408,8 @@ export function Sidebar({ mobileOpen, onCloseMobile, hidden, onHide, apiHealthy 
       </div>
 
       <nav aria-label="Sidebar Navigation" className="flex-1 space-y-0.5 overflow-y-auto px-3 py-3">
-        {project && inSettings ? (
-          <SettingsMenu projectId={project.id} onBack={() => setInSettings(false)} onClick={close} />
+        {project && menu ? (
+          <TabMenu menu={menu} projectId={project.id} onBack={() => setMenu(null)} onClick={close} />
         ) : project ? (
           <>
             <NavLink
@@ -412,7 +422,7 @@ export function Sidebar({ mobileOpen, onCloseMobile, hidden, onHide, apiHealthy 
               <span className="min-w-0 truncate font-semibold text-white">{project.name}</span>
             </NavLink>
             <Divider />
-            <ProjectMenu project={project} overview={overview} running={shownSessions.some((s) => s.activity?.startsWith('Running'))} onSettings={() => setInSettings(true)} onShare={() => setSharing(true)} onClick={close} />
+            <ProjectMenu project={project} overview={overview} running={shownSessions.some((s) => s.activity?.startsWith('Running'))} onMenu={setMenu} onShare={() => setSharing(true)} onClick={close} />
             <p className="px-3 pb-1.5 pt-4 text-xs text-slate-400">Sessions</p>
             <NavLink
               to={`/?project=${project.id}`}

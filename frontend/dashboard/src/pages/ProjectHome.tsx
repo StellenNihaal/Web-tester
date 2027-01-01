@@ -7,12 +7,13 @@ import { getProject, type Project } from '../api/projects';
 import { listProjectTestCases, type TestCaseRecord } from '../api/testGeneration';
 import { AttachCodeDialog } from '../components/chat/AttachCodeDialog';
 import { Composer } from '../components/chat/Composer';
-import { chatColumnClass, DetailsPanel, ShowDetails, TAB_NAMES, type DetailsTab, type PanelView } from '../components/chat/DetailsPanel';
+import { chatColumnClass, DetailsPanel, ShowDetails, type DetailsTab, type PanelView } from '../components/chat/DetailsPanel';
 import { ExplorationPanel } from '../components/chat/ExplorationPanel';
 import { ExtraTab } from '../components/chat/ExtraTabs';
 import { focusMessage } from '../components/chat/focusMessage';
 import { DOCUMENT_TYPES, pickFile } from '../components/chat/pickFile';
 import { PanelBar } from '../components/chat/PanelBar';
+import { placeIn, tabTitles } from '../components/chat/places';
 import { PlanPanel } from '../components/chat/PlanPanel';
 import { ProjectLine } from '../components/chat/ProjectLine';
 import { RunPanel } from '../components/chat/RunPanel';
@@ -20,11 +21,11 @@ import { SetupPanel, sourceCount } from '../components/chat/SetupPanel';
 import { Splitter } from '../components/chat/Splitter';
 import { Line, Paper, StartCard } from '../components/chat/StartCards';
 import { useChatWidth } from '../components/chat/useChatWidth';
+import { useFinishedJob } from '../components/chat/useFinishedJob';
 import { usePanel } from '../components/chat/usePanel';
 import { ModelPicker } from '../components/settings/ModelPicker';
 import { useProjectOverview } from '../components/chat/useProjectOverview';
 import { timeAgo } from '../components/dateTime';
-import { plainTitle } from '../components/testing/grouping';
 import { MenuButton } from '../components/layout/MenuButton';
 import { Button, EmptyState, Notice, useToast } from '../components/ui';
 
@@ -61,14 +62,12 @@ export function ProjectHome({ projectId }: { projectId: number }) {
   const navigate = useNavigate();
   const { showToast } = useToast();
   const [params] = useSearchParams();
-  const asked = params.get('tab') as DetailsTab | null;
-  const askedRun = Number(params.get('run')) || null;
-  const askedTest = Number(params.get('test')) || null;
   const { key: visit } = useLocation();
   const [project, setProject] = useState<Project | null>(null);
   const [missing, setMissing] = useState<string | null>(null);
   const [tests, setTests] = useState<TestCaseRecord[]>([]);
-  const { overview } = useProjectOverview(projectId);
+  const finished = useFinishedJob(projectId);
+  const { overview } = useProjectOverview(projectId, finished);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -80,25 +79,32 @@ export function ProjectHome({ projectId }: { projectId: number }) {
   const [codeOpen, setCodeOpen] = useState(false);
 
   useEffect(() => {
-    if (!asked || !TAB_NAMES.includes(asked)) return;
-    if (asked === 'test' && !(askedRun && askedTest)) return;
-    go(asked, asked === 'runs' || asked === 'test' ? askedRun : null, asked === 'test' ? askedTest : null);
+    const asked = placeIn(params);
+    if (!asked) return;
+    go(asked.tab, asked.runId, asked.testId, asked.bugId);
     setPanelInView(true);
     // `visit` changes when the same link is followed again.
-  }, [asked, askedRun, askedTest, visit, go]);
+  }, [params, visit, go]);
 
   useEffect(() => {
     let left = false;
     getProject(projectId)
       .then((p) => !left && setProject(p))
       .catch((err) => !left && setMissing(err instanceof Error ? err.message : 'The project could not be loaded.'));
+    return () => {
+      left = true;
+    };
+  }, [projectId]);
+  useEffect(() => {
+    let left = false;
     listProjectTestCases(projectId)
       .then((t) => !left && setTests(t))
       .catch((err) => !left && setError(err instanceof Error ? err.message : 'The tests could not be loaded.'));
     return () => {
       left = true;
     };
-  }, [projectId]);
+    // `finished` changes when tests were written or have run.
+  }, [projectId, finished]);
 
   /** Everything that is done here happens in a new conversation. */
   const start = async (work: (sessionId: number) => Promise<unknown>) => navigate(`/chat/${await inNewSession(projectId, work)}`);
@@ -150,7 +156,6 @@ export function ProjectHome({ projectId }: { projectId: number }) {
   }
 
   const wrong = overview?.last_results ? overview.last_results.failed + overview.last_results.blocked : 0;
-  const openTest = tests.find((t) => t.id === panel.lastTestId);
   const hasBrief = Boolean(overview?.documents.some((d) => d.kind === 'brief'));
   const sources = sourceCount(overview);
 
@@ -265,7 +270,7 @@ export function ProjectHome({ projectId }: { projectId: number }) {
       {view === 'both' && <Splitter percent={width.percent} onChange={width.change} />}
       <DetailsPanel
         tab={tab}
-        testTitle={openTest && plainTitle(openTest.title)}
+        titles={tabTitles(panel, tests)}
         onTab={go}
         bar={<PanelBar panel={panel} test={tests.find((t) => t.id === panel.testId)} projectId={projectId} project={project} overview={overview} />}
         tabs={overview?.last_results ? undefined : ['setup', 'exploration', 'plan']}

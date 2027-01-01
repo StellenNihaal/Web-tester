@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ChevronDown, ChevronLeft, RefreshCw, RotateCcw } from 'lucide-react';
-import { getRunResults, listBackendRuns, listFrontendRuns, type TestRunRecord } from '../../api/executions';
+import { ChevronDown, ChevronLeft, RefreshCw, RotateCcw, Square } from 'lucide-react';
+import { cancelRun, getRunResults, listBackendRuns, listFrontendRuns, type TestRunRecord } from '../../api/executions';
 import type { ProjectOverview } from '../../api/projectHomeApi';
 import type { Project } from '../../api/projects';
 import type { TestCaseRecord } from '../../api/testGeneration';
@@ -99,6 +99,8 @@ export function ProjectRuns({ project, overview, tests, busy, openId, onOpen, on
   const [search, setSearch] = useState('');
   const [kind, setKind] = useState('');
   const [result, setResult] = useState('');
+  const [days, setDays] = useState('');
+  const [stopping, setStopping] = useState<number | null>(null);
   const [newestFirst, setNewestFirst] = useState(true);
 
   const load = useCallback(async () => {
@@ -134,9 +136,26 @@ export function ProjectRuns({ project, overview, tests, busy, openId, onOpen, on
       showToast({ title: 'The run could not be started', message: err instanceof Error ? err.message : undefined, variant: 'error' });
     }
   };
-  const rerun = (of: TestRunRecord) => (
-    <ReRun run={of} disabled={busy || isGoing(of)} onAll={() => void again(of, false)} onWrong={() => void again(of, true)} />
-  );
+  const stop = async (of: TestRunRecord) => {
+    setStopping(of.id);
+    try {
+      await cancelRun(of.id);
+      await load();
+    } catch (err) {
+      showToast({ title: 'The run could not be stopped', message: err instanceof Error ? err.message : undefined, variant: 'error' });
+    } finally {
+      setStopping(null);
+    }
+  };
+  /** What can be done with a run: stop it while it goes on, start it again afterwards. */
+  const actions = (of: TestRunRecord) =>
+    isGoing(of) ? (
+      <Button size="sm" variant="secondary" loading={stopping === of.id} icon={<Square className="h-3 w-3" />} onClick={() => void stop(of)}>
+        Stop
+      </Button>
+    ) : (
+      <ReRun run={of} disabled={busy} onAll={() => void again(of, false)} onWrong={() => void again(of, true)} />
+    );
 
   if (error && !runs) return <Notice tone="error">{error}</Notice>;
   if (!runs) return <LoadingState title="Loading the runs" />;
@@ -155,7 +174,7 @@ export function ProjectRuns({ project, overview, tests, busy, openId, onOpen, on
               {RUN_STATE[open.status]} · {formatDateTime(open.started_at ?? open.created_at)}
             </p>
           </div>
-          {rerun(open)}
+          {actions(open)}
         </div>
         <RunPanel key={`${open.id}-${open.status}`} session={null} project={project} overview={overview} tests={tests} busy={busy} onRun={onRun} onAsk={onAsk} onTest={onTest} onSettings={onSettings} lastRunIds={[open.id]} onOpenTest={onOpenTest} />
       </div>
@@ -163,8 +182,9 @@ export function ProjectRuns({ project, overview, tests, busy, openId, onOpen, on
   }
 
   const words = search.trim().toLowerCase();
+  const since = days ? Date.now() - Number(days) * 86_400_000 : 0;
   const shown = runs
-    .filter((r) => `${runName(r)} ${shortDateTime(r.started_at ?? r.created_at)}`.toLowerCase().includes(words) && (!kind || r.module_type === kind) && (!result || outcome(r) === result))
+    .filter((r) => `${runName(r)} ${shortDateTime(r.started_at ?? r.created_at)}`.toLowerCase().includes(words) && (!kind || r.module_type === kind) && (!result || outcome(r) === result) && new Date(r.created_at).getTime() >= since)
     .sort((a, b) => (newestFirst ? b.id - a.id : a.id - b.id));
   return (
     <div className="space-y-3">
@@ -177,6 +197,7 @@ export function ProjectRuns({ project, overview, tests, busy, openId, onOpen, on
         <FilterButton
           filters={[
             { label: 'Kind', value: kind, onChange: setKind, options: [{ value: '', label: 'All' }, { value: 'frontend', label: 'Website' }, { value: 'backend', label: 'API' }] },
+            { label: 'When', value: days, onChange: setDays, options: [{ value: '', label: 'Any time' }, { value: '1', label: 'Last 24 hours' }, { value: '7', label: 'Last 7 days' }, { value: '30', label: 'Last 30 days' }] },
             {
               label: 'Result', value: result, onChange: setResult,
               options: [
@@ -200,7 +221,7 @@ export function ProjectRuns({ project, overview, tests, busy, openId, onOpen, on
               </th>
               <th scope="col" className="px-2 font-normal">Environment</th>
               <th scope="col" className="px-2 font-normal">Result</th>
-              <th scope="col"><span className="sr-only">Run again</span></th>
+              <th scope="col"><span className="sr-only">Actions</span></th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -227,7 +248,7 @@ export function ProjectRuns({ project, overview, tests, busy, openId, onOpen, on
                   <RunResult run={r} />
                 </td>
                 <td className="py-2 pl-2 pr-3" onClick={(e) => e.stopPropagation()}>
-                  <span className="flex justify-end">{rerun(r)}</span>
+                  <span className="flex justify-end">{actions(r)}</span>
                 </td>
               </tr>
             ))}

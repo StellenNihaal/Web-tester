@@ -27,17 +27,17 @@ flowchart TB
 
 1. **Authentication & Project Setup**: `AuthContext.tsx` + `backend/app/api/auth.py` + `projects.py` + `authentication.py`.
 2. **Discovery**:
-   - Frontend Website Crawl: `FrontendTestingPage.tsx` -> `POST /api/v1/projects/{id}/jobs/crawl` -> `jobs_worker.execute_crawl_job_sync` -> `RouteDiscoveryService` -> `DiscoveredPage`.
-   - Backend API Discovery: `BackendTestingPage.tsx` -> `api_discovery.py` (OpenAPI, Postman, browser network) -> `DiscoveredEndpoint`.
+   - Frontend Website Crawl: Website tab (`WebsitePanel.tsx`) -> `POST /api/v1/projects/{id}/jobs/crawl` -> `jobs_worker.execute_crawl_job_sync` -> `RouteDiscoveryService` -> `DiscoveredPage`.
+   - Backend API Discovery: API tab (`ApiPanel.tsx`) -> `api_discovery.py` (OpenAPI, Postman, browser network) -> `DiscoveredEndpoint`.
 3. **AI Test Generation & Approval**:
-   - `TestCasesPage.tsx` -> `jobs/generate-frontend` or `jobs/generate-backend` -> `TestGeneratorService` + `test_validator.py` -> `TestCase` (`approved`).
-   - Execute in `TestCasesPage.tsx` -> `test_review.py` (`batch-approve` of the ticked tests) -> versioned `approved` / `rejected` state (`enforce_test_execution_policy`).
+   - Agent, or `GenerateTests.tsx` -> `jobs/generate-frontend` or `jobs/generate-backend` -> `TestGeneratorService` + `test_validator.py` -> `TestCase` (`approved`).
+   - Run in `ProjectTests.tsx` or the conversation -> `test_review.py` (`batch-approve` of the ticked tests) -> versioned `approved` / `rejected` state (`enforce_test_execution_policy`).
 4. **Test Execution & Evidence**:
-   - `TestCasesPage.tsx` -> `jobs/run-frontend` or `jobs/run-backend` -> `FrontendExecutor` / `ApiExecutor` -> `TestRun`, `TestResult`, `EvidenceArtifact`.
+   - `ProjectTests.tsx` or `chat_agent.run_tests` -> `jobs/run-frontend` or `jobs/run-backend` -> `FrontendExecutor` / `ApiExecutor` -> `TestRun`, `TestResult`, `EvidenceArtifact`.
 5. **Reporting & Bug Triage**:
-   - `ExecutionReportsPage.tsx` & `ExecutionReportDetailPage.tsx` -> `ReportGeneratorService` (`reports.py`) -> PDF/CSV/JSON exports & `BugReport` triage.
+   - `ProjectRuns.tsx`, `RunReport.tsx` & `BugList.tsx` -> `ReportGeneratorService` (`reports.py`) -> PDF/CSV/JSON exports & `BugReport` triage.
 6. **SEO Testing**:
-   - `SeoTestingPage.tsx` -> `jobs/seo-check` -> `jobs_worker.execute_seo_check_job_sync` -> `SeoCheckService` (reads the public pages of a crawl batch) -> `seo_rules.evaluate` -> `SeoReport` -> PDF/Excel (`seo_export.py`).
+   - SEO Check tab (`SeoPanel.tsx`) -> `jobs/seo-check` -> `jobs_worker.execute_seo_check_job_sync` -> `SeoCheckService` (reads the public pages of a crawl batch) -> `seo_rules.evaluate` -> `SeoReport` -> PDF/Excel (`seo_export.py`).
 
 ---
 

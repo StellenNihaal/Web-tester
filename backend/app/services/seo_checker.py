@@ -184,7 +184,7 @@ class SeoCheckService:
 
         crawled = pages_of_batch(self.db, project.id, crawl_batch_id)
         if not crawled:
-            raise SeoCheckError("There are no pages to check. Crawl the website in Frontend Testing first.")
+            raise SeoCheckError("There are no pages to check. Crawl the website first: the Website tab does it.")
         public = [p for p in crawled if not needs_login(p)]
         if not public:
             raise SeoCheckError(

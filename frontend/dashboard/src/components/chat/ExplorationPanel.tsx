@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { Compass, Info, Loader2 } from 'lucide-react';
 import { liveViewUrl, type ChatSession } from '../../api/chatApi';
 import type { Project } from '../../api/projects';
 import { shortAgo } from '../dateTime';
-import { testingPath } from '../testing/testingPaths';
 import { Button } from '../ui';
 import { BrowserFrame, LiveBadge } from './BrowserFrame';
 import { CodeNotes } from './CodeNotes';
+import { placeAddress } from './places';
 import { ExplorationNotes, useExplorationNotes } from './ExplorationNotes';
 
 export interface ExplorationPanelProps {
@@ -22,6 +22,7 @@ export interface ExplorationPanelProps {
 
 /** The page the crawler has open, about as it sees it, and everything it noted about the app. */
 export function ExplorationPanel({ session, project, lastJobId = null, busy, onAsk, onAttachCode }: ExplorationPanelProps) {
+  const { pathname } = useLocation();
   const jobId = session?.crawl_job_id ?? lastJobId;
   const job = session?.jobs.find((j) => j.id === jobId);
   const live = job?.status === 'running' || job?.status === 'queued';
@@ -48,7 +49,7 @@ export function ExplorationPanel({ session, project, lastJobId = null, busy, onA
           </span>
         </p>
         {notes && project && (
-          <Link to={testingPath('frontend', 'setup', { projectId: project.id })} className="text-xs font-medium text-blue-700 hover:underline">
+          <Link to={placeAddress(project.id, 'website', {}, pathname)} className="text-xs font-medium text-blue-700 hover:underline">
             All pages
           </Link>
         )}

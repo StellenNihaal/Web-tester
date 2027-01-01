@@ -83,3 +83,21 @@ def test_a_part_hidden_for_the_login_is_not_called_a_mistake_in_the_test() -> No
     text = explain([OPEN, tab], code="element_hidden", message=message)
     assert "the website keeps it hidden for the login used" in text and "mistake in the test" not in text
     assert "mistake in the test" in explain([OPEN, tab], code="element_hidden", message="Element '#x' is not visible.")
+
+
+def test_a_page_that_sends_the_browser_on_says_where_to() -> None:
+    text = explain([{"action": "navigate", "url": "/forgot-password"}, {"action": "assert_title", "expected_text": "Shop"}])
+    assert "opened /forgot-password, but the website sent it on to /settings" in text and "login state" in text
+
+
+@pytest.mark.parametrize(
+    ("message", "part"),
+    [
+        ("Navigation to 'https://x.test/a' was answered with HTTP 500.", "The page /a does not open"),
+        ("Navigation to 'https://x.test/a' returned unsuccessful HTTP 500.", "problem in the website"),  # an older result
+        ("Server 5xx network errors detected: https://x.test/a answered 500", "(HTTP 500) at /a."),
+        ("Navigation to 'https://x.test/a' returned unsuccessful HTTP 404.", "does not exist on the website (HTTP 404)"),
+    ],
+)
+def test_an_answer_with_an_error_names_the_page(message: str, part: str) -> None:
+    assert part in explain([OPEN], "server_error", message)

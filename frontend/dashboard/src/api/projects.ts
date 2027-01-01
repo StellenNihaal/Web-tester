@@ -45,6 +45,23 @@ export function listProjects(): Promise<Project[]> {
   return apiRequest<Project[]>('/api/v1/projects');
 }
 
+/** What the list of all projects shows about a project, besides the project itself. */
+export interface ProjectListFacts {
+  project_id: number;
+  /** The tests by their newest result. */
+  latest: { passed: number; failed: number; blocked: number };
+  last_activity: string;
+  has_api: boolean;
+  github_action: boolean;
+  creator: string;
+  is_shared: boolean;
+  may_delete: boolean;
+}
+
+export function listProjectFacts(): Promise<ProjectListFacts[]> {
+  return apiRequest<ProjectListFacts[]>('/api/v1/projects/list-facts');
+}
+
 export function getProject(projectId: number): Promise<Project> {
   return apiRequest<Project>(`/api/v1/projects/${projectId}`);
 }

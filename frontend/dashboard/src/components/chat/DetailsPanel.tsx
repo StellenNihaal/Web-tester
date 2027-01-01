@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { BookOpen, ChartLine, ChartNoAxesColumn, Compass, FlaskConical, FolderGit2, Globe, ListChecks, Maximize2, Minimize2, PanelRight, Paperclip, Play, Plus, Settings2, SlidersHorizontal, SquareMenu, X } from 'lucide-react';
+import { AppWindow, BookOpen, Bug, ChartLine, ChartNoAxesColumn, ClipboardList, Compass, FileChartColumn, FileCode2, FlaskConical, FolderGit2, Globe, ListChecks, Maximize2, Minimize2, PanelRight, Paperclip, Play, Plus, SearchCheck, Server, Settings2, SlidersHorizontal, SquareMenu, X } from 'lucide-react';
 import type { ProjectOverview } from '../../api/projectHomeApi';
 import { Button } from '../ui';
 import { Popover } from './Popover';
@@ -7,7 +7,8 @@ import { Popover } from './Popover';
 /** The steps of the work are always there; the others are opened with the + menu. */
 export type StepTab = 'setup' | 'exploration' | 'plan' | 'run';
 export type SettingsTab = 'general' | 'environment' | 'behavior' | 'files' | 'github';
-export type OpenedTab = 'sources' | 'tests' | 'runs' | 'insights' | 'test' | SettingsTab;
+export type ToolTab = 'website' | 'api' | 'seo' | 'code';
+export type OpenedTab = 'sources' | 'tests' | 'runs' | 'bugs' | 'insights' | 'test' | 'case' | 'report' | ToolTab | SettingsTab;
 export type DetailsTab = StepTab | OpenedTab;
 
 const TABS: { tab: StepTab; label: string; icon: ReactNode }[] = [
@@ -21,7 +22,16 @@ const PAGES: { tab: OpenedTab; label: string; hint: string; icon: ReactNode }[] 
   { tab: 'sources', label: 'Sources', hint: 'What the agent reads to understand your app. Better sources make better tests.', icon: <BookOpen className="h-4 w-4" /> },
   { tab: 'tests', label: 'Test Cases', hint: 'Every test in this project, grouped by use case, with its latest result.', icon: <SquareMenu className="h-4 w-4" /> },
   { tab: 'runs', label: 'Test Runs', hint: 'Past runs. Open one to view results or re-run.', icon: <ChartNoAxesColumn className="h-4 w-4" /> },
+  { tab: 'bugs', label: 'Bugs', hint: 'Every problem the tests have found, with its picture, its video and a suggested fix.', icon: <Bug className="h-4 w-4" /> },
   { tab: 'insights', label: 'Insights', hint: "How this project's tests are doing, and what to do next.", icon: <ChartLine className="h-4 w-4" /> },
+];
+
+/** Each finds something in the app itself; tests are written from what the first two find. */
+export const TOOLS: { tab: ToolTab; label: string; hint: string; icon: ReactNode }[] = [
+  { tab: 'website', label: 'Website', hint: 'Choose what is explored, see every page that was found, and write tests for some of them.', icon: <AppWindow className="h-4 w-4" /> },
+  { tab: 'api', label: 'API', hint: 'Import your API or let the browser find it, and write tests for its endpoints.', icon: <Server className="h-4 w-4" /> },
+  { tab: 'seo', label: 'SEO Check', hint: 'Can Google find, read and show your public pages?', icon: <SearchCheck className="h-4 w-4" /> },
+  { tab: 'code', label: 'Code Analysis', hint: 'Likely bugs and addresses found in your source code.', icon: <FileCode2 className="h-4 w-4" /> },
 ];
 
 /** Opened with the Settings menu of the sidebar. */
@@ -33,11 +43,15 @@ export const SETTINGS: { tab: SettingsTab; label: string; icon: ReactNode }[] = 
   { tab: 'github', label: 'GitHub Action', icon: <FolderGit2 className="h-4 w-4" /> },
 ];
 
-/** Opened with a click on a test of a run. */
-const TEST = { tab: 'test' as const, label: 'Test', icon: <FlaskConical className="h-4 w-4" /> };
-const OPENED: { tab: OpenedTab; label: string; icon: ReactNode }[] = [...PAGES, ...SETTINGS, TEST];
-/** These hold a map or a browser next to a list. */
-const WIDE: DetailsTab[] = ['run', 'runs', 'test'];
+/** Opened with a click on a test or on the report of a run. */
+const RECORDS: { tab: OpenedTab; label: string; icon: ReactNode }[] = [
+  { tab: 'test', label: 'Test', icon: <FlaskConical className="h-4 w-4" /> },
+  { tab: 'case', label: 'Test plan', icon: <ClipboardList className="h-4 w-4" /> },
+  { tab: 'report', label: 'Report', icon: <FileChartColumn className="h-4 w-4" /> },
+];
+const OPENED: { tab: OpenedTab; label: string; icon: ReactNode }[] = [...PAGES, ...TOOLS, ...SETTINGS, ...RECORDS];
+/** These hold a wide table, or a map or a browser next to a list. */
+const WIDE: DetailsTab[] = ['run', 'runs', 'test', 'report', 'bugs', 'website', 'api', 'seo', 'code'];
 
 /** Why a tab cannot be opened yet; null when it can, and while that is not known. */
 export function lockedTab(tab: DetailsTab, overview: ProjectOverview | null): string | null {
@@ -48,7 +62,7 @@ export function lockedTab(tab: DetailsTab, overview: ProjectOverview | null): st
 }
 
 /** The tabs that an address can name. */
-export const TAB_NAMES: DetailsTab[] = [...TABS, ...PAGES, TEST, ...SETTINGS].map((t) => t.tab);
+export const TAB_NAMES: DetailsTab[] = [...TABS, ...OPENED].map((t) => t.tab);
 
 /** The conversation and the panel share the page; on a small screen one of them is in view. */
 export type PanelView = 'both' | 'wide' | 'hidden';
@@ -70,7 +84,7 @@ function MorePages({ overview, onOpen }: { overview: ProjectOverview | null; onO
     >
       {(close) => (
         <ul aria-label="More tabs">
-          {PAGES.map((p) => ({ ...p, locked: lockedTab(p.tab, overview) })).map((p) => (
+          {[...PAGES, ...TOOLS].map((p) => ({ ...p, locked: lockedTab(p.tab, overview) })).map((p) => (
             <li key={p.tab}>
               <button
                 type="button"
@@ -101,8 +115,8 @@ export interface DetailsPanelProps {
   /** Between the tabs and the content, for the tabs of the + menu. */
   bar?: ReactNode;
   tabs?: StepTab[];
-  /** The name of the test that is open. */
-  testTitle?: string;
+  /** Names for the tabs that show one record. */
+  titles?: Partial<Record<DetailsTab, string>>;
   /** New tests that wait for a decision. */
   newTests?: number;
   projectId: number | null;
@@ -115,7 +129,7 @@ export interface DetailsPanelProps {
 }
 
 /** The right side: Setup, Exploration, Plan and Run, and what the + menu has opened. */
-export function DetailsPanel({ tab, onTab, bar, tabs, testTitle, newTests = 0, projectId, overview, view, onView, inView, onBack, children }: DetailsPanelProps) {
+export function DetailsPanel({ tab, onTab, bar, tabs, titles, newTests = 0, projectId, overview, view, onView, inView, onBack, children }: DetailsPanelProps) {
   const wide = view === 'wide';
   // Next to an opened tab the steps make room: only their pictures stay.
   const small = OPENED.some((p) => p.tab === tab);
@@ -167,7 +181,7 @@ export function DetailsPanel({ tab, onTab, bar, tabs, testTitle, newTests = 0, p
           <div role="presentation" className={`flex items-center gap-1 ${small ? 'min-w-0 overflow-x-auto' : 'shrink-0'}`}>
           {opened.map((name) => {
             const page = OPENED.find((p) => p.tab === name)!;
-            const label = name === 'test' && testTitle ? testTitle : page.label;
+            const label = titles?.[name] ?? page.label;
             return (
               <span key={name} role="presentation" className={`flex items-center shrink-0 rounded-lg pr-1 transition-colors ${name === tab ? 'bg-slate-200/70' : 'hover:bg-slate-100'}`}>
                 <button
@@ -213,7 +227,7 @@ export function DetailsPanel({ tab, onTab, bar, tabs, testTitle, newTests = 0, p
       </div>
       {small && bar}
       <div role="tabpanel" className="min-h-0 flex-1 overflow-y-auto">
-        <div className={`mx-auto ${WIDE.includes(tab) ? 'max-w-7xl' : 'max-w-4xl'} px-5 pb-10 ${tab === 'plan' || tab === 'setup' || tab === 'exploration' ? '' : 'pt-5'}`}>{children}</div>
+        <div className={`@container mx-auto ${WIDE.includes(tab) ? 'max-w-7xl' : 'max-w-4xl'} px-5 pb-10 ${tab === 'plan' || tab === 'setup' || tab === 'exploration' ? '' : 'pt-5'}`}>{children}</div>
       </div>
     </section>
   );

@@ -15,7 +15,7 @@ from app.models.execution import TestResult, TestRun
 from app.models.test_case import TestCase
 from app.schemas.chat import AIVerdicts
 from app.security.redaction import redact_sensitive_data
-from app.services.failure_explanation import explain_failure
+from app.services.failure_explanation import explain_failure, missing_page, server_error
 from app.services.report_generator import fix_places, fix_text
 
 logger = logging.getLogger(__name__)
@@ -93,16 +93,19 @@ def by_rules(result: TestResult, case: TestCase | None) -> tuple[str, str]:
         return "unclear", "The answer of the API is not what was expected"
     code = str(snapshot.get("error_code") or "")
     cause = _CAUSES.get(code, "The test stopped before it could finish")
-    if bug is not None and bug.confirmation:
+    server = server_error(result)
+    if server is not None:
+        return "app", f"The website's server answers with an error ({server[0]})"
+    if bug is not None and bug.confirmation or code == "application_javascript_error":
         return "app", cause
-    if code == "application_javascript_error" or str(result.error_description or "").lower().startswith("server 5xx"):
-        return "app", "The website reports a server error" if code != "application_javascript_error" else cause
     if code in _BLOCKED:
         return "blocked", cause
     if code in _TEST:
         return "test", cause
     if snapshot.get("empty_checks"):
-        cause = "What should have changed on the page did not change"
+        return "test", "The test does not check what its last step did"
+    if missing_page(result):
+        return "unclear", "The page does not exist (HTTP 404)"
     review = snapshot.get("review")
     goal = review.get("goal_reached") if isinstance(review, dict) else None
     return {"yes": "test", "no": "app"}.get(str(goal), "unclear"), cause

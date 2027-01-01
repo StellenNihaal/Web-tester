@@ -13,7 +13,7 @@ ZIP or folder -> code_source   text files only, secrets masked
 
 ## Using it
 
-1. Open **Code Analysis**, choose the ZIP file of the project (without `node_modules` and `vendor`), and click **Analyse Code**.
+1. Open the project and then **Testing Tools > Code Analysis**, choose the ZIP file of the project (without `node_modules` and `vendor`), and click **Analyse Code**.
 2. Look at the likely bugs and addresses. With an AI key, API tests are written next and appear under Backend Testing.
 3. Run the tests. With "Run new tests by themselves" switched on for the project, the critical ones start alone.
 4. Open a bug report: **Suggested fix** shows the steps and the place in the code. **AI Explanation** adds a possible change.

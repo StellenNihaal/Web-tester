@@ -61,6 +61,19 @@ class LatestCounts(BaseModel):
     blocked: int = 0
 
 
+class ProjectListFacts(BaseModel):
+    """What the list of all projects shows about one project, besides the project itself."""
+
+    project_id: int
+    latest: LatestCounts
+    last_activity: datetime
+    has_api: bool  # an API address or a description of the API is saved, or there are API tests
+    github_action: bool  # a GitHub workflow has a key to start its tests
+    creator: str  # the name, or the first part of the email address
+    is_shared: bool  # somebody else's project
+    may_delete: bool
+
+
 class ProjectOverview(BaseModel):
     """What the project page and the sidebar show, in one answer."""
 

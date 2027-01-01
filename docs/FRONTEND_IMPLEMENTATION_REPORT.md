@@ -1,5 +1,7 @@
 # Frontend Implementation Report
 
+> **History.** The pages below were the first version. Everything about a project is now a tab next to its conversation: see [FRONTEND_ARCHITECTURE.md](FRONTEND_ARCHITECTURE.md).
+
 ## 1. Completed Pages & Routes
 
 > Navigation changed later: the sidebar now has five modules (SEO Testing came last), and test cases, approvals, executions and reports are steps inside Frontend Testing and Backend Testing. See `docs/FRONTEND_ARCHITECTURE.md` for the current addresses; the old list addresses below redirect.

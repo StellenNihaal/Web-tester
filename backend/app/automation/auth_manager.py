@@ -142,6 +142,17 @@ def find_project_profile(db: Session, project_id: int) -> AuthProfile | None:
     )
 
 
+def backend_profile_id(db: Session, project_id: int) -> int | None:
+    """The API login to use when none was chosen: the newest active one."""
+    return (
+        db.query(AuthProfile.id)
+        .filter(AuthProfile.project_id == project_id, AuthProfile.module_type == "backend", AuthProfile.is_active.is_(True))
+        .order_by(AuthProfile.id.desc())
+        .limit(1)
+        .scalar()
+    )
+
+
 class AuthManager:
     """Manages encrypted frontend & backend authentication without leaking secrets."""
 

@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import type { TestRunRecord } from '../../api/executions';
 import { formatDateTime } from '../dateTime';
-import { testingPath } from './testingPaths';
+import { placeAddress } from '../chat/places';
 
 // Checked for colour-blind readers; every colour also has a name in the legend, the tooltip and the table.
 const PARTS = [
@@ -13,6 +13,7 @@ const PARTS = [
 
 /** How many tests passed in each run, oldest first; also as a table. */
 export function RunsChart({ runs: newestFirst }: { runs: TestRunRecord[] }) {
+  const { pathname } = useLocation();
   const runs = [...newestFirst].reverse();
   const [hovered, setHovered] = useState<number | null>(null);
   const most = Math.max(1, ...runs.map((r) => r.total_tests));
@@ -37,7 +38,7 @@ export function RunsChart({ runs: newestFirst }: { runs: TestRunRecord[] }) {
             // The whole column answers to the mouse, not only the thin bar.
             <Link
               key={r.id}
-              to={testingPath(r.module_type, 'execution', { projectId: r.project_id, id: r.id })}
+              to={placeAddress(r.project_id, 'runs', { run: r.id }, pathname)}
               aria-label={`Run ${r.id}: ${r.passed_tests} passed, ${r.failed_tests} failed, ${r.error_tests} blocked`}
               onMouseEnter={() => setHovered(r.id)}
               onFocus={() => setHovered(r.id)}

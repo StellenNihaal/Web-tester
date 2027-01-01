@@ -1,7 +1,6 @@
 import { formatDateTime } from '../dateTime';
 import type { CrawlBatch } from '../../api/crawlBatches';
 import type { BackgroundJob } from '../../api/jobsApi';
-import type { TestBatch } from '../../api/testBatches';
 import type { TestCaseRecord } from '../../api/testGeneration';
 import type { BadgeTone } from '../ui';
 
@@ -57,16 +56,6 @@ export function testStatus(status: string): { label: string; tone: BadgeTone } {
   }
 }
 
-export function resultTone(status: string, withWarnings = false): BadgeTone {
-  if (withWarnings) return 'amber';
-  return status === 'passed' ? 'green' : status === 'failed' ? 'red' : status === 'error' ? 'amber' : 'neutral';
-}
-
-export function resultLabel(status: string, withWarnings = false): string {
-  if (withWarnings) return 'Passed with warnings';
-  return status === 'error' ? 'Blocked' : statusLabel(status);
-}
-
 /** "[FE-001] Open the menu" -> "Open the menu", "[console_error] Checkout" -> "Checkout" */
 export function plainTitle(title: string): string {
   return title.replace(/^(\[[\w-]+\]\s*)+/, '') || title;
@@ -113,42 +102,6 @@ export function groupByCategory<T>(items: T[], categoryOf: (item: T) => string):
     .sort((a, b) => a.category.localeCompare(b.category));
 }
 
-export interface BatchGroup {
-  /** null: tests that do not come from a recorded crawl. */
-  batch: CrawlBatch | null;
-  cases: TestCaseRecord[];
-}
-
-/** One group per crawl that has tests, newest crawl first. */
-export function groupByBatch(cases: TestCaseRecord[], batches: CrawlBatch[]): BatchGroup[] {
-  const known = new Set(batches.map((b) => b.id));
-  const groups: BatchGroup[] = batches.map((batch) => ({
-    batch,
-    cases: cases.filter((tc) => tc.crawl_batch_id === batch.id),
-  }));
-  groups.push({ batch: null, cases: cases.filter((tc) => !known.has(tc.crawl_batch_id ?? -1)) });
-  return groups.filter((group) => group.cases.length > 0);
-}
-
-/** One group per test batch that has tests, newest first. Without batches: one group without a name. */
-export function groupByTestBatch(
-  cases: TestCaseRecord[],
-  testBatches: TestBatch[],
-): { testBatch: TestBatch | null; cases: TestCaseRecord[] }[] {
-  const known = new Set(testBatches.map((b) => b.id));
-  return [
-    ...testBatches.map((testBatch) => ({
-      testBatch,
-      cases: cases.filter((tc) => tc.generation_job_id === testBatch.id),
-    })),
-    { testBatch: null, cases: cases.filter((tc) => !known.has(tc.generation_job_id ?? -1)) },
-  ].filter((group) => group.cases.length > 0);
-}
-
-export function testBatchLabel(batch: TestBatch): string {
-  return `Test batch ${batch.number} · ${formatDateTime(batch.created_at)}`;
-}
-
 /** The name of a run: the test batch(es) its tests came from. */
 export function runBatchLabel(run: { test_batch_numbers?: number[] }): string {
   const numbers = run.test_batch_numbers ?? [];
@@ -156,16 +109,6 @@ export function runBatchLabel(run: { test_batch_numbers?: number[] }): string {
   return `Test batch ${numbers.join(', ')}`;
 }
 
-export function testBatchName(number: number): string {
-  return number === 0 ? 'Tests without a batch' : `Test batch ${number}`;
-}
-
 export function batchLabel(batch: CrawlBatch): string {
   return `Crawl batch ${batch.number} · ${formatDateTime(batch.created_at)}`;
-}
-
-/** Results with the one that ran last first; equal times keep the newer result first. */
-export function latestRunFirst<T extends { id: number; executed_at?: string | null }>(rows: T[]): T[] {
-  const ranAt = (r: T) => (r.executed_at ? new Date(r.executed_at).getTime() : 0);
-  return [...rows].sort((a, b) => ranAt(b) - ranAt(a) || b.id - a.id);
 }

@@ -12,13 +12,16 @@ from app.config import settings
 from app.database.session import SessionLocal
 from app.models.chat import ChatSession, TestSchedule
 from app.models.discovery import CrawlBatch, DiscoveredPage
+from app.models.auth_profile import AuthProfile
 from app.models.execution import TestResult, TestRun
 from app.models.job import BackgroundJob
 from app.models.test_case import TestCase
+from app.models.user import User
 from app.schemas.chat import AIVerdicts, ChatDecision
 from app.services import chat_agent as agent
 from app.services import failure_triage, live_view, test_schedules
 from app.services.project_context import context_for_tests
+from app.services.test_schedules import start_approved_tests
 from app.services.requirement_documents import DocumentError, hide_passwords, read_document
 from app.workers import jobs_worker
 from test_code_analysis import FakeAI
@@ -226,6 +229,34 @@ def test_a_run_from_a_message_waits_for_a_yes(chat) -> None:
     chat.post(f"{url}/messages", json={"text": "/run"})
     started = chat.post(f"{url}/messages", json={"text": "yes please"}).json()
     assert [j["test_case_ids"] for j in started["jobs"] if j["job_type"] == "backend_execution"] == [[case]]
+
+
+def test_api_tests_sign_in_with_the_newest_api_login(chat) -> None:
+    session = ready_project(chat)
+    pid = session["project_id"]
+    add_test(pid, status="approved")
+    logins = []
+    for name in ("Old", "New", "Switched off"):
+        made = chat.post(f"/api/v1/projects/{pid}/auth-profiles/backend", json={"name": name, "credentials": {"auth_type": "bearer", "token": "token-4471"}})
+        assert made.status_code == 201, made.text
+        logins.append(made.json()["id"])
+    with SessionLocal() as db:
+        db.get(AuthProfile, logins[2]).is_active = False
+        db.commit()
+    url = f"{CHAT}/{session['id']}"
+    chat.post(f"{url}/messages", json={"text": "/run"})
+    said = chat.post(f"{url}/messages", json={"text": "yes"}).json()
+    assert "token-4471" not in str(said)
+    with SessionLocal() as db:
+        [run] = db.query(TestRun).filter_by(project_id=pid).all()
+        assert run.auth_profile_id == logins[1]
+        run.status = "completed"
+        for job in db.query(BackgroundJob).filter_by(project_id=pid, job_type="backend_execution"):
+            job.status = "completed"
+        db.commit()
+        user = db.get(User, run.created_by)
+        [scheduled] = start_approved_tests(db, pid, user)
+        assert db.get(TestRun, scheduled).auth_profile_id == logins[1]
 
 
 def test_tests_that_change_data_never_run_on_a_live_site(chat) -> None:

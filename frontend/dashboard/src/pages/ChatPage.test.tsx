@@ -380,7 +380,7 @@ describe('Conversations', () => {
     expect(await screen.findByText('Website is wrong')).toBeTruthy();
     expect(last().url).toContain('/chat/sessions/7/failures');
     expect(screen.getByText('cart.py:9')).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Open bug report' }).getAttribute('href')).toBe('/frontend-testing/bugs/70?project=1');
+    expect(screen.getByRole('link', { name: 'Open bug report' }).getAttribute('href')).toBe('/chat/7?tab=bugs&bug=70');
     fireEvent.click(screen.getByRole('button', { name: 'Write this test again' }));
     await waitFor(() => expect(last().url).toContain('/messages'));
     expect((last().body as { text: string }).text).toMatch(/^\/plan Write the test "Menu opens" again/);

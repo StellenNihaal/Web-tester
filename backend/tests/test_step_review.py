@@ -206,6 +206,7 @@ def test_an_opinion_never_hides_a_script_error_or_a_missing_check():
     steps = [{"action": "click"}, {"action": "assert_text"}]
     done, undone = [{"status": "error"}, {"status": "passed"}], [{"status": "error"}, {"status": "not_run"}]
     assert reviewed_outcome("failed", {"error_code": "application_javascript_error"}, steps, done, yes)[0] == "failed"
+    assert reviewed_outcome("failed", {"error_code": "server_error"}, steps, done, yes)[0] == "failed"
     assert reviewed_outcome("error", {}, steps, undone, yes)[0] == "error"
     assert reviewed_outcome("error", {}, steps[:1], done[:1], yes)[0] == "error"
     assert reviewed_outcome("error", {}, steps, done, yes)[0] == "passed"

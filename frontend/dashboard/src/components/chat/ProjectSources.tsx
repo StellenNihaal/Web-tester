@@ -7,6 +7,7 @@ import { timeAgo } from '../dateTime';
 import { Button } from '../ui';
 import { fileSize } from './fileSize';
 import { SearchField } from './ListTools';
+import { usePlaces } from './places';
 import { Popover } from './Popover';
 import { DeleteButton } from './SourceParts';
 import { useSourceFiles } from './useSourceFiles';
@@ -37,6 +38,7 @@ export interface ProjectSourcesProps {
 /** What the agent reads: the code and the documents. Files for upload tests show when there are some. */
 export function ProjectSources({ project, overview, busy, onPlan, onAttachCode, onAttachDocument }: ProjectSourcesProps) {
   const files = useSourceFiles(project.id);
+  const place = usePlaces(project.id);
   const [search, setSearch] = useState('');
   const words = search.trim().toLowerCase();
   const found = (name: string) => name.toLowerCase().includes(words);
@@ -112,7 +114,7 @@ export function ProjectSources({ project, overview, busy, onPlan, onAttachCode, 
           (found(code) ? (
             <li className={rowClass}>
               <FileCode2 className="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
-              <Link className={nameClass} to={`/code-analysis?project=${project.id}`}>
+              <Link className={nameClass} to={place('code')}>
                 {code}
               </Link>
               <Button size="sm" variant="secondary" onClick={onAttachCode}>

@@ -11,6 +11,7 @@ Verdict = Literal["app", "test", "blocked", "unclear"]
 Screen = Literal[
     "add_login", "live_login", "attach_code", "attach_document", "schedule", "share", "plan", "run", "exploration", "tests",
     "runs", "insights", "sources", "general", "environment", "behavior", "files", "github",
+    "website", "api", "seo", "code", "bugs",
 ]
 
 

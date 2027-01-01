@@ -1,17 +1,17 @@
 import { useState, type ReactNode } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { ChevronDown, ChevronRight, FileCode2, FileText, Info } from 'lucide-react';
 import { sessionsChanged, type ProjectDraft } from '../../api/chatApi';
-import type { LoginState, ProjectOutput, ProjectOverview } from '../../api/projectHomeApi';
+import type { LoginState, ProjectOverview } from '../../api/projectHomeApi';
 import type { Project } from '../../api/projects';
 import { formatDateTime, timeAgo } from '../dateTime';
 import { statusLabel } from '../testing/grouping';
-import { testingPath } from '../testing/testingPaths';
 import { Badge, Button, ChoiceTabs } from '../ui';
 import { AccountForm } from './AccountForm';
 import { DraftForm } from './DraftForm';
 import { fileSize } from './fileSize';
 import { LoginHelp } from './LoginHelp';
+import { placeAddress, usePlaces } from './places';
 import { DeleteButton } from './SourceParts';
 import { useLogin } from './useLogin';
 import { useSourceFiles } from './useSourceFiles';
@@ -173,15 +173,11 @@ function ContextRow({ icon, title, action, children }: { icon: ReactNode; title:
 
 const box = 'wt-card mt-3 divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200 bg-white';
 
-function outputLink(output: ProjectOutput, projectId: number): string {
-  if (output.kind === 'report') return testingPath(output.module ?? 'frontend', 'reports', { projectId, id: output.id });
-  return `/${output.kind === 'code' ? 'code-analysis' : 'seo-testing'}?project=${projectId}`;
-}
-
 type ContextTab = 'sources' | 'files' | 'outputs';
 
 /** What the agent reads (code and documents), the files for upload tests, and what came out so far. */
 export function Context({ project, overview, onAttachCode, onAttachDocument }: { project: Project; overview: ProjectOverview | null; onAttachCode: () => void; onAttachDocument: () => void }) {
+  const place = usePlaces(project.id);
   const [tab, setTab] = useState<ContextTab>('sources');
   const sourceFiles = useSourceFiles(project.id);
   const documents = (overview?.documents ?? []).filter((d) => d.kind === 'requirement');
@@ -216,7 +212,7 @@ export function Context({ project, overview, onAttachCode, onAttachDocument }: {
               }
             >
               {overview?.code_source ? (
-                <Link className="break-all text-blue-700 hover:underline" to={`/code-analysis?project=${project.id}`}>
+                <Link className="break-all text-blue-700 hover:underline" to={place('code')}>
                   {overview.code_source}
                 </Link>
               ) : (
@@ -303,7 +299,7 @@ export function Context({ project, overview, onAttachCode, onAttachDocument }: {
                       {row}
                     </button>
                   ) : (
-                    <Link className={look} to={outputLink(o, project.id)}>
+                    <Link className={look} to={o.kind === 'report' ? place('report', { run: o.id }) : place(o.kind === 'code' ? 'code' : 'seo')}>
                       {row}
                     </Link>
                   )}
@@ -338,6 +334,7 @@ export interface SetupPanelProps {
 }
 
 export function SetupPanel({ project, overview, draft = null, onDraft, showMissing = false, mustAddAccount = false, onAccountSaved, onAttachCode, onAttachDocument }: SetupPanelProps) {
+  const { pathname } = useLocation();
   if (!project) {
     return draft && onDraft ? (
       <div className="pt-5">
@@ -347,8 +344,9 @@ export function SetupPanel({ project, overview, draft = null, onDraft, showMissi
       <p className="py-16 text-center text-sm text-slate-500">The project shows here as soon as I know the address of the website.</p>
     );
   }
-  const manage = (
-    <Link to={`/projects/${project.id}`} className={quietLink}>
+  const place = (tab: 'general' | 'environment' | 'sources') => placeAddress(project.id, tab, {}, pathname);
+  const manage = (tab: 'general' | 'environment') => (
+    <Link to={place(tab)} className={quietLink}>
       Manage
     </Link>
   );
@@ -360,7 +358,7 @@ export function SetupPanel({ project, overview, draft = null, onDraft, showMissi
           <Info className="h-3.5 w-3.5 text-slate-400" />
         </span>
       </p>
-      <Section title="Properties" link={manage}>
+      <Section title="Properties" link={manage('general')}>
         <dl className="mt-2 grid grid-cols-[7rem_1fr] gap-x-3 gap-y-2.5 text-sm">
           <dt className="text-slate-500">Name</dt>
           <dd className="break-words text-slate-900">{project.name}</dd>
@@ -374,13 +372,13 @@ export function SetupPanel({ project, overview, draft = null, onDraft, showMissi
           )}
         </dl>
       </Section>
-      <Section title="Environments" count={1} link={manage}>
+      <Section title="Environments" count={1} link={manage('environment')}>
         <Environment project={project} login={overview?.login ?? null} mustAdd={mustAddAccount} onAccountSaved={() => onAccountSaved?.()} />
       </Section>
       <Section
         title="Context"
         link={
-          <Link to={`/sources?project=${project.id}`} className={quietLink}>
+          <Link to={place('sources')} className={quietLink}>
             Manage Sources
           </Link>
         }

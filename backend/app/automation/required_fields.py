@@ -20,7 +20,7 @@ _REQUIRED_RE = re.compile(
 # Tests about a refused form expect these messages; their empty field is the point of the test.
 EXPECTS_REFUSAL_RE = re.compile(
     r"invalid|empty|blank|without|missing|reject|refuse|error|required|mandatory|validation|mismatch|too (long|short)"
-    r"|not (be )?(saved|accepted)|duplicate|wrong",
+    r"|not (be )?(saved|accepted)|duplicate|wrong|unknown|incorrect|unregistered|non-?exist",
     re.I,
 )
 _SAVE_WORDS_RE = re.compile(r"\b(save|submit|create|add|update|register|confirm|apply)\b", re.I)

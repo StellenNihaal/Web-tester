@@ -7,13 +7,13 @@ import type { TestCaseRecord } from '../../api/testGeneration';
 import { useBackgroundJobs } from '../../context/BackgroundJobsContext';
 import { formatDateTime, shortAgo } from '../dateTime';
 import { groupByCategory, plainTitle, testCode, testsInRuns, useCaseOf } from '../testing/grouping';
-import { testingPath } from '../testing/testingPaths';
 import { Badge, Button, LoadingState, Notice } from '../ui';
 import { SheetsDrawing } from './LineDrawings';
 import { EmptyList, FilterButton, SearchField, Separator, SortHeader } from './ListTools';
 import { LoginBanner } from './LoginBanner';
 import { StateBadge, StateBar, STATES, stateOf, type TestState } from './ResultParts';
 import { useLatestResults } from './useLatestResults';
+import { usePlaces } from './places';
 import { mayRun, useTestRun } from './useTestRun';
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -28,12 +28,15 @@ export interface ProjectTestsProps {
   onPlan: () => void;
   /** Lets the user say what else to test. */
   onWritePlan: () => void;
+  /** Opens what a test does, to change it. */
+  onEdit: (testId: number) => void;
 }
 
 /** Every test of the project by use case, with how it ended the last time. All of them can run, or the ticked ones. */
-export function ProjectTests({ project, overview, tests, busy, onRun, onPlan, onWritePlan }: ProjectTestsProps) {
+export function ProjectTests({ project, overview, tests, busy, onRun, onPlan, onWritePlan, onEdit }: ProjectTestsProps) {
   const projectId = project.id;
   const { activeJobs } = useBackgroundJobs();
+  const place = usePlaces(projectId);
   // The tests are loaded again after every run.
   const { latest, error } = useLatestResults(projectId, tests);
   const { run, dialogs } = useTestRun(project, overview, onRun);
@@ -45,6 +48,7 @@ export function ProjectTests({ project, overview, tests, busy, onRun, onPlan, on
   const [ticked, setTicked] = useState<Set<number>>(new Set());
 
   const known = useMemo(() => tests.filter((t) => t.approval_status !== 'rejected'), [tests]);
+  const rejected = tests.filter((t) => t.approval_status === 'rejected');
   const states = useMemo(() => {
     const held = testsInRuns(activeJobs, projectId);
     return new Map(known.map((t) => [t.id, stateOf(latest?.get(t.id), held.has(t.id))]));
@@ -92,7 +96,6 @@ export function ProjectTests({ project, overview, tests, busy, onRun, onPlan, on
     );
   };
   const loading = known.length === 0 && tests.length === 0 && (!overview || overview.tests > 0);
-  const editAt = chosen.length === 1 ? { projectId, id: chosen[0].id } : { projectId };
   const chip = (value: TestState | null, label: string, n: number, hint?: string) => (
     <button
       key={label}
@@ -121,14 +124,15 @@ export function ProjectTests({ project, overview, tests, busy, onRun, onPlan, on
           ]}
         />
         <div className="ml-auto flex items-center gap-2">
-          <Link
-            to={testingPath(chosen.length === 1 ? chosen[0].module_type : 'frontend', 'test-cases', editAt)}
-            aria-label="Edit tests"
-            title={chosen.length === 1 ? 'Edit the ticked test' : 'Edit or delete tests'}
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-          >
-            <Pencil className="h-4 w-4" />
-          </Link>
+          <Button
+            variant="secondary"
+            className="w-9 !px-0"
+            aria-label="Edit the ticked test"
+            title={chosen.length === 1 ? 'Edit the ticked test' : 'Tick one test to edit it, or click its name'}
+            disabled={chosen.length !== 1}
+            icon={<Pencil className="h-4 w-4" />}
+            onClick={() => onEdit(chosen[0].id)}
+          />
           <Button variant="secondary" className="w-9 !px-0" aria-label="Test something else" title="Test something else" icon={<Plus className="h-4 w-4" />} onClick={onWritePlan} />
           <Button icon={<Play className="h-4 w-4" />} disabled={busy || toRun.length === 0} onClick={() => run(toRun)}>
             {chosen.length > 0 ? `Run ${chosen.length}` : `Run All ${toRun.length}`}
@@ -216,7 +220,7 @@ export function ProjectTests({ project, overview, tests, busy, onRun, onPlan, on
                           )}
                         </td>
                         <td colSpan={2} className="min-w-52 px-2 py-3">
-                          <Link to={testingPath(t.module_type, 'test-cases', { projectId, id: t.id })} className="mr-2 text-slate-900 hover:underline">
+                          <Link to={place('case', { test: t.id })} className="mr-2 text-slate-900 hover:underline">
                             {title}
                           </Link>{' '}
                           {t.is_destructive && <Badge tone="amber">Changes data</Badge>}
@@ -248,6 +252,22 @@ export function ProjectTests({ project, overview, tests, busy, onRun, onPlan, on
         />
       ) : (
         groups.length === 0 && <p className="py-10 text-center text-sm text-slate-500">No test matches your search and filters.</p>
+      )}
+
+      {rejected.length > 0 && (
+        <details className="text-sm text-slate-600">
+          <summary className="cursor-pointer text-xs text-slate-500 hover:text-slate-800">{plural(rejected.length, 'test')} out of use</summary>
+          <p className="mt-2 text-xs text-slate-500">They never run. Open one to use it again.</p>
+          <ul className="mt-1 space-y-1">
+            {rejected.map((t) => (
+              <li key={t.id}>
+                <Link to={place('case', { test: t.id })} className="text-slate-800 hover:underline">
+                  {plainTitle(t.title)}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
     </div>
   );

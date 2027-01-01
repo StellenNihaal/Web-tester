@@ -5,7 +5,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session, defer, joinedload
 
 from app.models.auth_profile import AuthProfile
-from app.models.chat import TestSchedule
+from app.models.chat import ChatSession, TestSchedule
 from app.models.code_analysis import CodeAnalysis
 from app.models.discovery import DiscoveredEndpoint, DiscoveredPage
 from app.models.execution import TestResult, TestRun
@@ -15,7 +15,7 @@ from app.models.project_extras import CiKey, ProjectDocument, ProjectEnvironment
 from app.models.seo import SeoReport
 from app.models.test_case import TestCase
 from app.models.user import User
-from app.schemas.project_home import DocumentResponse, FileResponseItem, LastResults, LatestCounts, LatestResult, LoginState, Output, ProjectOverview
+from app.schemas.project_home import DocumentResponse, FileResponseItem, LastResults, LatestCounts, LatestResult, LoginState, Output, ProjectListFacts, ProjectOverview
 from app.services.failure_triage import by_rules, stopped_at_login
 from app.services.project_context import brief_of
 from app.services.test_files import list_test_files
@@ -94,6 +94,57 @@ def _latest_counts(db: Session, project_id: int) -> LatestCounts:
     )
     counts = {status: count for status, count in rows}
     return LatestCounts(passed=counts.get("passed", 0), failed=counts.get("failed", 0), blocked=counts.get("error", 0))
+
+
+def list_facts(db: Session, projects: list[Project], user: User) -> list[ProjectListFacts]:
+    """For the list of all projects. The number of queries does not grow with the number of projects."""
+    ids = [p.id for p in projects]
+    if not ids:
+        return []
+    newest = (
+        db.query(func.max(TestResult.id).label("id"))
+        .join(TestRun, TestRun.id == TestResult.test_run_id)
+        .filter(TestRun.project_id.in_(ids))
+        .group_by(TestResult.test_case_id)
+    ).subquery()
+    counts: dict[int, dict[str, int]] = {}
+    for project_id, status, count in (
+        db.query(TestCase.project_id, TestResult.status, func.count(TestResult.id))
+        .join(newest, newest.c.id == TestResult.id)
+        .join(TestCase, TestCase.id == TestResult.test_case_id)
+        .filter(TestCase.approval_status != "rejected")
+        .group_by(TestCase.project_id, TestResult.status)
+    ):
+        counts.setdefault(project_id, {})[status] = count
+
+    active = {p.id: p.updated_at for p in projects}
+    for model, moment in (
+        (TestRun, func.coalesce(TestRun.finished_at, TestRun.created_at)),
+        (BackgroundJob, BackgroundJob.updated_at),
+        (ChatSession, ChatSession.updated_at),
+    ):
+        for project_id, last in db.query(model.project_id, func.max(moment)).filter(model.project_id.in_(ids)).group_by(model.project_id):
+            active[project_id] = max(active[project_id], last)
+
+    def having(model: Any, *conditions: Any) -> set[int]:
+        return {i for (i,) in db.query(model.project_id).filter(model.project_id.in_(ids), *conditions).distinct()}
+
+    with_key, with_api_tests = having(CiKey), having(TestCase, TestCase.module_type == "backend")
+    owners = {u.id: u for u in db.query(User).filter(User.id.in_({p.owner_id for p in projects}))}
+    return [
+        ProjectListFacts(
+            project_id=p.id,
+            latest=LatestCounts(passed=found.get("passed", 0), failed=found.get("failed", 0), blocked=found.get("error", 0)),
+            last_activity=active[p.id],
+            has_api=bool(p.api_base_url or p.swagger_url or p.id in with_api_tests),
+            github_action=p.id in with_key,
+            creator=(owners[p.owner_id].full_name or "").strip() or owners[p.owner_id].email.split("@")[0],
+            is_shared=p.owner_id != user.id,
+            may_delete=p.owner_id == user.id or user.role == "admin",
+        )
+        for p in projects
+        for found in [counts.get(p.id, {})]
+    ]
 
 
 def latest_results(db: Session, project_id: int) -> list[LatestResult]:

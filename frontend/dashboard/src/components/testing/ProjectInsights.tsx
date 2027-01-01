@@ -18,7 +18,7 @@ import { Badge, Button, Card, CardBody, CardHeader, ChoiceTabs, DataTable, Loadi
 import { Donut, type Slice } from './Donut';
 import { groupByCategory, pageCategoryLabel, plainTitle, testCode, useCaseOf } from './grouping';
 import { RunsChart } from './RunsChart';
-import { testingPath } from './testingPaths';
+import { placeAddress, usePlaces } from '../chat/places';
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const RUNS_SHOWN = 20;
@@ -72,7 +72,7 @@ export function nextSteps(overview: ProjectOverview): NextStep[] {
     overview.tests === 0 && { title: 'There are no tests yet', hint: 'The agent reads the app and writes them. You choose.', label: 'Plan the Tests', command: '/plan', to: home },
     overview.tests > 0 && overview.runs === 0 && { title: 'The tests have never run', hint: 'Tests that change data are left out.', label: 'Run Them', command: '/run', to: home },
     !overview.documents.some((d) => d.kind === 'requirement') && {
-      title: 'I do not know your requirements', hint: 'With them, tests check what the product should do, not only what it does.', label: 'Add Sources', to: `/sources?project=${overview.project_id}`,
+      title: 'I do not know your requirements', hint: 'With them, tests check what the product should do, not only what it does.', label: 'Add Sources', to: placeAddress(overview.project_id, 'sources'),
     },
     overview.runs > 0 && overview.schedules === 0 && {
       title: 'Nothing runs by itself', hint: 'A schedule finds what breaks later.', label: 'Set a Schedule', to: `/schedules?project=${overview.project_id}`,
@@ -190,6 +190,7 @@ export function openIssues(tests: TestCaseRecord[], latest: Map<number, LatestRe
 const CHIPS = 3;
 
 function IssueRow({ issue, latest, projectId, busy, onRerun }: { issue: Issue; latest: Map<number, LatestResult>; projectId: number; busy: boolean; onRerun: () => void }) {
+  const place = usePlaces(projectId);
   const [open, setOpen] = useState(false);
   const shown = open ? issue.tests : issue.tests.slice(0, CHIPS);
   return (
@@ -211,7 +212,7 @@ function IssueRow({ issue, latest, projectId, busy, onRerun }: { issue: Issue; l
         {shown.map((t) => (
           <li key={t.id} className="max-w-full">
             <Link
-              to={testingPath(t.module_type, 'execution', { projectId, id: latest.get(t.id)?.run_id })}
+              to={place('test', { run: latest.get(t.id)?.run_id, test: t.id })}
               title={plainTitle(t.title)}
               className={`flex items-baseline gap-1.5 rounded-md border border-slate-200 px-2 py-0.5 text-xs text-slate-800 hover:bg-slate-50 ${open ? '' : 'max-w-60'}`}
             >
@@ -399,6 +400,7 @@ export interface ProjectInsightsProps {
 /** How the tests of a project are doing, and what to do next. */
 export function ProjectInsights({ project, overview, tests, busy, onAsk, onRun, onTab }: ProjectInsightsProps) {
   const projectId = project.id;
+  const place = usePlaces(projectId);
   const [runs, setRuns] = useState<TestRunRecord[] | null>(null);
   const [troubled, setTroubled] = useState<Troubled[]>([]);
   const [runsError, setRunsError] = useState<string | null>(null);
@@ -443,7 +445,7 @@ export function ProjectInsights({ project, overview, tests, busy, onAsk, onRun, 
       key: 'title',
       header: 'Test',
       render: (t) => (
-        <Link className="font-medium text-slate-900 hover:text-blue-700 hover:underline" to={testingPath(t.module, 'test-cases', { projectId, id: t.id })}>
+        <Link className="font-medium text-slate-900 hover:text-blue-700 hover:underline" to={place('case', { test: t.id })}>
           {t.title}
         </Link>
       ),

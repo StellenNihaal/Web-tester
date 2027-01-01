@@ -1,5 +1,7 @@
 # Test Execution Reports UI Implementation (`docs/REPORT_UI_IMPLEMENTATION.md`)
 
+> **Moved.** The separate testing modules no longer exist. The report of a run is now the tab `report` of a project (`components/project/RunReport.tsx`), past runs are the tab `runs`, and bugs the tab `bugs`; the list of reports is gone because Test Runs leads to each report. Old addresses lead there. The page names, routes and checks below describe the first version. See [FRONTEND_ARCHITECTURE.md](FRONTEND_ARCHITECTURE.md).
+
 This document summarizes the React/TypeScript/Vite implementation of the **Test Execution Reports UI**, its integration with the FastAPI reporting APIs, browser verification results, and remaining limitations.
 
 ---

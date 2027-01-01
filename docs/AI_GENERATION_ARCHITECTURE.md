@@ -15,6 +15,8 @@ flowchart LR
     Ground --> Save["Save TestCase (approval_status='approved', version=1)"]
 ```
 
+A test whose only check is the address of the page it already was on is left out when others remain: it would also pass when the website does nothing. Tests of input that must be refused are kept, because there the page staying open is the proof. The built-in tests (login, page opens) that a project already has are used again, not written twice.
+
 ---
 
 ## 2. Approval and execution gate (`test_review.py` & `execution_policy.py`)

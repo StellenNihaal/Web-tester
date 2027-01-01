@@ -2,14 +2,13 @@ import { useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   ChevronDown,
-  ChevronRight,
   ListTodo,
   Loader2,
   XCircle,
 } from 'lucide-react';
 import { formatJobTypeLabel, jobStepText, useBackgroundJobs } from '../../context/BackgroundJobsContext';
-import { testBatchName } from '../testing/grouping';
-import { testingPath, type TestingStep } from '../testing/testingPaths';
+import type { DetailsTab } from '../chat/DetailsPanel';
+import { placeAddress } from '../chat/places';
 import { Badge, type BadgeTone } from '../ui/Feedback';
 import { MenuButton } from './MenuButton';
 
@@ -32,48 +31,29 @@ function jobStatusTone(status: string): BadgeTone {
   }
 }
 
-function jobRoutePath(jobType: string, projectId: number): string {
-  if (jobType === 'seo_check') return `/seo-testing?project=${projectId}`;
-  if (jobType === 'code_analysis') return `/code-analysis?project=${projectId}`;
-  let step: TestingStep = 'setup';
-  if (jobType.endsWith('_test_generation')) step = 'test-cases';
-  else if (jobType.endsWith('_execution')) step = 'execution';
-  return testingPath(jobType.startsWith('backend') ? 'backend' : 'frontend', step, { projectId });
+/** Where the result of a job shows. */
+function jobTab(jobType: string): DetailsTab {
+  if (jobType === 'seo_check') return 'seo';
+  if (jobType === 'code_analysis') return 'code';
+  if (jobType === 'api_capture') return 'api';
+  if (jobType.endsWith('_generation')) return 'tests';
+  if (jobType.endsWith('_execution')) return 'runs';
+  return 'website';
 }
 
+/** The pages that are not about one project. */
 const PAGE_NAMES: Record<string, string> = {
-  dashboard: 'Home',
-  projects: 'Projects',
-  schedules: 'Test Schedules',
-  sources: 'Sources',
-  insights: 'Insights',
-  activity: 'Activity Log',
-  settings: 'Settings',
-  'frontend-testing': 'Frontend Testing',
-  'backend-testing': 'Backend Testing',
-  'seo-testing': 'SEO Testing',
-  'code-analysis': 'Code Analysis',
-  'test-cases': 'Test Cases',
-  execution: 'Execution',
-  reports: 'Reports',
-  bugs: 'Bug Reports',
+  '/dashboard': 'Home',
+  '/projects': 'All Projects',
+  '/schedules': 'Test Schedules',
+  '/activity': 'Activity Log',
+  '/settings': 'Settings',
 };
-
-/** Where the user is, e.g. Frontend Testing > Execution > Details. */
-function pageTrail(pathname: string): string[] {
-  const parts = pathname.split('/').filter(Boolean);
-  return parts.flatMap((part, i) => {
-    if (part === 'batch') return [];
-    if (parts[i - 1] === 'batch') return [testBatchName(Number(part))];
-    return [PAGE_NAMES[part] ?? 'Details'];
-  });
-}
 
 export function TopBar({ apiHealthy }: TopBarProps) {
   const { activeJobs, recentJobs, projectNamesById, cancelJob } = useBackgroundJobs();
   const navigate = useNavigate();
   const { pathname } = useLocation();
-  const trail = pageTrail(pathname);
   const [jobsOpen, setJobsOpen] = useState(false);
 
   const activeIdSet = new Set(activeJobs.map((j) => j.id));
@@ -84,12 +64,7 @@ export function TopBar({ apiHealthy }: TopBarProps) {
       <div className="flex items-center gap-3">
         <MenuButton />
         <div aria-label="You are here" className="hidden items-center gap-1.5 text-sm text-slate-500 md:flex">
-          {trail.map((name, index) => (
-            <span key={name} className="flex items-center gap-1.5 whitespace-nowrap">
-              {index > 0 && <ChevronRight className="h-3.5 w-3.5 text-slate-300" />}
-              <span className={index === trail.length - 1 ? 'font-medium text-slate-800' : ''}>{name}</span>
-            </span>
-          ))}
+          <span className="whitespace-nowrap font-medium text-slate-800">{PAGE_NAMES[pathname]}</span>
         </div>
       </div>
 
@@ -158,7 +133,7 @@ export function TopBar({ apiHealthy }: TopBarProps) {
                             type="button"
                             onClick={() => {
                               setJobsOpen(false);
-                              navigate(jobRoutePath(job.job_type, job.project_id));
+                              navigate(placeAddress(job.project_id, jobTab(job.job_type)));
                             }}
                             className="font-semibold text-slate-900 hover:text-blue-600 text-left"
                           >

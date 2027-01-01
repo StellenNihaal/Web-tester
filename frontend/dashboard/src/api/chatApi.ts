@@ -30,7 +30,8 @@ export interface JobStep {
 /** Forms and screens that an answer can hold, ready to use. */
 export type ScreenId =
   | 'add_login' | 'live_login' | 'attach_code' | 'attach_document' | 'schedule' | 'share'
-  | 'plan' | 'run' | 'exploration' | 'tests' | 'runs' | 'insights' | 'sources' | 'general' | 'environment' | 'behavior' | 'files' | 'github';
+  | 'plan' | 'run' | 'exploration' | 'tests' | 'runs' | 'insights' | 'sources' | 'general' | 'environment' | 'behavior' | 'files' | 'github'
+  | 'website' | 'api' | 'seo' | 'code' | 'bugs';
 
 export type ChatCard =
   | { type: 'job'; job_id: number; job_type: string; /** What was done, once it has ended. */ steps?: JobStep[] }

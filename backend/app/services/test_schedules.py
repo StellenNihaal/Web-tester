@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
+from app.automation.auth_manager import backend_profile_id
 from app.database.base import utc_now
 from app.database.session import SessionLocal
 from app.models.chat import TestSchedule
@@ -58,7 +59,8 @@ def start_approved_tests(db: Session, project_id: int, user: User) -> Iterator[i
             .limit(MAX_TESTS)
         )]
         if ids:
-            job = enqueue(project_id, payload(test_case_ids=ids), current_user=user, db=db)
+            login = {"auth_profile_id": backend_profile_id(db, project_id)} if module == "backend" else {}
+            job = enqueue(project_id, payload(test_case_ids=ids, **login), current_user=user, db=db)
             run_id = (job.result_reference or {}).get("run_id")
             if run_id:
                 yield int(run_id)

@@ -34,6 +34,7 @@
 |---|---|---|
 | `POST` | `/api/v1/projects` | Create project (validates `base_url`, `api_base_url`, `allowed_domains` & SSRF rules) |
 | `GET` | `/api/v1/projects` | List projects accessible to current user |
+| `GET` | `/api/v1/projects/list-facts` | For the list of all projects, per project: `latest` (`passed`/`failed`/`blocked` by the newest result of every test), `last_activity`, `has_api`, `github_action`, `creator` (a name, never the email address), `is_shared`, `may_delete` |
 | `GET` | `/api/v1/projects/{project_id}` | Get project details & summary counts |
 | `PATCH` | `/api/v1/projects/{project_id}` | Update project URLs, allowed domains, environment type (see target configuration rules below) |
 | `DELETE` | `/api/v1/projects/{project_id}` | Delete project and cascade artifacts |
@@ -136,6 +137,8 @@ Every crawl creates a batch and keeps the pages of earlier batches. Each page ge
 | `GET` | `/api/v1/projects/{project_id}/{module_type}/batch-results` | One entry per test batch that was run (`frontend` or `backend`), newest first: how many of its tests were run, and passed / failed / blocked counted by the **newest result of each test**. `active_run_ids` lists its waiting or running runs. Number `0` holds tests that belong to no batch |
 | `GET` | `/api/v1/projects/{project_id}/{module_type}/batch-results/{number}` | The newest result of each test of that batch (a test that ran again replaces its older result here; skipped tests of cancelled runs do not count), the runs those results come from, and `active_run_ids`. **404** for a batch that does not exist. Older results stay in their runs and reports |
 | `POST` | `/api/v1/runs/{run_id}/cancel` | Cancel a queued or running run, and its background job if it has one |
+
+API runs use the login in `auth_profile_id` and none without it. Runs that start from a conversation, a schedule or by themselves take the newest active backend login. A test with one request that expects `401` (or `401`/`403`) is sent without the login.
 
 **Background jobs** (`/api/v1/jobs/{job_id}`): status, progress and results are stored in MySQL; Redis only carries the message.
 

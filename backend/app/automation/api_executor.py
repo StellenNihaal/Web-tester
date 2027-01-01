@@ -1,6 +1,6 @@
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable
 from urllib.parse import quote, quote_plus
 
@@ -41,6 +41,17 @@ class ApiResponse:
     headers: dict[str, str]
     body: str
     elapsed_ms: int
+
+
+def _expects_refused_visitor(scenario: ApiScenario) -> bool:
+    """One request that should be answered with 401: it is about somebody who is not logged in, so no login goes with it.
+
+    With several requests the login or logout before it matters, and a 403 may be about a user without the right.
+    """
+    if len(scenario.calls) != 1:
+        return False
+    expected = {str(code) for code in scenario.calls[0].assertions.get("expected_status_codes") or []}
+    return "401" in expected and expected <= {"401", "403"}
 
 
 class _EvidenceRedactor:
@@ -154,6 +165,7 @@ class ApiExecutor:
 
         with sync_playwright() as p:
             req_ctx = p.request.new_context(extra_http_headers=auth.headers if auth else {})
+            visitor_ctx = p.request.new_context()
             try:
                 for tc in test_cases:
                     if should_continue is not None and not should_continue():
@@ -161,6 +173,7 @@ class ApiExecutor:
                     self.rate_limiter.wait()
                     res_status = self._execute_single_api_test(
                         req_ctx=req_ctx,
+                        visitor_ctx=visitor_ctx,
                         test_run=test_run,
                         project=project,
                         test_case=tc,
@@ -176,6 +189,7 @@ class ApiExecutor:
                         errors += 1
             finally:
                 req_ctx.dispose()
+                visitor_ctx.dispose()
 
         if finalize_run:
             if complete_run(self.db, test_run, passed=passed, failed=failed, errors=errors):
@@ -226,6 +240,7 @@ class ApiExecutor:
         self,
         *,
         req_ctx,
+        visitor_ctx,
         test_run: TestRun,
         project: Project,
         test_case: TestCase,
@@ -249,6 +264,9 @@ class ApiExecutor:
                 available_secrets=auth.secrets,
                 authenticated=bool(auth.headers or auth.query_params),
             )
+            if _expects_refused_visitor(scenario):
+                req_ctx, auth = visitor_ctx, replace(auth, headers={}, query_params={})
+                redactor.auth = auth  # it still hides the login's values
             steps = [
                 {"step": i, "source": c.source, "method": c.request["method"], "target": redact_url(c.request["path"]),
                  "status": "not_run"}

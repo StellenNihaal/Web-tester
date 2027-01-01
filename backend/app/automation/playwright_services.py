@@ -90,6 +90,10 @@ class BlockedTestError(Exception):
     """Raised when a test cannot proceed due to navigation, auth, locator, or viewport prerequisite."""
 
 
+class WebsiteServerError(AssertionError):
+    """The website's own server answered with an internal error (HTTP 500): a fault of the website, so the test fails."""
+
+
 class InfrastructureTestError(Exception):
     """Raised when Playwright browser, context, or worker infrastructure fails."""
 
@@ -173,6 +177,15 @@ class ErrorClassifier:
             return ClassifiedError(
                 category="BLOCKED",
                 code="test_definition_error",
+                is_transient=False,
+                is_infrastructure=False,
+                message=msg,
+                original_type=orig_type,
+            )
+        if isinstance(exc, WebsiteServerError):
+            return ClassifiedError(
+                category="FAILED",
+                code="server_error",
                 is_transient=False,
                 is_infrastructure=False,
                 message=msg,
@@ -487,7 +500,9 @@ class NavigationService:
                         raise BlockedTestError(
                             f"Transient HTTP {status} navigating to '{target_url}'."
                         )
-                    if status >= 500 or status == 404:
+                    if status >= 500:
+                        raise WebsiteServerError(f"Navigation to '{target_url}' was answered with HTTP {status}.")
+                    if status == 404:
                         raise BlockedTestError(
                             f"Navigation to '{target_url}' returned unsuccessful HTTP {status}."
                         )
@@ -513,6 +528,8 @@ class NavigationService:
                         }
                     )
                 return
+            except WebsiteServerError:
+                raise
             except Exception as exc:
                 if hop_validation_error is not None:
                     raise BlockedTestError(str(hop_validation_error)) from hop_validation_error
@@ -1601,7 +1618,7 @@ class AssertionEngine:
         ]
         if checks.get("fail_on_network_5xx", True) and relevant_5xx:
             texts = [f"{e.get('url') or 'unknown address'} answered {e.get('status')}" for e in relevant_5xx]
-            raise AssertionError(f"Server 5xx network errors detected: {_short_list(texts)}")
+            raise WebsiteServerError(f"Server 5xx network errors detected: {_short_list(texts)}")
 
 
 class ExecutionRecoveryService:

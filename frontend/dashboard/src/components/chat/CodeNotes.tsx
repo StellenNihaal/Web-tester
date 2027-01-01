@@ -3,18 +3,20 @@ import { Link } from 'react-router-dom';
 import { getCodeAnalysis, listCodeAnalyses, type CodeAnalysis } from '../../api/codeApi';
 import { formatDateTime } from '../dateTime';
 import { Button } from '../ui';
+import { usePlaces } from './places';
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 /** What was read from the code of the project. */
 export function CodeNotes({ projectId, changesWith, onAdd }: { projectId: number; changesWith: unknown; onAdd: () => void }) {
+  const place = usePlaces(projectId);
   const [code, setCode] = useState<CodeAnalysis | null>(null);
   useEffect(() => {
     let left = false;
     listCodeAnalyses(projectId)
       .then((all) => (all[0] ? getCodeAnalysis(all[0].id) : null))
       .then((newest) => !left && setCode(newest))
-      .catch(() => undefined); // The page of the code says what is wrong.
+      .catch(() => undefined); // The tab of the code says what is wrong.
     return () => {
       left = true;
     };
@@ -36,7 +38,7 @@ export function CodeNotes({ projectId, changesWith, onAdd }: { projectId: number
         <div className="wt-card rounded-xl border border-slate-200 bg-white px-5 py-4 text-sm text-slate-800">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h4 className="text-[15px] font-medium text-slate-900">{code.source_name}</h4>
-            <Link to={`/code-analysis?project=${projectId}`} className="text-xs font-medium text-blue-700 hover:underline">
+            <Link to={place('code')} className="text-xs font-medium text-blue-700 hover:underline">
               All details
             </Link>
           </div>

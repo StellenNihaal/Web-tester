@@ -52,6 +52,7 @@ describe('The page of a project', () => {
   let sent: { method: string; url: string; body: unknown }[];
   let refuse: string | null;
   let noRuns: boolean;
+  let going: boolean;
   let keys: unknown[];
   const address1 = { api_base_url: null, swagger_url: null, allowed_domains: ['shop.com'] };
   const environments = [
@@ -74,6 +75,7 @@ describe('The page of a project', () => {
     sent = [];
     refuse = null;
     noRuns = false;
+    going = false;
     keys = [];
     environment = 'staging';
     window.sessionStorage.setItem(AUTH_STORAGE_KEY, 'tester@example.com');
@@ -123,9 +125,10 @@ describe('The page of a project', () => {
       if (url.endsWith('/environments')) return json(environments);
       if (url.endsWith('/exploration-notes')) return json(null);
       if (url.includes('/projects/1/activity')) return json([{ id: 5, text: 'ran 3 tests', who: 'Robin Example', action: 'x', created_at: AT }]);
+      if (/\/v1\/test-cases\/\d+$/.test(url)) return json(tests.find((t) => url.endsWith(`/${(t as { id: number }).id}`)));
       if (url.includes('/projects/1/test-cases')) return json(tests);
       if (noRuns && /runs/.test(url)) return json([]);
-      if (/frontend.*runs|runs.*frontend/.test(url)) return json([run(90, 'frontend')]);
+      if (/frontend.*runs|runs.*frontend/.test(url)) return json([run(90, 'frontend', going ? { status: 'running' } : {})]);
       if (/backend.*runs|runs.*backend/.test(url)) return json([run(95, 'backend', { passed_tests: 3, failed_tests: 0 })]);
       if (url.endsWith('/runs/90')) return json(run(90, 'frontend'));
       if (url.endsWith('/runs/90/results')) return json([result(1, 90, 11, 'failed'), result(2, 90, 12, 'passed'), result(3, 90, 13, 'passed')]);
@@ -170,7 +173,7 @@ describe('The page of a project', () => {
       expect(within(sidebar).getByRole<HTMLButtonElement>('button', { name: new RegExp(`^${name}, not started`) }).disabled).toBe(true);
     }
     fireEvent.click(screen.getByRole('button', { name: 'Open another tab' }));
-    expect(within(screen.getByRole('list', { name: 'More tabs' })).getAllByRole<HTMLButtonElement>('button').map((b) => b.disabled)).toEqual([false, true, true, true]);
+    expect(within(screen.getByRole('list', { name: 'More tabs' })).getAllByRole<HTMLButtonElement>('button').map((b) => b.disabled)).toEqual([false, true, true, false, true, false, false, false, false]);
     expect(screen.getByText('Opens as soon as the first tests are written.')).toBeTruthy();
     expect(within(sidebar).getByText('Waiting for you').className).toContain('text-blue-400');
     expect(await screen.findByText('Robin Example')).toBeTruthy();
@@ -191,7 +194,7 @@ describe('The page of a project', () => {
     expect(await screen.findByRole('tab', { name: 'Test Cases' })).toBeTruthy();
   });
 
-  it('offers four more tabs, each with what it is for, and closes them again', async () => {
+  it('offers more tabs, each with what it is for, and closes them again', async () => {
     open();
     fireEvent.click(await screen.findByRole('button', { name: 'Open another tab' }));
     const menu = screen.getByRole('list', { name: 'More tabs' });
@@ -199,7 +202,12 @@ describe('The page of a project', () => {
       'SourcesWhat the agent reads to understand your app. Better sources make better tests.',
       'Test CasesEvery test in this project, grouped by use case, with its latest result.',
       'Test RunsPast runs. Open one to view results or re-run.',
+      'BugsEvery problem the tests have found, with its picture, its video and a suggested fix.',
       "InsightsHow this project's tests are doing, and what to do next.",
+      'WebsiteChoose what is explored, see every page that was found, and write tests for some of them.',
+      'APIImport your API or let the browser find it, and write tests for its endpoints.',
+      'SEO CheckCan Google find, read and show your public pages?',
+      'Code AnalysisLikely bugs and addresses found in your source code.',
     ]);
     fireEvent.click(within(menu).getByRole('button', { name: /^Sources/ }));
     expect(await within(details()).findByText('No code connected yet')).toBeTruthy();
@@ -282,9 +290,9 @@ describe('The page of a project', () => {
     tests = [testCase(11, '[FE-1] Coupon works', 'checkout'), testCase(12, 'Address is asked', 'checkout'), testCase(13, 'Search works', 'search', { approval_status: 'pending' })];
     open();
     await openTab('Test Cases');
-    const names = () => within(details()).getAllByRole('link').map((l) => l.textContent).filter(Boolean);
+    const names = () => within(details()).queryAllByRole('link').map((l) => l.textContent).filter(Boolean);
     const coupon = await within(details()).findByRole('row', { name: /CHECKOUT-011.*Failed.*Coupon works.*The page did not show what was expected/ });
-    expect(within(coupon).getByRole('link').getAttribute('href')).toBe('/frontend-testing/test-cases/11?project=1');
+    expect(within(coupon).getByRole('link').getAttribute('href')).toBe('/?project=1&tab=case&test=11');
     expect(within(details()).getByRole('row', { name: /SEARCH-013 Generated Search works/ })).toBeTruthy();
     expect(names()).toEqual(['Address is asked', 'Coupon works', 'Search works']);
     fireEvent.click(screen.getByRole('button', { name: 'Test Name' }));
@@ -494,13 +502,13 @@ describe('The page of a project', () => {
     expect(sent.at(-1)?.body).toEqual({ text: '/plan' });
   });
 
-  it('opens each setting next to the conversation, and keeps the older pages reachable', async () => {
+  it('opens each setting next to the conversation, and the schedules', async () => {
     overview = { ...used, test_files: [{ name: 'photo.png', size_bytes: 2048 }] };
     open();
     const sidebar = screen.getByRole('navigation', { name: 'Sidebar Navigation' });
     fireEvent.click(await within(sidebar).findByRole('button', { name: 'Settings' }));
     expect(within(sidebar).getAllByRole('link').map((l) => l.textContent)).toEqual([
-      'General', 'Environment', 'Run Behavior', 'Test Files', 'GitHub Action', 'Test Schedules', 'Code Analysis', 'SEO Testing', 'App Settings',
+      'General', 'Environment', 'Run Behavior', 'Test Files', 'GitHub Action', 'Test Schedules', 'App Settings',
     ]);
     for (const name of ['General', 'Environment', 'Run Behavior', 'Test Files', 'GitHub Action']) {
       fireEvent.click(within(sidebar).getByRole('link', { name }));
@@ -643,10 +651,47 @@ describe('The page of a project', () => {
     expect(screen.queryByRole('separator', { name: 'Width of the conversation' })).toBeNull();
   });
 
-  it('opens Sources and the activity log as pages, and shares the project', async () => {
-    open('/sources?project=1');
-    expect(await screen.findByRole('heading', { name: 'Sources' })).toBeTruthy();
-    expect(await screen.findByText('No documents connected yet')).toBeTruthy();
+  it('keeps every testing tool one click away in the menu', async () => {
+    open();
+    const sidebar = screen.getByRole('navigation', { name: 'Sidebar Navigation' });
+    fireEvent.click(await within(sidebar).findByRole('button', { name: 'Testing Tools' }));
+    expect(within(sidebar).getAllByRole('link').map((l) => l.textContent)).toEqual(['Website', 'API', 'SEO Check', 'Code Analysis']);
+    for (const name of ['Website', 'API', 'SEO Check', 'Code Analysis']) {
+      fireEvent.click(within(sidebar).getByRole('link', { name }));
+      expect(await within(details()).findByRole('heading', { level: 2, name })).toBeTruthy();
+      expect(screen.getByRole('tab', { name }).getAttribute('aria-selected')).toBe('true');
+    }
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'Back to the project' }));
+    fireEvent.click(within(sidebar).getByRole('link', { name: 'Bugs' }));
+    expect(await within(details()).findByText('No bug reports')).toBeTruthy();
+  });
+
+  it('opens the plan of a test, and lists those out of use apart', async () => {
+    tests = [testCase(11, 'Coupon works', 'checkout'), testCase(12, 'Old test', 'checkout', { approval_status: 'rejected' })];
+    open('/?project=1&tab=tests');
+    fireEvent.click(await within(details()).findByRole('link', { name: 'Coupon works' }));
+    expect(address).toBe('/?project=1&tab=case&test=11');
+    expect(await within(details()).findByText('The test in plain words')).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Plan: Coupon works' })).toBeTruthy();
+    fireEvent.click(within(details()).getByRole('button', { name: 'All Tests' }));
+    expect(screen.getByText('1 test out of use')).toBeTruthy();
+    expect(within(details()).getByRole('link', { name: 'Old test' }).getAttribute('href')).toBe('/?project=1&tab=case&test=12');
+    // One ticked test can be changed from here too.
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Edit the ticked test' }).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Coupon works' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit the ticked test' }));
+    expect(await within(details()).findByText('The test in plain words')).toBeTruthy();
+  });
+
+  it('stops a run that is going on', async () => {
+    going = true;
+    open('/?project=1&tab=runs');
+    fireEvent.click(await within(details()).findByRole('button', { name: 'Stop' }));
+    await waitFor(() => expect(sent.map((s) => s.url)).toEqual([expect.stringContaining('/runs/90/cancel')]));
+  });
+
+  it('opens the activity log as a page, and shares the project', async () => {
+    open();
     fireEvent.click(await screen.findByRole('link', { name: 'Activity Log' }));
     expect(await screen.findByText('ran 3 tests')).toBeTruthy();
 

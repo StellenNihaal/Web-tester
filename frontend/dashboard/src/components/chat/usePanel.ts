@@ -1,27 +1,31 @@
 import { useCallback, useState } from 'react';
 import type { DetailsTab } from './DetailsPanel';
 
-interface Place {
+export interface Place {
   tab: DetailsTab;
-  /** The run that is open in Test Runs, or that the open test belongs to. */
+  /** The run that is open in Test Runs, that the open test belongs to, or whose report is open. */
   runId: number | null;
   /** The test that is open. */
   testId: number | null;
+  /** The bug that is open in Bugs. */
+  bugId: number | null;
 }
 
 const KEPT = 50;
+/** These show one record. A click on their tab shows the one that was open there. */
+const OF_ONE = ['test', 'case', 'report'];
+const START: Place = { tab: 'setup', runId: null, testId: null, bugId: null };
 
 /** What the side panel shows, and what it showed before, for its back and forward arrows. */
 export function usePanel() {
-  const [{ places, at }, setHistory] = useState<{ places: Place[]; at: number }>({ places: [{ tab: 'setup', runId: null, testId: null }], at: 0 });
+  const [{ places, at }, setHistory] = useState<{ places: Place[]; at: number }>({ places: [START], at: 0 });
 
-  const go = useCallback((tab: DetailsTab, runId: number | null = null, testId: number | null = null) => {
+  const go = useCallback((tab: DetailsTab, runId: number | null = null, testId: number | null = null, bugId: number | null = null) => {
     setHistory((prev) => {
       const now = prev.places[prev.at];
-      // A click on the tab of a test shows the test that was open there.
-      const last = tab === 'test' && testId === null ? [...prev.places].reverse().find((p) => p.tab === 'test') : undefined;
-      const next: Place = last ?? { tab, runId, testId };
-      if (now.tab === next.tab && now.runId === next.runId && now.testId === next.testId) return prev;
+      const last = OF_ONE.includes(tab) && runId === null && testId === null ? [...prev.places].reverse().find((p) => p.tab === tab) : undefined;
+      const next: Place = last ?? { tab, runId, testId, bugId };
+      if (now.tab === next.tab && now.runId === next.runId && now.testId === next.testId && now.bugId === next.bugId) return prev;
       const kept = [...prev.places.slice(0, prev.at + 1), next].slice(-KEPT);
       return { places: kept, at: kept.length - 1 };
     });
@@ -30,8 +34,8 @@ export function usePanel() {
 
   return {
     ...places[at],
-    /** The test in the tab for tests, also while another tab is in view. */
-    lastTestId: [...places].reverse().find((p) => p.tab === 'test')?.testId ?? null,
+    /** What a tab showed last, also while another tab is in view. */
+    last: (tab: DetailsTab): Place | null => [...places].reverse().find((p) => p.tab === tab) ?? null,
     go,
     back: at > 0 ? () => move(-1) : undefined,
     forward: at < places.length - 1 ? () => move(1) : undefined,

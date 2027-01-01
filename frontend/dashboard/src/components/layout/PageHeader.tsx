@@ -12,7 +12,9 @@ export interface PageHeaderProps {
 export function PageHeader({ title, description, badge, actions, section = false }: PageHeaderProps) {
   const Heading = section ? 'h2' : 'h1';
   return (
-    <div className={`flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between ${section ? 'mb-4' : 'mb-5'}`}>
+    // It also stands in a narrow side panel: its own width decides, not that of the window.
+    <div className={`@container ${section ? 'mb-4' : 'mb-5'}`}>
+    <div className="flex flex-col gap-3 @2xl:flex-row @2xl:items-center @2xl:justify-between">
       <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
           <Heading
@@ -26,7 +28,8 @@ export function PageHeader({ title, description, badge, actions, section = false
         </div>
         {description && <p className="mt-1 text-sm text-slate-500">{description}</p>}
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2 sm:shrink-0 sm:justify-end">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-2 @2xl:justify-end @4xl:shrink-0">{actions}</div>}
+    </div>
     </div>
   );
 }

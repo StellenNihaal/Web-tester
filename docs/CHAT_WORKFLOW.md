@@ -24,7 +24,7 @@ Say **log in and then run the tests** and the agent logs in with the saved login
 
 ## The page of a project
 
-The right side has the steps **Setup**, **Exploration**, **Plan** and **Run**. The **+** beside them opens four more tabs, which can be closed again:
+The right side has the steps **Setup**, **Exploration**, **Plan** and **Run**. The **+** beside them opens more tabs, which can be closed again:
 
 | Tab | Shows |
 |---|---|
@@ -32,8 +32,13 @@ The right side has the steps **Setup**, **Exploration**, **Plan** and **Run**. T
 | Test Cases | Every test, grouped by use case, with its latest result |
 | Test Runs | Past runs. Open one to see its results or run its tests again |
 | Insights | What to do next, the results over time and the tests that cause trouble |
+| Bugs | Every bug report of website and API tests. Open one for its evidence, status and suggested fix |
+| Website | Explore again with other limits, saved logins, the pages found, and tests for the pages you tick |
+| API | Import OpenAPI or Postman, or let the browser find the API; API logins; tests for the endpoints you tick |
+| SEO Check | Checks the public pages, with a score and a report to download |
+| Code Analysis | Likely bugs in the connected code and what has no test |
 
-The sidebar leads to the same things as whole pages. **Settings** there opens these as tabs next to the conversation:
+A test opens as its own tab to edit it, and a run has a full report with PDF and CSV. The sidebar opens the same tabs: **Testing Tools** holds Website, API, SEO Check and Code Analysis. **Settings** opens these as tabs next to the conversation:
 
 | Setting | Holds |
 |---|---|

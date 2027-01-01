@@ -10,6 +10,7 @@ import {
   type TestSchedule,
 } from '../api/schedulesApi';
 import { formatDateTime } from '../components/dateTime';
+import { placeAddress } from '../components/chat/places';
 import { PageHeader } from '../components/layout/PageHeader';
 import { ScheduleForm } from '../components/testing/ScheduleForm';
 import { fieldsOf, scheduleText } from '../components/testing/scheduleText';
@@ -106,7 +107,7 @@ export function SchedulesPage() {
                       {s.last_run_ids.map((runId) => (
                         <span key={runId}>
                           {' · '}
-                          <Link className="text-blue-700 hover:underline" to={`/executions/${runId}`}>
+                          <Link className="text-blue-700 hover:underline" to={placeAddress(s.project_id, 'runs', { run: runId })}>
                             Run #{runId}
                           </Link>
                         </span>

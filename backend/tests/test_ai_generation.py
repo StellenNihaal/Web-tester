@@ -66,6 +66,28 @@ def test_generated_cases_that_cannot_run_are_discarded(caplog) -> None:
         validate_frontend_generation({"test_cases": [broken]}, [_sample_page()])
 
 
+def test_a_test_that_cannot_fail_is_left_out(caplog) -> None:
+    def case(case_id: str, title: str, *checks: dict) -> dict:
+        return {
+            "test_case_id": case_id, "title": title, "description": "Submits the form", "category": "authentication", "priority": "P1",
+            "severity": "high", "target_route": "/login", "expected_result": "The form is sent",
+            "steps": [
+                {"action": "navigate", "url": "/login"}, {"action": "fill", "selector": "#email", "value": "a@example.com"},
+                {"action": "click", "selector": "button[type=submit]"}, *checks,
+            ],
+        }
+
+    stays = {"action": "assert_url", "url": "/login"}
+    weak = case("FE-001", "Send the form with a valid email", stays)
+    others = [
+        case("FE-002", "Send the form with an unknown email", stays),
+        case("FE-003", "Send the form", stays, {"action": "assert_text", "selector": "body", "expected_text": "Sent"}),
+    ]
+    kept = validate_frontend_generation({"test_cases": [weak, *others]}, [_sample_page()])
+    assert [c.test_case_id for c in kept] == ["FE-002", "FE-003"] and "FE-001: its only check is true before" in caplog.text
+    assert len(validate_frontend_generation({"test_cases": [weak]}, [_sample_page()])) == 1  # better than none
+
+
 def test_validator_rejects_code_injection_and_unsupported_actions() -> None:
     malicious_frontend = {
         "test_cases": [

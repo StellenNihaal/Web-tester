@@ -60,41 +60,6 @@ export interface TestResultRecord {
   artifacts: EvidenceArtifactRecord[];
 }
 
-/** One test batch on the Execution page, counted by the newest result of each of its tests. */
-export interface BatchSummary {
-  /** 0: tests that belong to no test batch. */
-  number: number;
-  test_case_count: number;
-  tested: number;
-  passed: number;
-  failed: number;
-  blocked: number;
-  with_warnings: number;
-  last_run_at: string | null;
-  active_run_ids: number[];
-}
-
-export interface BatchResults {
-  number: number;
-  test_case_count: number;
-  /** The newest result of each test that was run; running it again replaces it here. */
-  results: TestResultRecord[];
-  runs: TestRunRecord[];
-  active_run_ids: number[];
-}
-
-export function listBatchResults(projectId: number, module: 'frontend' | 'backend'): Promise<BatchSummary[]> {
-  return apiRequest<BatchSummary[]>(`/api/v1/projects/${projectId}/${module}/batch-results`);
-}
-
-export function getBatchResults(
-  projectId: number,
-  module: 'frontend' | 'backend',
-  batchNumber: number,
-): Promise<BatchResults> {
-  return apiRequest<BatchResults>(`/api/v1/projects/${projectId}/${module}/batch-results/${batchNumber}`);
-}
-
 export function listFrontendRuns(projectId: number): Promise<TestRunRecord[]> {
   return apiRequest<TestRunRecord[]>(`/api/v1/projects/${projectId}/frontend/runs`);
 }

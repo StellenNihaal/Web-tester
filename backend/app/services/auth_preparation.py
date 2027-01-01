@@ -193,8 +193,8 @@ class AuthPreparationService:
                 return AuthOutcome("not_available", "No login or sign-up page was found.")
             return AuthOutcome(
                 "not_available",
-                "The site has a login but no sign-up form that can be filled in. Add a login under the project's "
-                "authentication profiles to test the pages behind it.",
+                "The site has a login but no sign-up form that can be filled in. Add a login in the Website "
+                "tab to test the pages behind it.",
             )
         if not project.signup_email:
             return AuthOutcome(
@@ -351,7 +351,7 @@ class AuthPreparationService:
             outcome.status = "signup_failed"
             outcome.message = (
                 f"{problem or 'A test account was created, but it could not be used.'} {outcome.message} "
-                "The login was kept so that no second account is made; delete it under authentication profiles "
+                "The login was kept so that no second account is made; delete it in the Website tab "
                 "to sign up again."
             )
         return outcome
@@ -440,7 +440,7 @@ class AuthPreparationService:
                 return "The site did not say whether the account was created.", True
             if any(p in detail.lower() for p in _DUPLICATE_ACCOUNT_PATTERNS):
                 return (
-                    "The test inbox already has an account on this site. Add its login under authentication profiles, "
+                    "The test inbox already has an account on this site. Add its login in the Website tab, "
                     "or set another test inbox.",
                     False,
                 )

@@ -5,9 +5,9 @@ import type { ChatCard, ChatMessage, ChatSession, FailureItem, JobStep, Verdict 
 import type { BackgroundJob } from '../../api/jobsApi';
 import { copyText } from '../copyText';
 import { plainTitle } from '../testing/grouping';
-import { testingPath } from '../testing/testingPaths';
 import { Badge, Button, ResultBar, useToast, type BadgeTone } from '../ui';
 import { AnswerScreens, type ScreenActions } from './AnswerScreens';
+import { usePlaces } from './places';
 import { RichText } from './RichText';
 import { useTyped } from './useTyped';
 
@@ -92,7 +92,8 @@ function JobCard({ text, job, steps, done, onStop, onWatch }: { text: string; jo
   );
 }
 
-function FailureRow({ item, projectId, onSend, busy }: { item: FailureItem; projectId: number | null; onSend: (text: string) => void; busy: boolean }) {
+function FailureRow({ item, projectId, onSend, busy }: { item: FailureItem; projectId: number; onSend: (text: string) => void; busy: boolean }) {
+  const place = usePlaces(projectId);
   const verdict = VERDICTS[item.verdict];
   const title = plainTitle(item.title);
   return (
@@ -116,11 +117,11 @@ function FailureRow({ item, projectId, onSend, busy }: { item: FailureItem; proj
       </details>
       <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
         {item.bug_id && (
-          <Link className="font-medium text-blue-700 hover:underline" to={testingPath(item.module, 'bugs', { projectId, id: item.bug_id })}>
+          <Link className="font-medium text-blue-700 hover:underline" to={place('bugs', { bug: item.bug_id })}>
             Open bug report
           </Link>
         )}
-        <Link className="font-medium text-blue-700 hover:underline" to={testingPath(item.module, 'execution', { projectId, id: item.run_id })}>
+        <Link className="font-medium text-blue-700 hover:underline" to={place('runs', { run: item.run_id })}>
           Open run
         </Link>
         {item.verdict === 'test' && (
@@ -140,7 +141,7 @@ function FailureRow({ item, projectId, onSend, busy }: { item: FailureItem; proj
   );
 }
 
-function FailuresCard({ card, projectId, onSend, busy }: { card: Extract<ChatCard, { type: 'failures' }>; projectId: number | null; onSend: (text: string) => void; busy: boolean }) {
+function FailuresCard({ card, projectId, onSend, busy }: { card: Extract<ChatCard, { type: 'failures' }>; projectId: number; onSend: (text: string) => void; busy: boolean }) {
   const { showToast } = useToast();
   const copy = async () => {
     try {
@@ -279,9 +280,9 @@ function Message({ message, isLast, isNew, onGrow, onEnd, session, steps, busy, 
           </Button>
         </div>
       )}
-      {card?.type === 'failures' && <FailuresCard card={card} projectId={session.project_id} onSend={onSend} busy={busy} />}
+      {card?.type === 'failures' && session.project_id && <FailuresCard card={card} projectId={session.project_id} onSend={onSend} busy={busy} />}
       {card?.type === 'code' && (
-        <Link className="text-sm font-medium text-blue-700 hover:underline" to={`/code-analysis?project=${session.project_id}`}>
+        <Link className="text-sm font-medium text-blue-700 hover:underline" to={`/chat/${session.id}?tab=code`}>
           See what I found in the code
         </Link>
       )}

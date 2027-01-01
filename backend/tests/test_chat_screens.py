@@ -156,6 +156,8 @@ def test_what_is_a_wish_to_log_in(text: str, login: bool, then: str | None) -> N
 @pytest.mark.parametrize("text,screens", [
     ("Add login credentials in Setup", ["add_login"]), ("Add login tests", []), ("change the login page test", []),
     ("Run the already approved tests", []), ("Show me the failures", []), ("Upload our repo", ["attach_code"]),
+    ("Show me all bugs", ["bugs"]), ("Open the SEO check", ["seo"]), ("I want to import our Postman collection", ["api"]),
+    ("Where is frontend testing?", ["website"]), ("Show the code analysis", ["code"]), ("Add endpoint tests", ["api"]),
 ])
 def test_what_is_a_wish_to_open_something(text: str, screens: list[str]) -> None:
     assert chat_screens.named_in(text) == screens

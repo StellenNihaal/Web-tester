@@ -31,13 +31,14 @@ import { AccountForm } from '../components/chat/AccountForm';
 import { AttachCodeDialog } from '../components/chat/AttachCodeDialog';
 import { ChatThread } from '../components/chat/ChatThread';
 import { Composer } from '../components/chat/Composer';
-import { chatColumnClass, DetailsPanel, ShowDetails, TAB_NAMES, type DetailsTab, type PanelView } from '../components/chat/DetailsPanel';
+import { chatColumnClass, DetailsPanel, ShowDetails, type DetailsTab, type PanelView } from '../components/chat/DetailsPanel';
 import { ExplorationPanel } from '../components/chat/ExplorationPanel';
 import { ExtraTab } from '../components/chat/ExtraTabs';
 import { focusMessage } from '../components/chat/focusMessage';
 import { PanelBar } from '../components/chat/PanelBar';
 import { usePanel } from '../components/chat/usePanel';
 import { DOCUMENT_TYPES, pickFile } from '../components/chat/pickFile';
+import { placeIn, tabTitles } from '../components/chat/places';
 import { PlanPanel } from '../components/chat/PlanPanel';
 import { ProjectLine } from '../components/chat/ProjectLine';
 import { ReadyRunCard } from '../components/chat/ReadyRunCard';
@@ -46,9 +47,9 @@ import { RunPanel } from '../components/chat/RunPanel';
 import { SetupPanel } from '../components/chat/SetupPanel';
 import { Splitter } from '../components/chat/Splitter';
 import { useChatWidth } from '../components/chat/useChatWidth';
+import { useFinishedJob } from '../components/chat/useFinishedJob';
 import { useProjectOverview } from '../components/chat/useProjectOverview';
 import { MenuButton } from '../components/layout/MenuButton';
-import { plainTitle } from '../components/testing/grouping';
 import { Button, ConfirmDialog, EmptyState, LoadingState, Notice } from '../components/ui';
 import { useBackgroundJobs } from '../context/BackgroundJobsContext';
 
@@ -72,11 +73,6 @@ function AskCard({ title, text, children }: { title: string; text: string; child
     </section>
   );
 }
-
-const testTitle = (tests: TestCaseRecord[], id: number | null) => {
-  const test = tests.find((t) => t.id === id);
-  return test && plainTitle(test.title);
-};
 
 export function ChatPage() {
   const id = Number(useParams().sessionId);
@@ -206,19 +202,21 @@ function Conversation({ id }: { id: number }) {
   const fitting = session ? fittingTab(session) : 'setup';
   useEffect(() => go(fitting), [fitting, go]);
   // The sidebar opens a tab next to the conversation. Once it is loaded, or the fitting tab would cover it.
-  const askedTab = useSearchParams()[0].get('tab') as DetailsTab | null;
+  const [params] = useSearchParams();
   const { key: visit } = useLocation();
   const loaded = session !== null;
   useEffect(() => {
-    if (!loaded || !askedTab || !TAB_NAMES.includes(askedTab)) return;
-    go(askedTab);
+    const place = loaded ? placeIn(params) : null;
+    if (!place) return;
+    go(place.tab, place.runId, place.testId, place.bugId);
     setPanelInView(true);
     setView((v) => (v === 'hidden' ? 'both' : v));
     // `visit` changes when the same link is followed again.
-  }, [loaded, askedTab, visit, go]);
+  }, [loaded, params, visit, go]);
 
   const projectId = session?.project_id ?? null;
-  const { overview } = useProjectOverview(projectId, `${session?.status}|${session?.documents.length}`);
+  const finished = useFinishedJob(projectId);
+  const { overview } = useProjectOverview(projectId, `${session?.status}|${session?.documents.length}|${finished}`);
   const proposedKey = session?.proposed_ids.join(',') ?? '';
   useEffect(() => {
     if (!projectId) return;
@@ -239,7 +237,7 @@ function Conversation({ id }: { id: number }) {
     return () => {
       left = true;
     };
-  }, [projectId, proposedKey, working]);
+  }, [projectId, proposedKey, working, finished]);
 
   // Code chosen before the project existed: now it can be sent, after the question about the AI.
   useEffect(() => {
@@ -482,7 +480,7 @@ function Conversation({ id }: { id: number }) {
       {view === 'both' && <Splitter percent={width.percent} onChange={width.change} />}
       <DetailsPanel
         tab={tab}
-        testTitle={testTitle(tests, panel.lastTestId)}
+        titles={tabTitles(panel, tests)}
         onTab={go}
         bar={projectId ? <PanelBar panel={panel} test={tests.find((t) => t.id === panel.testId)} projectId={projectId} project={project} overview={overview} /> : undefined}
         newTests={session.proposed_ids.length}

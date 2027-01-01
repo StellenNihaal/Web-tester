@@ -31,6 +31,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
+from app.automation.auth_manager import backend_profile_id
 from app.database.base import utc_now
 from app.database.session import SessionLocal
 from app.models.auth_profile import AuthProfile
@@ -446,8 +447,9 @@ def run_tests(db: Session, session: ChatSession, cases: list[TestCase], *, confi
         ids = by_module[module]
         if not ids:
             continue
+        login = {"auth_profile_id": backend_profile_id(db, session.project_id)} if module == "backend" else {}
         job = _start(
-            db, session, enqueue, payload(test_case_ids=ids, confirm_destructive=confirm_destructive),
+            db, session, enqueue, payload(test_case_ids=ids, confirm_destructive=confirm_destructive, **login),
             f"Running {_plural(len(ids), 'test' if module == 'frontend' else 'API test')}",
         )
         if job is not None:

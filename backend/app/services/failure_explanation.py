@@ -17,6 +17,7 @@ from app.services.result_review import EMPTY_CHECKS
 _IN_TEST = "This is most likely a mistake in the test, not in the website."
 _IN_SITE = "This looks like a problem in the website."
 _EITHER = "Either the website did not do what it should, or the test expects the wrong thing. The video and the pictures show which."
+_FOR_DEVELOPERS = " The developers find the reason in the error log of the server."
 _IN_SETUP = "This says nothing about the website. Run the test again."
 
 _BY_CODE = {
@@ -67,6 +68,14 @@ def _failed_check(step: dict[str, Any], earlier: list[dict[str, Any]], page_url:
                   said: list[str] | None = None) -> tuple[str, str]:
     """`said`: the messages that the website showed after the last click."""
     action = step.get("action")
+    opened = next((s for s in reversed(earlier) if s.get("action") == "navigate"), None)
+    acted = any(s.get("action") in ("click", "press", "double_click") for s in earlier)
+    if action in ("assert_url", "assert_title") and opened and page_url and not acted and _path(opened.get("url")) != _path(page_url):
+        return (
+            f"The test opened {_path(opened.get('url'))}, but the website sent it on to {_path(page_url)}.",
+            "Websites do this when a page is only for visitors who are not logged in, or only for those who are. "
+            "If that is so here, the website is right and the test started with the wrong login state.",
+        )
     expected = _clean(step.get("expected_text") or step.get("value"))
     last_click = next((s for s in reversed(earlier) if s.get("action") in ("click", "press", "double_click")), None)
 
@@ -133,10 +142,29 @@ def _failed_check(step: dict[str, Any], earlier: list[dict[str, Any]], page_url:
     return _capital(texts.get(str(action), "The page did not show what the test expects.")), _EITHER
 
 
+_SERVER_ERROR_RE = re.compile(r"Navigation to '(\S+)' (?:returned unsuccessful|was answered with) HTTP (5\d\d)|(\S+) answered (5\d\d)")
+
+
+def server_error(result: TestResult) -> tuple[str, str] | None:
+    """Status and address when the website's server broke down, also for results saved as blocked by older versions."""
+    found = _SERVER_ERROR_RE.search(str(result.error_description or ""))
+    if found is None:
+        return None
+    return (found[2], _path(found[1])) if found[2] else (found[4], _path(found[3]))
+
+
+def missing_page(result: TestResult) -> str | None:
+    found = re.search(r"Navigation to '(\S+)' returned unsuccessful HTTP 404", str(result.error_description or ""))
+    return _path(found[1]) if found else None
+
+
 def _page_errors(result: TestResult, message: str) -> tuple[str, str]:
     from app.automation.telemetry import classify_console_error
 
     if message.lower().startswith("server 5xx"):
+        broken = server_error(result)
+        if broken:
+            return f"The website's server answered with an internal error (HTTP {broken[0]}) at {broken[1]}.", _IN_SITE + _FOR_DEVELOPERS
         return "All steps worked, but the website's server reported an error of its own in the background.", _IN_SITE
     errors = [e for e in result.console_errors or [] if isinstance(e, dict) and e.get("relevance") == "blocking_app_error"]
     real = [
@@ -255,8 +283,15 @@ def explain_failure(result: TestResult, test_case: TestCase | None) -> str | Non
     message = str(result.error_description or result.actual_result or "")
     code = str(snapshot.get("error_code") or "")
     if snapshot.get("empty_checks"):
-        happened = EMPTY_CHECKS
-        meaning = "What the page showed before and after does not look right. Watch the video, or let the test be written again with a check of the value."
+        answer = next((s["page_messages"][0] for s in reversed(states) if s.get("page_messages")), None)
+        happened = f"{f'The website answered: “{_clean(answer, 140)}” ' if answer else ''}{EMPTY_CHECKS}"
+        meaning = "So this is no proof of a bug. Add a check of what should change on the page, or let the test be written again."
+    elif server_error(result) is not None and not message.lower().startswith("server 5xx"):
+        status, path = server_error(result) or ("500", "/")
+        happened, meaning = f"The page {path} does not open: the website's server answered with an internal error (HTTP {status}).", _IN_SITE + _FOR_DEVELOPERS
+    elif missing_page(result):
+        happened = f"The page {missing_page(result)} does not exist on the website (HTTP 404)."
+        meaning = "Either it was removed or a link to it is broken. Explore the website again to bring the tests up to date."
     elif code == "application_javascript_error" or message.lower().startswith("server 5xx"):
         happened, meaning = _page_errors(result, message)
     elif code == "assertion_failed" and step is not None:

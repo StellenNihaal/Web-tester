@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from app.automation import manual_login
 from app.automation.auth_manager import find_project_profile
 from app.config import settings
+from app.database.base import utc_now
 from app.database.session import SessionLocal
 from app.models.auth_profile import AuthProfile
 from app.models.discovery import DiscoveredPage
@@ -24,6 +25,8 @@ from app.security.access_control import get_current_user
 from app.security.credential_vault import decrypt_credentials, encrypt_credentials
 from app.services import live_view
 from app.services.auth_preparation import AuthPreparationService
+from app.services.failure_explanation import explain_failure
+from app.services.failure_triage import by_rules
 from app.services.test_generator import GeminiAPIError, GeminiClient, _looks_destructive, _session_for
 from app.services.test_validator import TestValidationError, validate_frontend_generation
 from app.workers import jobs_worker
@@ -152,6 +155,10 @@ def _server():
                 self._html(_SPA_LOGIN if site.spa_login else form, title="Log in")
             elif path == "/help" and site.has_help:
                 self._html("<h1>Help</h1>", title="Help")
+            elif path == "/forgot":  # only for visitors
+                self._redirect("/dashboard") if self._user else self._html("<a href='/broken'>Use Google</a>", title="Forgot")
+            elif path == "/broken":
+                self._html("<h1>Server Error</h1>", 500)
             elif path == "/check":
                 self._html("<h1>Check your email</h1><p>We sent a confirmation link.</p>")
             elif path in ("/dashboard", "/orders"):
@@ -476,8 +483,10 @@ def test_crawl_generate_and_run_as_a_signed_in_user(
 
     ids = [c.id for c in cases]
     monkeypatch.setattr("app.api.jobs.run_frontend_tests_job_task.delay", lambda *_: SimpleNamespace(id="run"))
+    rejected = client.post(f"/api/v1/test-cases/{ids[0]}/reject", json={})
+    assert rejected.status_code == 200, rejected.text
     refused = client.post(f"/api/v1/projects/{project_id}/jobs/run-frontend", json={"test_case_ids": ids})
-    assert refused.status_code >= 400  # nothing runs before approval
+    assert refused.status_code >= 400  # a rejected test never runs
     approved = client.post(f"/api/v1/projects/{project_id}/test-cases/batch-approve", json={"test_case_ids": ids})
     assert approved.status_code == 200, approved.text
     run = client.post(f"/api/v1/projects/{project_id}/jobs/run-frontend", json={"test_case_ids": ids})
@@ -768,3 +777,55 @@ def test_session_and_destructive_flags_do_not_rely_on_the_ai() -> None:
     page, payload = _case("/login", [{"action": "click", "selector": "#delete-account"}, {"action": "assert_url", "url": "/"}])
     (case,) = validate_frontend_generation(payload, [page])
     assert _looks_destructive(case, "authenticated") is True
+
+
+def test_old_tests_of_visitor_pages_open_without_the_login_and_a_server_error_is_a_bug(
+    client: TestClient, db, site: Site, project_id: int
+) -> None:
+    """The pages were found and their tests written before the project had a login."""
+    for route in ("/forgot", "/broken"):
+        db.add(DiscoveredPage(project_id=project_id, url=site.url + route, route_path=route, interactive_elements={}, navigation_links=[]))
+    db.commit()
+    site.accounts["user@example.com"] = "Right#Pass1"
+    _add_login(db, project_id, site.url)
+
+    def add(route: str, *steps: dict, **extra) -> int:
+        row = CaseRow(
+            project_id=project_id, module_type="frontend", title=f"Page opens: {route}", description="x", category="navigation", severity="low",
+            target_identifier=route, expected_result="Opens", approval_status="approved", approved_at=utc_now(),
+            structured_definition={"start_url": route, "steps": [{"action": "navigate", "url": route}, *steps], **extra},
+        )
+        db.add(row)
+        db.commit()
+        return row.id
+
+    forgot = add("/forgot", {"action": "assert_title", "expected_text": "Forgot"}, {"action": "assert_url", "url": "/forgot"})
+    inside = add("/dashboard", {"action": "assert_url", "url": "/dashboard"}, session="authenticated")
+    broken = add("/broken", {"action": "assert_url", "url": "/broken"})
+    link = add("/forgot", {"action": "click", "selector": "a"}, {"action": "assert_url", "url": "/broken"}, session="anonymous")
+    run = client.post(
+        f"/api/v1/projects/{project_id}/frontend/runs", json={"test_case_ids": [forgot, inside, broken, link], "async_mode": False}
+    )
+    assert run.status_code in (200, 201, 202), run.text
+    db.rollback()
+    rows = {r.test_case_id: r for r in db.query(ResultRow).filter(ResultRow.test_run_id == run.json()["id"])}
+    assert {i: r.status for i, r in rows.items()} == {forgot: "passed", inside: "passed", broken: "failed", link: "failed"}
+    for row in (rows[broken], rows[link]):
+        assert row.response_snapshot["error_code"] == "server_error"
+        assert row.bug_report.confirmation == "The website's server answered with an error (500)."
+        assert by_rules(row, None) == ("app", "The website's server answers with an error (500)")
+        assert "internal error (HTTP 500)" in explain_failure(row, db.get(CaseRow, row.test_case_id))
+
+
+def test_built_in_tests_are_not_written_twice(
+    client: TestClient, db, site: Site, project_id: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _enqueue_and_crawl(client, project_id, monkeypatch, auth_mode="auto")
+    monkeypatch.setattr("app.services.test_generator._AI_TIME_BUDGET_S", -1)
+    monkeypatch.setattr("app.api.jobs.generate_frontend_tests_job_task.delay", lambda *_: SimpleNamespace(id="gen"))
+    made = []
+    for _ in range(2):
+        job = client.post(f"/api/v1/projects/{project_id}/jobs/generate-frontend", json={"cover_all_pages": True})
+        made.append(sorted(jobs_worker.execute_generate_frontend_job_sync(job.json()["id"])["test_case_ids"]))
+    db.rollback()
+    assert made[0] == made[1] and db.query(CaseRow).filter(CaseRow.project_id == project_id).count() == len(made[0]) == 6

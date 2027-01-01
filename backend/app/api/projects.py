@@ -11,6 +11,7 @@ from app.database.session import get_db
 from app.models.project import Project
 from app.models.user import User
 from app.schemas.project import ProjectCreate, ProjectResponse, ProjectUpdate
+from app.schemas.project_home import ProjectListFacts
 from app.security.access_control import (
     get_current_user,
     record_audit_event,
@@ -27,6 +28,7 @@ from app.security.target_validation import (
 from app.services import ai_models
 from app.services.code_source import project_folder
 from app.services.environments import ProjectEnvironmentError, check_name
+from app.services.project_overview import list_facts
 from app.services.requirement_documents import hide_passwords
 from app.services.test_files import delete_test_files
 
@@ -153,6 +155,15 @@ def list_projects(
     db: Session = Depends(get_db),
 ) -> list[Project]:
     return db.query(Project).filter(usable_projects(current_user)).order_by(Project.id.desc()).all()
+
+
+@router.get("/list-facts", response_model=list[ProjectListFacts])
+def get_list_facts(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[ProjectListFacts]:
+    """Latest results, last activity and creator of every project the user can open."""
+    return list_facts(db, db.query(Project).filter(usable_projects(current_user)).all(), current_user)
 
 
 @router.get("/{project_id}", response_model=ProjectResponse)

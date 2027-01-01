@@ -8,6 +8,7 @@ import { copyText } from '../copyText';
 import { useToast } from '../ui';
 import { deviceLabel } from '../settings/devices';
 import { BAR_ACTION_ID } from './barActionId';
+import { placeAddress } from './places';
 import { projectType, sourceCount } from './SetupPanel';
 import type { Panel } from './usePanel';
 
@@ -41,6 +42,20 @@ function state(tab: string, overview: ProjectOverview, project: Project | null, 
       const ran = passed + failed + blocked;
       return ran === 0 ? null : { text: `${Math.round((passed / ran) * 100)}% passing · ${failed + blocked} to fix`, hint: 'By the newest result of each test.' };
     }
+    case 'case':
+      return { text: test?.structured_definition?.test_case_id || (test ? `Test #${test.id}` : 'Test case'), hint: 'What the test does and expects. You can change it, or take it out of use.' };
+    case 'report':
+      return { text: 'Everything that was recorded', hint: 'The whole run with its evidence, as PDF or CSV too.' };
+    case 'bugs':
+      return { text: 'Found by the tests', hint: 'A possible bug is a check that failed; the test may be wrong. A confirmed one was checked.' };
+    case 'website':
+      return { text: overview.pages === 0 ? 'No pages yet' : plural(overview.pages, 'page'), hint: 'What was found on the website. Tests are written for these pages.' };
+    case 'api':
+      return { text: 'Endpoints and API login', hint: 'Tests are written for the endpoints that are listed here.' };
+    case 'seo':
+      return { text: 'Public pages, seen as on a phone', hint: 'It only reads: nothing is clicked, filled in or changed.' };
+    case 'code':
+      return { text: overview.code_source ?? 'No code read yet', hint: 'The code is only read. It is never run or changed.' };
     case 'test':
       return { text: test?.structured_definition?.test_case_id || (test ? `Test #${test.id}` : 'Test case'), hint: 'The plan of the test, what the browser did, and how it ended.' };
     case 'github':
@@ -78,7 +93,7 @@ export function PanelBar({ panel, test, projectId, project, overview }: { panel:
   const { showToast } = useToast();
   const now = overview && state(panel.tab, overview, project, test);
   const copy = async () => {
-    const link = `${window.location.origin}/?project=${projectId}&tab=${panel.tab}${panel.runId ? `&run=${panel.runId}` : ''}${panel.testId ? `&test=${panel.testId}` : ''}`;
+    const link = `${window.location.origin}${placeAddress(projectId, panel.tab, { run: panel.runId, test: panel.testId, bug: panel.bugId })}`;
     try {
       await copyText(link);
       showToast({ title: 'Link copied', message: 'It opens this view for everyone who can open the project.', variant: 'success' });

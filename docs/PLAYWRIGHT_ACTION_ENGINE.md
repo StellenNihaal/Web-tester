@@ -89,6 +89,10 @@ Generated tests are discarded when they click a button without a name and only g
 - Messages that the website shows after a click are kept in `step_results[].page_messages` and used in the explanation of a failure.
 - A field whose label ends in a star counts as required in the AI prompt. A generated "create" test that forgets a required list gets its first option.
 
+## Signed in or not
+
+`structured_definition.session` says whether a test starts signed in (`authenticated`) or as a visitor (`anonymous`). Tests written before the project had a login do not say it. For them the newest exploration decides: a page marked `public`, or found before the login was saved, opens without the login, because pages such as "Forgot password" send a signed-in browser on to the dashboard. Otherwise the login of the run is used.
+
 ## Deciding what to click
 
 `app/automation/click_choice.py` compares the element that the selector leads to with the words of the approved step (`target_description`) before each click:

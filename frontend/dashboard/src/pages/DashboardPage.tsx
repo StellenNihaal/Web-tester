@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowRight, Globe, Plus, RefreshCw, Server } from 'lucide-react';
+import { ArrowRight, Plus, RefreshCw } from 'lucide-react';
 import {
   fetchDashboardMetrics,
   type DashboardMetrics,
@@ -9,7 +9,7 @@ import {
 import { formatDateTime } from '../components/dateTime';
 import { PageHeader } from '../components/layout/PageHeader';
 import { runBatchLabel, statusLabel } from '../components/testing/grouping';
-import { testingPath } from '../components/testing/testingPaths';
+import { placeAddress } from '../components/chat/places';
 import {
   Badge,
   Button,
@@ -110,7 +110,7 @@ export function DashboardPage({
             type="button"
             aria-label={`Open run ${r.id}`}
             onClick={() =>
-              navigate(testingPath(r.module_type, 'execution', { projectId: r.project_id, id: r.id }))
+              navigate(placeAddress(r.project_id, 'runs', { run: r.id }))
             }
             className="text-left font-medium text-slate-900 hover:text-blue-700 hover:underline"
           >
@@ -179,22 +179,6 @@ export function DashboardPage({
               onClick={() => navigate('/')}
             >
               New Project
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              icon={<Globe className="h-3.5 w-3.5" />}
-              onClick={() => navigate('/frontend-testing')}
-            >
-              Frontend Testing
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              icon={<Server className="h-3.5 w-3.5" />}
-              onClick={() => navigate('/backend-testing')}
-            >
-              Backend Testing
             </Button>
             <Button
               variant="ghost"
@@ -288,7 +272,7 @@ export function DashboardPage({
                 data={metrics.recentExecutions}
                 rowKey={(r) => r.id}
                 emptyTitle="No tests executed yet"
-                emptyDescription="Open Frontend or Backend Testing, tick tests and click Execute."
+                emptyDescription="Open a project, and ask for its first tests."
               />
             </Card>
 
@@ -306,7 +290,7 @@ export function DashboardPage({
                 <EmptyState
                   flush
                   title="No projects created yet"
-                  description="Create your first project, then crawl its website."
+                  description="Create your first project, and ask for its first tests."
                 />
               ) : (
                 <ul className="divide-y divide-slate-100">
@@ -315,7 +299,7 @@ export function DashboardPage({
                       <div className="min-w-0">
                         <button
                           type="button"
-                          onClick={() => navigate(`/projects/${p.id}`)}
+                          onClick={() => navigate(`/?project=${p.id}`)}
                           className="block max-w-full truncate text-left text-sm font-medium text-slate-900 hover:text-blue-700 hover:underline"
                         >
                           {p.name}
@@ -329,7 +313,7 @@ export function DashboardPage({
                         size="sm"
                         aria-label={`Test ${p.name}`}
                         icon={<ArrowRight className="h-3.5 w-3.5" />}
-                        onClick={() => navigate(testingPath('frontend', 'test-cases', { projectId: p.id }))}
+                        onClick={() => navigate(placeAddress(p.id, 'tests'))}
                       >
                         Test
                       </Button>

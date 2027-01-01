@@ -36,6 +36,11 @@ SCREENS: dict[Screen, str] = {
     "behavior": "screen size, phone, login once per run or per test, automatic runs",
     "files": "files that upload tests may use",
     "github": "tests on every pull request",
+    "website": "crawl the website again, the pages found, saved logins, write tests for chosen pages",
+    "api": "import OpenAPI or Postman, the endpoints found, API logins, write API tests",
+    "seo": "SEO check of the website with score and report",
+    "code": "check of the connected code: problems and missing tests",
+    "bugs": "all bug reports with their status",
 }
 assert set(SCREENS) == set(get_args(Screen))
 
@@ -43,6 +48,11 @@ _ADD = r"\b(?:add|enter|change|update|replace|save|give|provide|set|put|new|edit
 # "Add a login" is the form, "add login tests" and "change the login page" are not.
 _ACCOUNT = r"(?:\s+[\w'-]+){0,4}?\s+(?:credentials?|passwords?|usernames?|(?:test )?accounts?|log-?ins?|login details)\b(?!\s+(?:page|form|tests?|test cases?|flow|button|screen|field))"
 _WORDS: list[tuple[Screen, str]] = [
+    ("seo", r"\bseo\b"),
+    ("bugs", r"\bbugs\b|\bbug (?:reports?|list)\b"),
+    ("api", r"\b(?:open ?api|swagger|postman)\b|\bendpoints?\b|\bapi (?:testing|log-?ins?)\b"),
+    ("code", r"\bcode (?:analysis|check|problems)\b"),
+    ("website", r"\bcrawl|\b(?:website|front-?end) testing\b|\b(?:discovered|crawled) pages\b"),
     ("live_login", r"live browser|\bcaptcha\b|\botp\b|one-time code|log ?in (?:myself|by hand|manually)"),
     ("add_login", _ADD + _ACCOUNT),
     ("schedule", r"\bschedul|\bnightly\b|\bevery (?:hour|day|night|week|month)\b"),

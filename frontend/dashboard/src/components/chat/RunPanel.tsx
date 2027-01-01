@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { Check, Clock, Loader2, Minus, X } from 'lucide-react';
 import type { ChatSession } from '../../api/chatApi';
 import { getRunById, getRunResults, type TestResultRecord, type TestRunRecord } from '../../api/executions';
@@ -9,12 +9,12 @@ import type { TestCaseRecord } from '../../api/testGeneration';
 import { shortDateTime } from '../dateTime';
 import { describeStep } from '../testing/describeTest';
 import { groupByCategory, plainTitle, useCaseOf as categoryOf } from '../testing/grouping';
-import { runningRuns } from '../testing/RunningNow';
-import { testingPath } from '../testing/testingPaths';
+import { runningRuns } from '../testing/runningRuns';
 import { Button, ChoiceTabs, LoadingState, Notice } from '../ui';
 import { useLiveStep } from './LiveParts';
 import { pagesOf, pathOf } from './pageFlow';
 import { PageMap } from './PageMap';
+import { placeAddress } from './places';
 import { TestView, type TestViewProps } from './TestView';
 import { useElapsed } from './useElapsed';
 
@@ -91,6 +91,7 @@ export interface RunPanelProps extends Pick<TestViewProps, 'busy' | 'onRun' | 'o
 
 /** One run: how far it is, the pages it goes through, and every test. */
 export function RunPanel({ session, project, overview, tests, lastRunIds = [], onOpenTest, onShowTests, ...forTest }: RunPanelProps) {
+  const { pathname } = useLocation();
   const [runs, setRuns] = useState<TestRunRecord[]>([]);
   const [results, setResults] = useState<TestResultRecord[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -177,7 +178,7 @@ export function RunPanel({ session, project, overview, tests, lastRunIds = [], o
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {runs.map((r) => (
-            <Link key={r.id} className="px-1 text-xs font-medium text-blue-700 hover:underline" to={testingPath(r.module_type, 'reports', { projectId: r.project_id, id: r.id })}>
+            <Link key={r.id} className="px-1 text-xs font-medium text-blue-700 hover:underline" to={placeAddress(r.project_id, 'report', { run: r.id }, pathname)}>
               {runs.length > 1 ? (r.module_type === 'backend' ? 'API report' : 'Website report') : 'Full report'}
             </Link>
           ))}

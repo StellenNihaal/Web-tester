@@ -57,6 +57,19 @@ describe('Projects Module', () => {
         } as Response;
       }
 
+      if (url.endsWith('/projects/list-facts')) {
+        const facts = { last_activity: '2026-12-20T10:00:00Z', has_api: false, github_action: false, creator: 'Robin Example', is_shared: false, may_delete: true };
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => [
+            { ...facts, project_id: 1, latest: { passed: 0, failed: 26, blocked: 4 } },
+            { ...facts, project_id: 2, latest: { passed: 0, failed: 0, blocked: 0 }, github_action: true, has_api: true, is_shared: true },
+          ],
+        } as Response;
+      }
+
       if (url.endsWith('/api/api/v1/projects') && method === 'GET') {
         return {
           ok: true,
@@ -112,6 +125,28 @@ describe('Projects Module', () => {
     expect(within(screen.getByRole('main')).getByText('Admin QA')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Search projects'), { target: { value: '' } });
 
+    // What the server knows about each project
+    const main = within(screen.getByRole('main'));
+    const row = (name: string) => within(main.getByText(name).closest('tr')!);
+    expect(row('Storefront Staging').getByLabelText('26 failed')).toBeTruthy();
+    expect(row('Storefront Staging').getByLabelText('4 blocked')).toBeTruthy();
+    expect(row('Storefront Staging').getByText('Web Portal')).toBeTruthy();
+    expect(row('Storefront Staging').queryByText('Backend')).toBeNull();
+    expect(row('Admin QA').getByText('Not run yet')).toBeTruthy();
+    expect(row('Admin QA').getByText('Backend')).toBeTruthy();
+    expect(row('Admin QA').getByLabelText('Shared with you')).toBeTruthy();
+    expect(row('Admin QA').getByLabelText('Robin Example').textContent).toBe('RE');
+
+    // By source, and sorted by name
+    fireEvent.click(main.getByRole('button', { name: 'GitHub Action' }));
+    expect(main.queryByText('Storefront Staging')).toBeNull();
+    fireEvent.click(main.getByRole('button', { name: 'All' }));
+    const names = () => main.getAllByRole('row').slice(1).map((r) => r.querySelector('button')!.textContent);
+    fireEvent.click(main.getByRole('button', { name: 'Project Name' }));
+    expect(names()).toEqual(['Admin QA', 'Storefront Staging']);
+    fireEvent.click(main.getByRole('button', { name: 'Project Name' }));
+    expect(names()).toEqual(['Storefront Staging', 'Admin QA']);
+
     // Open New Project modal and check validation
     fireEvent.click(screen.getByRole('button', { name: 'New Project' }));
     fireEvent.click(screen.getByRole('button', { name: 'Create Project' }));
@@ -130,7 +165,8 @@ describe('Projects Module', () => {
     });
 
     // Delete with confirmation
-    fireEvent.click(screen.getByRole('button', { name: 'Delete Admin QA' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for Admin QA' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     expect(screen.getByRole('dialog', { name: 'Delete Project' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Delete Project' }));
 

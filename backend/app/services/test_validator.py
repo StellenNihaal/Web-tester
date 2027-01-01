@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from app.automation.playwright_script import ScriptError, read_script
 from app.automation.browser_scenario import BrowserScenarioError, compile_browser_scenario
+from app.automation.required_fields import EXPECTS_REFUSAL_RE
 from app.models.discovery import DiscoveredEndpoint, DiscoveredPage
 from app.schemas.test_generation import (
     BackendGeneratedCase,
@@ -203,6 +204,22 @@ def _only_opens_auth_page(case: FrontendGeneratedCase, auth_routes: set[str]) ->
     )
 
 
+def _proves_nothing(case: FrontendGeneratedCase) -> bool:
+    """Whether its only check is the address of the page it already was on, for an action that should work.
+
+    Such a test cannot fail when the website does nothing. That the page stays open proves only a refusal.
+    """
+    opened, acted, checks = None, False, []
+    for step in case.steps:
+        if step.action == "navigate":
+            opened, acted = normalize_route(step.url or ""), False
+        elif step.action in ("click", "double_click", "press"):
+            acted = True
+        elif step.action.startswith("assert_"):
+            checks.append(acted and step.action == "assert_url" and normalize_route(step.url or "") == opened)
+    return bool(checks) and all(checks) and not EXPECTS_REFUSAL_RE.search(case.title)
+
+
 def validate_frontend_generation(
     raw_output: str | dict[str, Any],
     discovered_pages: list[DiscoveredPage],
@@ -260,6 +277,11 @@ def validate_frontend_generation(
             runnable.append(case)
         else:
             problems.append(f"{case.test_case_id}: {problem}")
+    # Better one weak test than none, so they are left out only when others remain.
+    telling = [c for c in runnable if not _proves_nothing(c)]
+    if telling:
+        problems += [f"{c.test_case_id}: its only check is true before it does anything" for c in runnable if c not in telling]
+        runnable = telling
     if problems:
         logger.warning("Discarded %d unusable generated test(s): %s", len(problems), "; ".join(problems))
     if not runnable:

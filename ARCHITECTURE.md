@@ -51,8 +51,8 @@ Web tester/
 ├── frontend/
 │   ├── dashboard/           # Main React + TypeScript + Vite shell & overview
 │   ├── projects/            # Project creation, target config, domain verification
-│   ├── frontend-testing/    # Frontend discovery & execution views
-│   ├── backend-testing/     # API discovery, OpenAPI/Postman import & execution views
+│   ├── frontend-testing/    # Website tab of a project: crawl, pages, logins (no separate portal; see docs/FRONTEND_ARCHITECTURE.md)
+│   ├── backend-testing/     # API tab of a project: discovery, OpenAPI/Postman import, API logins
 │   ├── authentication/      # Auth profile management (frontend & backend)
 │   ├── test-cases/          # Review, edit, reject, execute (new tests are approved by themselves; the click starts the ticked ones, or the project's "Run new tests by themselves" switch, see services/auto_run.py)
 │   ├── execution/           # Live/polled test run status & logs

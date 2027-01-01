@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { BookOpen, CalendarClock, ChartLine, ChartNoAxesColumn, ChevronDown, ChevronRight, Compass, FileCode2, FileText, FolderGit2, Globe, KeyRound, ListChecks, MonitorPlay, Paperclip, Play, Settings2, SlidersHorizontal, SquareMenu, UserPlus } from 'lucide-react';
+import { AppWindow, BookOpen, Bug, CalendarClock, ChartLine, ChartNoAxesColumn, ChevronDown, ChevronRight, Compass, FileCode2, FileText, FolderGit2, Globe, KeyRound, ListChecks, MonitorPlay, Paperclip, Play, SearchCheck, Server, Settings2, SlidersHorizontal, SquareMenu, UserPlus } from 'lucide-react';
 import type { ScreenId } from '../../api/chatApi';
 import type { ProjectOverview } from '../../api/projectHomeApi';
 import type { Project } from '../../api/projects';
@@ -40,6 +40,11 @@ const SCREENS: Record<ScreenId, { label: string; hint: string; icon: ReactNode; 
   behavior: { label: 'Run Behavior', hint: 'Screen size, phone and logins of a run.', icon: <SlidersHorizontal className={icon} />, tab: 'behavior' },
   files: { label: 'Test Files', hint: 'Files that upload tests may use.', icon: <Paperclip className={icon} />, tab: 'files' },
   github: { label: 'GitHub Action', hint: 'Test every pull request.', icon: <FolderGit2 className={icon} />, tab: 'github' },
+  website: { label: 'Website', hint: 'Explore again, see the pages and write tests for some of them.', icon: <AppWindow className={icon} />, tab: 'website' },
+  api: { label: 'API', hint: 'Import your API, save its login and test its endpoints.', icon: <Server className={icon} />, tab: 'api' },
+  seo: { label: 'SEO Check', hint: 'Can Google find, read and show your pages?', icon: <SearchCheck className={icon} />, tab: 'seo' },
+  code: { label: 'Code Analysis', hint: 'Likely bugs found in your source code.', icon: <FileCode2 className={icon} />, tab: 'code' },
+  bugs: { label: 'Bugs', hint: 'Every problem the tests have found.', icon: <Bug className={icon} />, tab: 'bugs' },
 };
 
 /** Forms and screens inside an answer. The newest answer shows its login form at once; in older ones it is folded up. */

@@ -19,6 +19,7 @@ from app.models.discovery import CrawlBatch, DiscoveredPage
 from app.models.execution import TestResult, TestRun
 from app.models.job import BackgroundJob
 from app.models.project import Project
+from app.models.project_extras import CiKey
 from app.models.reporting import AuditLog
 from app.models.test_case import TestCase
 from app.security.access_control import SESSION_COOKIE_NAME
@@ -93,6 +94,26 @@ def test_every_test_comes_with_its_newest_result(chat, friend) -> None:  # noqa:
     assert more == {twice: (None, False, "recovered"), once: ("The login did not work", True, None)}
     assert chat.get(url(pid, "overview")).json()["latest"] == {"passed": 1, "failed": 0, "blocked": 1}
     assert friend.get(url(pid, "latest-results")).status_code == 403
+
+    # The list of all projects shows the same numbers.
+    facts = {f["project_id"]: f for f in chat.get("/api/v1/projects/list-facts").json()}[pid]
+    assert facts["latest"] == {"passed": 1, "failed": 0, "blocked": 1}
+    assert (facts["has_api"], facts["github_action"], facts["is_shared"], facts["may_delete"]) == (False, False, False, True)
+    assert facts["last_activity"] and facts["creator"] and "@" not in facts["creator"]
+    assert pid not in [f["project_id"] for f in friend.get("/api/v1/projects/list-facts").json()]
+
+
+def test_the_list_of_projects_tells_what_is_shared_and_connected(chat, friend) -> None:  # noqa: F811
+    pid = ready_project(chat)["project_id"]
+    friend.get("/api/v1/auth/me")
+    assert chat.post(url(pid, "members"), json={"email": "home-friend@example.com"}).status_code == 201
+    assert chat.patch(f"/api/v1/projects/{pid}", json={"swagger_url": "https://staging.shop.example.com/openapi.json"}).status_code == 200
+    with SessionLocal() as db:
+        db.add(CiKey(project_id=pid, created_by=db.get(Project, pid).owner_id, name="GitHub", key_hash="list-facts-test".ljust(64, "0"), hint="0000"))
+        db.commit()
+    facts = {f["project_id"]: f for f in friend.get("/api/v1/projects/list-facts").json()}[pid]
+    assert (facts["has_api"], facts["github_action"], facts["is_shared"], facts["may_delete"]) == (True, True, True, False)
+    assert facts["latest"] == {"passed": 0, "failed": 0, "blocked": 0}
 
 
 def test_the_login_state_comes_from_the_last_exploration(chat) -> None:  # noqa: F811
