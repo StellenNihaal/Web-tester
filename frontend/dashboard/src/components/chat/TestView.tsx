@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Check, ChevronDown, Copy, Lightbulb, Minus, Play, Search, SlidersHorizontal, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Check, ChevronDown, Copy, Lightbulb, Minus, MonitorPlay, Play, Search, SlidersHorizontal, X } from 'lucide-react';
 import type { ChatSession } from '../../api/chatApi';
 import { getRunById, getRunResults, type TestResultRecord } from '../../api/executions';
 import { getTestHistory, type ProjectOverview } from '../../api/projectHomeApi';
@@ -12,12 +12,14 @@ import { plainTitle } from '../testing/grouping';
 import { Notice, useToast } from '../ui';
 import { BugTicket } from './BugTicket';
 import { LiveBadge } from './BrowserFrame';
-import { LivePicture, useLiveStep } from './LiveParts';
+import { LivePicture } from './LiveParts';
+import { useLiveStep } from './liveFeed';
 import { Popover } from './Popover';
 import { StateBadge } from './ResultParts';
 import { actionsOf, isExact, kindOf, momentsOf, rows, type Action, type Row, type StepState } from './testActions';
 import { StateIcon, TestPlan } from './TestPlan';
 import { TestPlayer } from './TestPlayer';
+import { useRunJobs } from './useRunJobs';
 import { useTestRun } from './useTestRun';
 
 const evidence = (id: number) => `/api/api/v1/evidence/${id}`;
@@ -166,25 +168,60 @@ export interface TestViewProps {
   onTest: (test: TestCaseRecord) => void;
   /** Opens the settings for runs. */
   onSettings: () => void;
+  /** It follows the run: the next test takes its place when this one has ended. Such as "Test 2 of 5". */
+  following?: string;
+  /** Goes to the test that runs now. */
+  onLive?: () => void;
 }
 
+type View = 'preview' | 'code' | 'history';
+type Part = 'analysis' | 'log' | 'network' | 'console';
+
 /** One test of a run: its plan on the left; on the right the browser, live while it runs, and what happened. */
-export function TestView({ project, overview, session, tests, runId, testCaseId, busy, onRun, onAsk, onTest, onSettings }: TestViewProps) {
+export function TestView(props: TestViewProps) {
+  // What is open stays open when the run goes on to the next test.
+  const [view, setView] = useState<View>('preview');
+  const [part, setPart] = useState<Part>('analysis');
+  return <OneTest key={`${props.runId}-${props.testCaseId}`} {...props} view={view} setView={setView} part={part} setPart={setPart} />;
+}
+
+interface OneTestProps extends TestViewProps {
+  view: View;
+  setView: (view: View) => void;
+  part: Part;
+  setPart: (part: Part) => void;
+}
+
+function OneTest({ project, overview, session, tests, runId, testCaseId, busy, onRun, onAsk, onTest, onSettings, following, onLive, view, setView, part, setPart }: OneTestProps) {
   const [result, setResult] = useState<TestResultRecord | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<TestResultRecord[]>([]);
   const [environment, setEnvironment] = useState<string | null>(null);
-  const [view, setView] = useState<'preview' | 'code' | 'history'>('preview');
-  const [part, setPart] = useState<'analysis' | 'log' | 'network' | 'console'>('analysis');
   const { run, dialogs } = useTestRun(project, overview, onRun);
 
-  const job = session?.jobs.find((j) => j.job_type.endsWith('_execution') && Number(j.result_reference?.run_id) === runId && (j.status === 'running' || j.status === 'queued'));
+  const jobs = useRunJobs(session, project.id);
+  const job = jobs.find((j) => j.job_type.endsWith('_execution') && Number(j.result_reference?.run_id) === runId && (j.status === 'running' || j.status === 'queued'));
   const going = Boolean(job) && !result;
-  const step = useLiveStep(going && job?.job_type === 'frontend_execution' && job.status === 'running' ? job.id : null);
+  const filmed = job?.job_type === 'frontend_execution' && job.status === 'running' ? job : null;
+  const step = useLiveStep(filmed?.id);
   const live = step?.test_case_id === testCaseId ? step : null;
+  const follows = Boolean(following && filmed);
+
+  // Opened while it ran: when the run goes on to the next test, so does the view.
+  const wasLive = useRef(false);
+  const nowId = step?.test_case_id;
+  useEffect(() => {
+    if (!nowId) return;
+    if (nowId === testCaseId) wasLive.current = true;
+    else if (wasLive.current) {
+      wasLive.current = false;
+      onLive?.();
+    }
+  }, [nowId, testCaseId, onLive]);
 
   useEffect(() => {
-    if (result) return;
+    // While it follows the run, the next test comes at once: no recording in between.
+    if (result || follows) return;
     let left = false;
     const load = () =>
       getRunResults(runId)
@@ -196,7 +233,7 @@ export function TestView({ project, overview, session, tests, runId, testCaseId,
       left = true;
       window.clearInterval(timer);
     };
-  }, [runId, testCaseId, going, result]);
+  }, [runId, testCaseId, going, result, follows]);
   useEffect(() => {
     let left = false;
     getTestHistory(project.id, testCaseId)
@@ -248,9 +285,15 @@ export function TestView({ project, overview, session, tests, runId, testCaseId,
         <Notice tone="info">This test was changed after this run. The result below is of the version before. Run Test uses the new one.</Notice>
       )}
       <div className="flex flex-wrap items-center gap-3">
-        <StateBadge state={result ? (result.status === 'error' ? 'blocked' : result.status) : 'running'} text={!result && !live ? 'Waiting' : undefined} />
+        <StateBadge state={result ? (result.status === 'error' ? 'blocked' : result.status) : 'running'} text={!result && !live && !follows ? 'Waiting' : undefined} />
         <h3 className="min-w-0 flex-1 basis-60 text-base font-medium text-slate-900">{title}</h3>
-        {test && !going && (
+        {filmed && !live && !follows && onLive && (
+          <button type="button" onClick={onLive} className="flex h-9 shrink-0 items-center gap-2 rounded-lg bg-slate-900 px-3.5 text-sm font-medium text-white hover:bg-slate-700">
+            <MonitorPlay className="h-4 w-4" aria-hidden="true" />
+            Back to Live
+          </button>
+        )}
+        {test && !job && (
           <div className="flex shrink-0 items-center gap-2">
             <button type="button" aria-label="Run Behavior" title="Screen size, logins and automatic runs" onClick={onSettings} className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50">
               <SlidersHorizontal className="h-4 w-4" />
@@ -290,7 +333,8 @@ export function TestView({ project, overview, session, tests, runId, testCaseId,
       <div className="wt-card grid overflow-hidden rounded-xl border border-slate-200 bg-white @3xl:h-[max(42rem,calc(100dvh-12.5rem))] @3xl:grid-cols-[minmax(15rem,3fr)_minmax(0,7.5fr)] @3xl:grid-rows-[minmax(0,1fr)]">
         <TestPlan test={test} sentences={sentences} locked={going} nowAt={live?.step ?? 0} onTest={onTest} stateOf={(n) => (isApi ? (result?.status === 'passed' ? 'passed' : 'next') : stateOfStep(n))} />
 
-        <div className="flex min-h-0 min-w-0 flex-col">
+        {/* In a narrow panel the browser comes first, so nobody has to scroll to it. */}
+        <div className="order-first flex min-h-0 min-w-0 flex-col @3xl:order-none">
           <div role="group" aria-label="What to show" className="flex h-11 shrink-0 items-center gap-1 overflow-x-auto border-b border-slate-100 px-1.5">
             {(
               [
@@ -337,15 +381,16 @@ export function TestView({ project, overview, session, tests, runId, testCaseId,
                   key={result?.id ?? 'live'}
                   site={project.name}
                   address={live && !result ? live.url : String(result?.response_snapshot?.final_url ?? result?.response_snapshot?.page_url ?? project.base_url)}
-                  badge={going && live ? <LiveBadge /> : undefined}
+                  badge={going && (live || follows) ? <LiveBadge /> : undefined}
                   video={video && evidence(video.id)}
                   actions={actions}
+                  live={going}
                   exact={isExact(result) || !result}
                   sentences={sentences}
                   moments={momentsOf(result)}
                   picture={
-                    going && live && job ? (
-                      <LivePicture jobId={job.id} />
+                    going && (live || follows) && job ? (
+                      <LivePicture jobId={job.id} place={following} />
                     ) : last ? (
                       <img src={evidence(last.id)} alt="The page at the end of the test" className="absolute inset-0 h-full w-full object-contain" />
                     ) : (

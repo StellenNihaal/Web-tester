@@ -579,8 +579,8 @@ def _opens_as_visitor(db: Session, test_case: TestCase, profile: AuthProfile | N
         return False
     newest = [p for p in pages if p.crawl_batch_id == pages[0].crawl_batch_id]
     access = {(p.interactive_elements or {}).get("access") for p in newest} - {None}
-    # Found before there was a login: so a visitor can open it.
-    return "public" in access if access else newest[0].discovered_at < profile.created_at
+    # Found before there was a login: so a visitor can open it. On Windows both can get the same time: its clock moves in steps.
+    return "public" in access if access else newest[0].discovered_at <= profile.created_at
 
 
 class FrontendExecutor:
@@ -738,6 +738,7 @@ class FrontendExecutor:
             for tc in test_cases:
                 if should_continue is not None and not should_continue():
                     break
+                live_view.announce(tc.id, tc.title or "", len((tc.structured_definition or {}).get("steps") or []))
                 ExecutionRecoveryService.recover_browser_if_needed(browser_manager)
                 as_visitor = _opens_as_visitor(self.db, tc, auth_profile)
                 # After a login that failed no other is tried: that could lock the account.
@@ -1464,6 +1465,8 @@ class FrontendExecutor:
                 final_url = redact_url(page.url) if page is not None else None
             except Exception:
                 final_url = None
+            if live is not None:
+                live.finish()
             PageManager.close_page(page)
             trace_tmp = ctx_mgr.finalize_and_close(
                 context,

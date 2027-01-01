@@ -46,6 +46,8 @@ export interface TestPlayerProps {
   /** Instead of a recording: the live browser, a picture, or why there is none. */
   picture: ReactNode;
   actions: Action[];
+  /** It runs now, so the newest step is the one to show. */
+  live?: boolean;
   /** The times of the steps were measured in the recording. */
   exact: boolean;
   sentences: string[];
@@ -53,7 +55,7 @@ export interface TestPlayerProps {
 }
 
 /** The browser of the test: its recording with the step that is on, and a timeline to jump in. */
-export function TestPlayer({ site, address, badge, video, picture, actions, exact, sentences, moments }: TestPlayerProps) {
+export function TestPlayer({ site, address, badge, video, picture, actions, live = false, exact, sentences, moments }: TestPlayerProps) {
   const stage = useRef<HTMLDivElement>(null);
   const film = useRef<HTMLVideoElement>(null);
   const [duration, setDuration] = useState<number | null>(null);
@@ -66,7 +68,7 @@ export function TestPlayer({ site, address, badge, video, picture, actions, exac
   const segments = segmentsOf(actions, exact, duration);
   const wrong = actions.find((a) => a.status === 'failed' || a.status === 'error');
   const now = actions.find((a) => a.status === 'now');
-  const step = now?.step ?? chosen ?? wrong?.step ?? actions[0]?.step ?? null;
+  const step = now?.step ?? (live ? actions[actions.length - 1]?.step : null) ?? chosen ?? wrong?.step ?? actions[0]?.step ?? null;
   const index = segments.findIndex((s) => s.step === step);
   const current = actions.find((a) => a.step === step);
 
@@ -157,13 +159,13 @@ export function TestPlayer({ site, address, badge, video, picture, actions, exac
       {segments.length > 0 && (
         <div className="shrink-0 border-b border-slate-100 px-3 pb-2 pt-1.5">
           <div className="flex items-center gap-1">
-            <Tool label="Step before" disabled={Boolean(now) || index <= 0} onClick={() => show(index - 1)}>
+            <Tool label="Step before" disabled={live || Boolean(now) || index <= 0} onClick={() => show(index - 1)}>
               <SkipBack className="h-3.5 w-3.5" />
             </Tool>
             <Tool label={playing ? 'Pause' : 'Play'} disabled={!video} onClick={toggle}>
               {playing ? <Pause className="h-4 w-4 fill-current" /> : <Play className="h-4 w-4 fill-current" />}
             </Tool>
-            <Tool label="Next step" disabled={Boolean(now) || index >= segments.length - 1} onClick={() => show(index + 1)}>
+            <Tool label="Next step" disabled={live || Boolean(now) || index >= segments.length - 1} onClick={() => show(index + 1)}>
               <SkipForward className="h-3.5 w-3.5" />
             </Tool>
             <span className="ml-1 text-xs tabular-nums text-slate-600">

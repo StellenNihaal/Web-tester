@@ -1,11 +1,13 @@
 """Conversations from an address to explained failures, and schedules (requires web_tester_test)."""
 import io
 import json
+import threading
 import zipfile
 from datetime import datetime
 
 import pytest
 
+import app.api.chat as chat_api
 import app.api.code_analysis as code_api
 import app.api.jobs as jobs_api
 from app.config import settings
@@ -515,10 +517,26 @@ def test_a_schedule_runs_only_approved_tests_that_change_nothing(chat) -> None:
     assert chat.delete(f"/api/v1/schedules/{sid}").status_code == 204
 
 
-def test_live_picture(chat) -> None:
+def test_live_picture(chat, monkeypatch) -> None:
     session = ready_project(chat)
     job_id = session["crawl_job_id"]
     address = f"/api/v1/chat/jobs/{job_id}/live-view"
     assert chat.get(address).status_code == 404
     live_view.show(type("Page", (), {"screenshot": lambda self, **k: b"jpeg"})(), live_view.prepare(job_id))
-    assert chat.get(address).content == b"jpeg"
+    seen = chat.get(address)
+    assert seen.content == b"jpeg"
+
+    # The film sends each picture once. The step waits until there is something new, or says that there is nothing.
+    monkeypatch.setattr(chat_api, "LIVE_WAIT_S", 0.3)
+    monkeypatch.setattr(chat_api, "LIVE_FILM_S", 0.8)
+    later = threading.Timer(0.3, lambda: live_view._write(live_view.live_view_path(job_id), b"next one"))
+    later.start()
+    film = chat.get(f"/api/v1/chat/jobs/{job_id}/live-film")
+    assert film.content == b'{"size": 4, "test_case_id": null}\njpeg{"size": 8, "test_case_id": null}\nnext one'
+    step = f"/api/v1/chat/jobs/{job_id}/live-step"
+    assert chat.get(step).json() is None and chat.get(step, params={"after": "0"}).json() is None
+    with live_view.recording(job_id):
+        live_view.announce(5, "Menu opens", 3)
+        told = chat.get(step, params={"after": "0"}).json()
+        assert (told["test_case_id"], told["phase"], told["steps"]) == (5, "opening", 3)
+        assert chat.get(step, params={"after": told["version"]}).json() is None

@@ -72,7 +72,7 @@ export function ExtraTab({ panel, session, project, onProject, overview, tests, 
       return <ProjectInsights project={project} overview={overview} tests={tests} busy={busy} onAsk={onAsk} onRun={onRun} onTab={panel.go} />;
     case 'test':
       return panel.runId && panel.testId ? (
-        <TestView key={`${panel.runId}-${panel.testId}`} project={project} overview={overview} session={session} tests={tests} runId={panel.runId} testCaseId={panel.testId} busy={busy} onRun={onRun} onAsk={onAsk} onTest={onTest} onSettings={() => panel.go('behavior')} />
+        <TestView project={project} overview={overview} session={session} tests={tests} runId={panel.runId} testCaseId={panel.testId} busy={busy} onRun={onRun} onAsk={onAsk} onTest={onTest} onSettings={() => panel.go('behavior')} onLive={() => panel.go('run')} />
       ) : null;
     case 'general':
       return <GeneralSettings key={project.id} project={project} overview={overview} onProject={onProject} />;

@@ -1,5 +1,11 @@
 """Conversations: one place to set up, explore, plan, run and understand tests."""
+import asyncio
+import json
+import time
+from collections.abc import AsyncIterator, Callable
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy import exists
 from sqlalchemy.orm import Session
 
@@ -28,7 +34,7 @@ from app.security.access_control import get_current_user, record_audit_event, ve
 from app.services import ai_models
 from app.services import chat_agent as agent
 from app.services.failure_triage import failed_results
-from app.services.live_view import read_picture, read_status
+from app.services.live_view import picture_version, read_picture, read_status, status_version, watch
 from app.services.project_context import add_requirement, requirements
 from app.services.requirement_documents import MAX_DOCUMENTS, DocumentError
 
@@ -295,6 +301,29 @@ def _job(job_id: int, current_user: User = Depends(get_current_user), db: Sessio
     return job
 
 
+LIVE_WAIT_S = 4.0  # less than live_view.WATCHED_S, so a page that waits still counts as watching
+LIVE_FILM_S = 25.0
+
+
+def _live_job(job: BackgroundJob = Depends(_job), db: Session = Depends(get_db)) -> int:
+    """Its id. The database connection goes back before the request waits."""
+    job_id = job.id
+    db.close()
+    return job_id
+
+
+async def _news(version: Callable[[], str | None], after: str | None) -> str | None:
+    """The version, as soon as it is another one than `after`; None when nothing new came in time."""
+    until = time.monotonic() + LIVE_WAIT_S
+    while True:
+        now = version()
+        if after is None or (now is not None and now != after):
+            return now
+        if time.monotonic() >= until:
+            return None
+        await asyncio.sleep(0.02)
+
+
 @router.get("/jobs/{job_id}/live-view", response_class=Response)
 def live_view(job: BackgroundJob = Depends(_job)) -> Response:
     """What the browser of the exploration or the test run shows, as a small picture."""
@@ -304,7 +333,34 @@ def live_view(job: BackgroundJob = Depends(_job)) -> Response:
     return Response(picture, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
+@router.get("/jobs/{job_id}/live-film", response_class=StreamingResponse)
+async def live_film(job_id: int = Depends(_live_job)) -> StreamingResponse:
+    """The pictures of a test run, each as soon as it is there.
+
+    Each one is a line of JSON, `{"size": bytes, "test_case_id": id}`, followed by that many bytes of JPEG. The answer
+    ends after LIVE_FILM_S and the page asks again, so that the access is checked again too.
+    """
+
+    async def pictures() -> AsyncIterator[bytes]:
+        until, before = time.monotonic() + LIVE_FILM_S, "0"
+        while time.monotonic() < until:
+            await asyncio.to_thread(watch, job_id)  # also while nothing changes
+            version = await _news(lambda: picture_version(job_id), before)
+            picture = await asyncio.to_thread(read_picture, job_id) if version else None
+            if picture is None:
+                continue
+            before = version
+            shown = await asyncio.to_thread(read_status, job_id)
+            head = {"size": len(picture), "test_case_id": (shown or {}).get("test_case_id")}
+            yield json.dumps(head).encode() + b"\n" + picture
+
+    # A proxy in front of the app, such as nginx, must not collect the pictures first.
+    return StreamingResponse(pictures(), media_type="application/octet-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
 @router.get("/jobs/{job_id}/live-step", response_model=LiveStep | None)
-def live_step(job: BackgroundJob = Depends(_job)) -> dict | None:
-    """The test and the step that the picture shows; nothing between two tests."""
-    return read_status(job.id)
+async def live_step(after: str | None = Query(default=None, max_length=30), job_id: int = Depends(_live_job)) -> dict | None:
+    """The test and the step that the picture shows, or the test that comes next. With `after` it waits for something new."""
+    version = await _news(lambda: status_version(job_id), after)
+    shown = await asyncio.to_thread(read_status, job_id) if version else None
+    return {**shown, "version": version} if shown else None

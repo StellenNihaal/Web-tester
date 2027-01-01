@@ -125,6 +125,9 @@ class LiveStep(BaseModel):
     step: int  # 0 while the first page opens
     steps: int
     label: str
+    # opening: the next test, its browser is not there yet; ended: its browser is closed and the result is being saved.
+    phase: Literal["opening", "running", "ended"] = "running"
+    version: str = ""  # changes with everything that is new
     url: str = ""
     seconds: float = 0
     log: list[LiveAction] = []

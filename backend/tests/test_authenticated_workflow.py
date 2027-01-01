@@ -2,6 +2,7 @@
 import http.server
 import json
 import threading
+from datetime import timedelta
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from app.automation import manual_login
 from app.automation.auth_manager import find_project_profile
+from app.automation.frontend_executor import _opens_as_visitor
 from app.config import settings
 from app.database.base import utc_now
 from app.database.session import SessionLocal
@@ -493,10 +495,14 @@ def test_crawl_generate_and_run_as_a_signed_in_user(
     assert run.status_code == 202, run.text
     run_id = run.json()["result_reference"]["run_id"]
     filmed: list[tuple[int, str]] = []
-    done = live_view.Film.done
+    done, announced, ended = live_view.Film.done, [], []
+    monkeypatch.setattr(live_view, "announce", lambda test_case_id, title, steps: announced.append(test_case_id))
+    finish = live_view.Film.finish
+    monkeypatch.setattr(live_view.Film, "finish", lambda film: (ended.append(film.status["test_case_id"]), finish(film)))
     monkeypatch.setattr(live_view.Film, "done", lambda film, number, status: (filmed.append((film.job_id, status)), done(film, number, status)))
     jobs_worker.execute_run_job_sync(run.json()["id"], run_id, ids, module_type="frontend", allow_local=True)
     assert filmed and set(filmed) == {(run.json()["id"], "passed")}  # somebody could have watched every step
+    assert announced == ended and sorted(announced) == sorted(ids)  # one after the other, each from begin to end
 
     db.rollback()
     results = db.query(ResultRow).filter(ResultRow.test_run_id == run_id).all()
@@ -815,6 +821,19 @@ def test_old_tests_of_visitor_pages_open_without_the_login_and_a_server_error_is
         assert row.bug_report.confirmation == "The website's server answered with an error (500)."
         assert by_rules(row, None) == ("app", "The website's server answers with an error (500)")
         assert "internal error (HTTP 500)" in explain_failure(row, db.get(CaseRow, row.test_case_id))
+
+
+def test_a_page_and_a_login_saved_at_the_same_moment(db, site: Site, project_id: int) -> None:
+    """The clock of Windows moves in steps, so the page before the login can have the same time."""
+    page = DiscoveredPage(project_id=project_id, url=site.url + "/forgot", route_path="/forgot", interactive_elements={}, navigation_links=[])
+    db.add(page)
+    db.commit()
+    login = _add_login(db, project_id, site.url)
+    old_test = CaseRow(project_id=project_id, target_identifier="/forgot", structured_definition={})
+    for later, as_visitor in ((0, True), (1, False)):
+        page.discovered_at = login.created_at + timedelta(seconds=later)
+        db.commit()
+        assert _opens_as_visitor(db, old_test, login) is as_visitor
 
 
 def test_built_in_tests_are_not_written_twice(

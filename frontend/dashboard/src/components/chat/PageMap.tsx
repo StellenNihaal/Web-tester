@@ -115,7 +115,7 @@ export function PageMap({ paths, results, traced, live }: PageMapProps) {
                   )}
                   <span className="relative min-h-0 flex-1 overflow-hidden rounded-t-xl border-b border-slate-200 bg-slate-50">
                     {isLive ? (
-                      <LivePicture jobId={live.jobId} slow />
+                      <LivePicture jobId={live.jobId} small />
                     ) : picture ? (
                       <img src={`/api/api/v1/evidence/${picture}`} alt="" loading="lazy" className="h-full w-full object-cover object-top" />
                     ) : (

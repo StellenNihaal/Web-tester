@@ -284,7 +284,8 @@ A conversation belongs to one user; others get 404. Every change answers with th
 | `POST` | `/api/v1/chat/sessions/{id}/code` | Analyse an uploaded ZIP file (`upload_id` of 2.10, `source_name`, `use_ai`) |
 | `POST` | `/api/v1/chat/sessions/{id}/documents?name=` | The body is the file: `.txt`, `.md` or `.docx`, at most 5 MB |
 | `GET` | `/api/v1/chat/jobs/{job_id}/live-view` | What the crawler or the running test sees, as a JPEG |
-| `GET` | `/api/v1/chat/jobs/{job_id}/live-step` | The running test: `test_case_id`, `step`, `steps`, `label`, `url`, `seconds`, `log` (finished steps), `network`, `console`. `null` between two tests |
+| `GET` | `/api/v1/chat/jobs/{job_id}/live-film` | The pictures of a running test run as one long answer. Each picture is a line of JSON, `{"size", "test_case_id"}`, followed by `size` bytes of JPEG. The answer ends after 25 s and the page asks again. A proxy must not buffer it; nginx obeys the `X-Accel-Buffering: no` that is sent |
+| `GET` | `/api/v1/chat/jobs/{job_id}/live-step` | The running test: `test_case_id`, `title`, `phase` (`opening`: this test is next, `running`, `ended`: its result is being checked), `version`, `step`, `steps`, `label`, `url`, `seconds`, `log` (finished steps), `network`, `console`. With `?after=<version>` it waits up to 4 s for something new. `null` when there is nothing (new) |
 
 A card of type `choices` holds `options` (messages to send) and `screens`: forms and screens the page shows inside the answer. The names are fixed (`Screen` in `schemas/chat.py`): `add_login`, `live_login`, `attach_code`, `attach_document`, `schedule`, `share`, `plan`, `run`, `exploration`, `tests`, `runs`, `insights`, `sources`, `general`, `environment`, `behavior`, `files`, `github`.
 

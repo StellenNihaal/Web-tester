@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 from playwright.sync_api import sync_playwright
 
 from app.automation import live_login
@@ -174,7 +175,9 @@ def test_a_run_is_filmed_and_the_film_is_deleted(tmp_path: Path, monkeypatch: py
         with live_view.recording(77):
             film = live_view.film(page, test_case_id=5, title="Coupon works", steps=2, console=["Boom"],
                                   responses=[{"method": "GET", "url": "https://x.test/cart?token=abc", "status": 200, "resource_type": "document"}])
-            page.set_content("<h1>One</h1>")
+            page.wait_for_timeout(200)
+            assert not live_view.live_view_path(77).exists()  # the empty window is no picture
+            page.goto("data:text/html,<h1>One</h1>")
             page.wait_for_timeout(400)
             first = live_view.live_view_path(77).read_bytes()
             assert first[:2] == b"\xff\xd8" and not film.watched()
@@ -188,6 +191,20 @@ def test_a_run_is_filmed_and_the_film_is_deleted(tmp_path: Path, monkeypatch: py
             status = live_view.read_status(77)
             assert [(a["step"], a["status"]) for a in status["log"]] == [(1, "passed")] and status["console"] == ["Boom"]
             assert status["network"] == [{"method": "GET", "url": "https://x.test/cart", "status": 200, "kind": "document"}]
+            # Many changes at once: the last one is what stays in view.
+            page.evaluate("async () => { for (let i = 0; i < 30; i++) { document.body.style.background = i % 2 ? 'red' : 'blue'; await new Promise(requestAnimationFrame); } document.body.style.background = 'rgb(0,255,0)' }")
+            film.done(2, "passed")
+            page.wait_for_timeout(300)
+            red, green, blue = Image.open(live_view.live_view_path(77)).convert("RGB").getpixel((600, 400))
+            assert green > 200 and red < 60 and blue < 60
+            film.finish()
+            film.finish()  # once is enough, twice is no problem
+            status = live_view.read_status(77)
+            assert (status["phase"], status["label"], len(status["log"])) == ("ended", "Checking the result", 2)
+            live_view.announce(6, "Menu opens", 3)
+            status = live_view.read_status(77)
+            assert (status["test_case_id"], status["phase"], status["step"]) == (6, "opening", 0)
+            assert live_view.read_picture(77) is None  # never the picture of the test before
         assert live_view.read_picture(77) is None and live_view.read_status(77) is None
         context.close()
         assert next((tmp_path / "video").glob("*.webm")).stat().st_size > 0  # the evidence is recorded as before

@@ -41,6 +41,8 @@ describe('Conversations', () => {
   let tests: unknown[];
   let results: unknown[];
   let notes: unknown;
+  /** What the running test does now, where it differs from the usual. */
+  let liveStep: Record<string, unknown>;
   let sent: { method: string; url: string; body: unknown }[];
   /** What the server answers to the next thing the user does. */
   let answer: () => Response | Promise<Response>;
@@ -50,6 +52,8 @@ describe('Conversations', () => {
     tests = [];
     results = [passed, failed];
     notes = null;
+    liveStep = {};
+    Object.assign(URL, { createObjectURL: () => 'blob:live', revokeObjectURL: () => undefined });
     sent = [];
     answer = () => json(current);
     window.sessionStorage.setItem(AUTH_STORAGE_KEY, 'tester@example.com');
@@ -81,8 +85,9 @@ describe('Conversations', () => {
       if (url.includes('/projects/1/test-cases')) return json(tests);
       if (url.endsWith('/code/options'))
         return json({ folders_allowed: false, ai_available: true, ai_may_keep_code: true, max_upload_bytes: 1000 });
-      if (url.endsWith('/jobs/51/live-step')) return json({ test_case_id: 12, title: 'Coupon works', step: 2, steps: 2, label: 'Click: Apply', url: 'https://staging.shop.com/cart', seconds: 2,
-          log: [{ step: 1, status: 'passed', at: 0, ms: 700, url: '' }], network: [{ method: 'GET', url: 'https://staging.shop.com/api/cart', status: 500, kind: 'fetch' }], console: ['price is undefined'],
+      if (url.endsWith('/jobs/51/live-film')) return new Response(`{"size": 1, "test_case_id": ${liveStep.test_case_id ?? 12}}\nx`);
+      if (url.includes('/jobs/51/live-step')) return json({ test_case_id: 12, title: 'Coupon works', step: 2, steps: 2, label: 'Click: Apply', url: 'https://staging.shop.com/cart', seconds: 2,
+          log: [{ step: 1, status: 'passed', at: 0, ms: 700, url: '' }], network: [{ method: 'GET', url: 'https://staging.shop.com/api/cart', status: 500, kind: 'fetch' }], console: ['price is undefined'], ...liveStep,
         });
       if (url.endsWith('/exploration-notes')) return json(notes);
       if (/test-cases\/\d+\/results/.test(url)) return json(results);
@@ -281,6 +286,9 @@ describe('Conversations', () => {
       jobs: [job({ id: 51, job_type: 'frontend_execution', current_step: '1 of 3 test(s) finished', test_case_ids: [11, 12, 13], result_reference: { run_id: 90 } })],
     });
     open();
+    // The live browser is what is seen first; the map is one click away.
+    expect((await screen.findByAltText('What the test sees now')).getAttribute('src')).toBe('blob:live');
+    fireEvent.click(screen.getByRole('button', { name: 'Page map' }));
     const now = await screen.findByRole('region', { name: 'Running now' });
     expect(await within(now).findByText(/^Step 2 of 2:/)).toBeTruthy();
     const map = screen.getByRole('group', { name: 'Map of the pages' });
@@ -289,8 +297,9 @@ describe('Conversations', () => {
     expect(screen.getByText(/1 of 3 done/)).toBeTruthy();
 
     fireEvent.click(within(now).getByRole('button', { name: 'Watch Live' }));
-    expect(screen.getByRole('tab', { name: 'Coupon works' }).getAttribute('aria-selected')).toBe('true');
-    expect((await screen.findByAltText('What the test sees now')).getAttribute('src')).toContain('/jobs/51/live-view');
+    expect(screen.queryByRole('region', { name: 'Running now' })).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Coupon works' })).toBeTruthy();
+    expect(await screen.findByAltText('What the test sees now')).toBeTruthy();
     const steps = within(screen.getByRole('list', { name: 'Steps' })).getAllByRole('listitem');
     expect(within(steps[0]).getByRole('img', { name: 'Worked' })).toBeTruthy();
     expect(steps[1].getAttribute('aria-current')).toBe('step');
@@ -298,11 +307,40 @@ describe('Conversations', () => {
     expect(screen.getByText('https://staging.shop.com/api/cart')).toBeTruthy();
     fireEvent.click(screen.getByRole('tab', { name: 'Console 1' }));
     expect(screen.getByText('price is undefined')).toBeTruthy();
-    // The bar above the message field leads back to the run.
-    fireEvent.click(screen.getByRole('button', { name: 'Watch' }));
-    expect(await screen.findByRole('region', { name: 'Running now' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Close Coupon works' }));
-    expect(screen.queryByRole('tab', { name: 'Coupon works' })).toBeNull();
+
+    // The test ends and the next one begins: the view goes on by itself, with the same part open.
+    const strip = screen.getByRole('group', { name: 'Tests of this run' });
+    const names = () => within(strip).getAllByRole('button').map((b) => b.textContent);
+    expect(names()).toEqual(['Search works', 'Coupon works', 'Menu opens']); // the order of the run
+    liveStep = { phase: 'ended', label: 'Checking the result' };
+    expect(await screen.findByText('Test finished')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Coupon works' })).toBeTruthy();
+    results = [passed, failed];
+    liveStep = { test_case_id: 13, title: 'Menu opens', phase: 'opening', label: 'Opening the browser', step: 0, log: [], console: [], network: [] };
+    expect(await screen.findByRole('heading', { name: 'Menu opens' })).toBeTruthy();
+    expect(screen.getByText('Test 3 of 3')).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Console 0' }).getAttribute('aria-selected')).toBe('true');
+    expect(names()).toEqual(['Search works', 'Coupon works', 'Menu opens']);
+
+    // A test that was clicked stays, until Back to Live.
+    fireEvent.click(within(strip).getByRole('button', { name: /Search works/ }));
+    expect(screen.getByRole('heading', { name: 'Search works' })).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'Back to Live' }));
+    expect(screen.getByRole('heading', { name: 'Menu opens' })).toBeTruthy();
+  });
+
+  it('moves from a test tab to the run when the run goes on to the next test', async () => {
+    tests = [testCase(12, 'Coupon works'), testCase(13, 'Menu opens')];
+    results = [];
+    current = session({
+      status: 'working', run_ids: [90],
+      jobs: [job({ id: 51, job_type: 'frontend_execution', test_case_ids: [12, 13], result_reference: { run_id: 90 } })],
+    });
+    open('/chat/7?tab=test&run=90&test=12');
+    expect(await screen.findByAltText('What the test sees now')).toBeTruthy();
+    liveStep = { test_case_id: 13, title: 'Menu opens', step: 1 };
+    expect(await screen.findByRole('group', { name: 'Tests of this run' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Menu opens' })).toBeTruthy();
   });
 
   it('asks before it starts tests that were asked for in a message', async () => {

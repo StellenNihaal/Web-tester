@@ -13,8 +13,8 @@ address -> draft project -> user creates it -> (test account) -> website_crawl, 
 1. Open **New Project**, paste the address and say what matters most.
 2. Check the proposed project. If the address does not say it, choose whether it is the live site. Then click **Create Project**.
 3. Watch the exploration. The Exploration tab then explains what was found. When the plan is ready, untick what you do not want and click **Run**.
-   While tests run, the map shows the page each one is at. **Watch Live** opens the test with its browser and steps.
-   When the run has ended, the Run tab opens on its tests, failed and blocked ones first; **Page map** brings the map back. A test shows its plan on the left (click a line to change it; the next run uses it) and on the right its recording with a timeline of the steps, the script that runs, earlier results, the analysis, run log, requests and console. **Find the Cause** and **Find a Fix** ask the agent. **Create Bug Ticket** opens the bug report, copies a ticket or fills in a GitHub issue, which you send yourself.
+   While tests run, the Run tab shows the browser of the running test and its steps. When a test ends, it says so and goes on to the next test by itself. Click another test to stay with that one; **Back to Live** follows the run again. **Page map** shows the page each test is at.
+   When the run has ended, the Run tab opens on its tests, failed and blocked ones first; **Page map** is still there. A test shows its plan on the left (click a line to change it; the next run uses it) and on the right its recording with a timeline of the steps, the script that runs, earlier results, the analysis, run log, requests and console. **Find the Cause** and **Find a Fix** ask the agent. **Create Bug Ticket** opens the bug report, copies a ticket or fills in a GitHub issue, which you send yourself.
 4. Click **Look at the Failures**. Copy the fix prompt for a coding assistant, open the bug report, or let a wrong test be written again.
 5. Go on in the same conversation, in your own words or with `/setup`, `/plan`, `/run`, `/rerun`, `/failures`, `/explore`.
 

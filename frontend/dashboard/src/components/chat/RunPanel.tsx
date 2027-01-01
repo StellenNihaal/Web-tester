@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { Check, Clock, Loader2, Minus, X } from 'lucide-react';
 import type { ChatSession } from '../../api/chatApi';
@@ -11,12 +11,13 @@ import { describeStep } from '../testing/describeTest';
 import { groupByCategory, plainTitle, useCaseOf as categoryOf } from '../testing/grouping';
 import { runningRuns } from '../testing/runningRuns';
 import { Button, ChoiceTabs, LoadingState, Notice } from '../ui';
-import { useLiveStep } from './LiveParts';
+import { useLiveStep } from './liveFeed';
 import { pagesOf, pathOf } from './pageFlow';
 import { PageMap } from './PageMap';
 import { placeAddress } from './places';
 import { TestView, type TestViewProps } from './TestView';
 import { useElapsed } from './useElapsed';
+import { useRunJobs } from './useRunJobs';
 
 interface RunRow {
   key: string;
@@ -100,7 +101,8 @@ export function RunPanel({ session, project, overview, tests, lastRunIds = [], o
   const [view, setView] = useState<'tests' | 'map' | null>(null);
   const [traced, setTraced] = useState<string | null>(null);
   const runKey = (session?.run_ids ?? lastRunIds).join(',');
-  const jobs = session?.jobs ?? [];
+  const runIds = runKey.split(',');
+  const jobs = useRunJobs(session, project?.id).filter((j) => runIds.includes(String(j.result_reference?.run_id)));
   const running = jobs.some((j) => j.job_type.endsWith('_execution') && isGoing(j.status)) || (!session && runs.some((r) => isGoing(r.status)));
 
   const load = useCallback(async () => {
@@ -126,6 +128,20 @@ export function RunPanel({ session, project, overview, tests, lastRunIds = [], o
 
   const filmed = jobs.find((j) => j.job_type === 'frontend_execution' && j.status === 'running');
   const now = useLiveStep(filmed?.id);
+  // It stays with the live test. A test that was clicked stays open until it runs, or Back to Live is clicked.
+  const nowKey = filmed && now ? `t${now.test_case_id}` : null;
+  useEffect(() => {
+    if (nowKey) setChosen((c) => (c === nowKey ? null : c));
+  }, [nowKey]);
+  // The result of the test before is there as soon as the next one is announced.
+  useEffect(() => {
+    if (nowKey) void load();
+  }, [nowKey, load]);
+  const strip = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    strip.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'center', behavior: 'smooth' });
+  }, [nowKey, chosen]);
+  const goLive = useCallback(() => setChosen(null), []);
   const began = runs.map((r) => r.started_at).filter((t) => t !== null).sort()[0];
   const ended = runs.map((r) => r.finished_at).filter((t) => t !== null).sort().at(-1);
   const time = useElapsed(began, running, ended);
@@ -140,7 +156,12 @@ export function RunPanel({ session, project, overview, tests, lastRunIds = [], o
     ...runningRuns(jobs, runs.map((r) => r.id), results).flatMap((run) =>
       run.tests.filter((t) => t.state !== 'done').map((t) => ({ key: `t${t.testCaseId}`, testCaseId: t.testCaseId, runId: run.runId, title: name(t.testCaseId), state: t.state as string, result: null })),
     ),
-  ].sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state));
+  ];
+  // In the order in which they run, so nothing jumps; afterwards what needs attention comes first.
+  const order = jobs.flatMap((j) => j.test_case_ids ?? []);
+  const current = filmed && now ? rows.find((r) => r.testCaseId === now.test_case_id && !r.result) : undefined;
+  for (const row of rows) if (current && !row.result) row.state = order.indexOf(row.testCaseId) > order.indexOf(current.testCaseId) ? 'waiting' : 'running';
+  rows.sort((a, b) => (running ? order.indexOf(a.testCaseId) - order.indexOf(b.testCaseId) : ORDER.indexOf(a.state) - ORDER.indexOf(b.state)));
   // Outside a conversation the tests that still wait are not listed, but counted.
   const total = session ? rows.length : Math.max(rows.length, ...runs.map((r) => (isGoing(r.status) ? r.total_tests : 0)));
   const count = (state: string) => rows.filter((r) => r.state === state).length;
@@ -161,9 +182,18 @@ export function RunPanel({ session, project, overview, tests, lastRunIds = [], o
   });
 
   const hasMap = paths.length > 0 || Boolean(live);
-  // While the tests run, the way through the pages; afterwards what came out of each test.
-  const shown = view ?? (running && hasMap ? 'map' : 'tests');
-  const open = rows.find((r) => r.key === chosen) ?? nowRow ?? rows[0];
+  // The browser of the test that runs, one test after the other. The way through the pages is one click away.
+  const shown = view ?? 'tests';
+  const following = running && !rows.some((r) => r.key === chosen);
+  const open = rows.find((r) => r.key === chosen) ?? nowRow ?? (running ? rows.find((r) => r.state === 'running') : undefined) ?? rows[0];
+  const place = `Test ${rows.indexOf(open) + 1} of ${total}`;
+  const openTest = (row: RunRow) => {
+    if (row !== nowRow) onOpenTest(row.runId, row.testCaseId);
+    else {
+      setChosen(null);
+      setView('tests');
+    }
+  };
 
   return (
     <div className="@container space-y-4">
@@ -220,7 +250,7 @@ export function RunPanel({ session, project, overview, tests, lastRunIds = [], o
       {shown === 'tests' && project && open && (
         <>
           {rows.length > 1 && (
-            <div role="group" aria-label="Tests of this run" className="flex gap-1.5 overflow-x-auto pb-1">
+            <div ref={strip} role="group" aria-label="Tests of this run" className="flex gap-1.5 overflow-x-auto pb-1">
               {rows.map((row) => {
                 const { label, color, icon: Icon } = MARK[row.state] ?? MARK.waiting;
                 return (
@@ -229,7 +259,7 @@ export function RunPanel({ session, project, overview, tests, lastRunIds = [], o
                     type="button"
                     aria-pressed={row === open}
                     title={`${label}: ${row.title}`}
-                    onClick={() => setChosen(row.key)}
+                    onClick={() => setChosen(row === nowRow ? null : row.key)}
                     className={`flex max-w-64 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs ${row === open ? 'border-slate-400 bg-white font-medium text-slate-900' : 'border-slate-200 text-slate-600 hover:bg-slate-100'}`}
                   >
                     <Icon className={`h-3.5 w-3.5 shrink-0 ${color} ${row.state === 'running' ? 'animate-spin' : ''}`} role="img" aria-label={label} />
@@ -239,7 +269,7 @@ export function RunPanel({ session, project, overview, tests, lastRunIds = [], o
               })}
             </div>
           )}
-          <TestView key={`${open.runId}-${open.testCaseId}`} project={project} overview={overview} session={session} tests={tests} runId={open.runId} testCaseId={open.testCaseId} {...forTest} />
+          <TestView project={project} overview={overview} session={session} tests={tests} runId={open.runId} testCaseId={open.testCaseId} following={following ? place : undefined} onLive={goLive} {...forTest} />
         </>
       )}
 
@@ -260,7 +290,7 @@ export function RunPanel({ session, project, overview, tests, lastRunIds = [], o
                   )}
                 </p>
                 {nowRow && (
-                  <Button size="sm" variant="secondary" onClick={() => onOpenTest(nowRow.runId, nowRow.testCaseId)}>
+                  <Button size="sm" variant="secondary" onClick={() => openTest(nowRow)}>
                     Watch Live
                   </Button>
                 )}
@@ -282,7 +312,7 @@ export function RunPanel({ session, project, overview, tests, lastRunIds = [], o
                       key={row.key}
                       row={row}
                       pages={paths.find((p) => p.key === row.key)?.pages ?? []}
-                      onOpen={() => onOpenTest(row.runId, row.testCaseId)}
+                      onOpen={() => openTest(row)}
                       onTrace={(on) => setTraced(on ? row.key : null)}
                     />
                   ))}

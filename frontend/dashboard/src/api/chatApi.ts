@@ -218,6 +218,9 @@ export interface LiveStep {
   step: number;
   steps: number;
   label: string;
+  /** opening: the next test, its browser is not there yet; ended: its browser is closed and the result is being saved. */
+  phase?: 'opening' | 'running' | 'ended';
+  version?: string;
   url: string;
   /** Since the test began. */
   seconds: number;
@@ -226,9 +229,42 @@ export interface LiveStep {
   console: string[];
 }
 
-/** null between two tests. */
-export function getLiveStep(jobId: number): Promise<LiveStep | null> {
-  return apiRequest<LiveStep | null>(`/api/v1/chat/jobs/${jobId}/live-step`);
+/** Answers when there is something newer than `after`; null when nothing new came for some seconds. */
+export function getLiveStep(jobId: number, after: string): Promise<LiveStep | null> {
+  return apiRequest<LiveStep | null>(`/api/v1/chat/jobs/${jobId}/live-step?after=${after}`);
+}
+
+export interface LivePictureData {
+  picture: Blob;
+  testId: number | null;
+}
+
+/** The pictures of a running test, as they come: a line of JSON with the size, then the picture. Ends after some seconds. */
+export async function readLiveFilm(jobId: number, onPicture: (picture: LivePictureData) => void, signal: AbortSignal): Promise<void> {
+  const response = await fetch(`/api/api/v1/chat/jobs/${jobId}/live-film`, { credentials: 'include', signal });
+  if (!response.ok || !response.body) throw new Error('No picture');
+  const reader = response.body.getReader();
+  let held = new Uint8Array();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    const all = new Uint8Array(held.length + value.length);
+    all.set(held);
+    all.set(value, held.length);
+    held = all;
+    let newest: LivePictureData | null = null;
+    for (;;) {
+      const line = held.indexOf(10);
+      if (line < 0) break;
+      const head = JSON.parse(new TextDecoder().decode(held.subarray(0, line))) as { size: number; test_case_id: number | null };
+      const end = line + 1 + head.size;
+      if (held.length < end) break;
+      newest = { picture: new Blob([held.slice(line + 1, end)], { type: 'image/jpeg' }), testId: head.test_case_id };
+      held = held.slice(end);
+    }
+    // On a slow connection several arrive at once: only the last one is worth showing.
+    if (newest) onPicture(newest);
+  }
 }
 
 // Files chosen before the conversation or its project exists. They stay in this browser tab until then.
